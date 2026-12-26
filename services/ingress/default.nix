@@ -572,6 +572,8 @@ in {
       };
       written = settings.addresses.ipv4 ++ settings.addresses.ipv6;
       cold = settings.standby;
+      # the machines that move this one's addresses ask its health (D219)
+      askers = lib.unique (lib.concatMap (value: lib.optionals ((value.floating_ip.primary or null) == machine.name) (lib.concatMap (transportAddresses exports) value.floating_ip.candidates)) (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "floating-ip") exports)));
       standbys = builtins.filter (name: roles.entry.machines.${name}.settings.standby) entries;
       # behind another instance it needs no address of its own
       inner = settings.behind.instance != null;
@@ -1093,7 +1095,8 @@ in {
       exports = mkExports {
         ingress = {
           instance = instanceName;
-          inherit (settings) cluster tags;
+          inherit (settings) cluster tags standby;
+          healthPort = ownPorts.ping;
           scope = settings.scope.kind;
           inherit (settings.scope) namespaces;
           gateway = {
@@ -1297,6 +1300,10 @@ in {
                 lib.mapAttrsToList (name: _: ownPorts.${name}) (lib.filterAttrs (_: point: point.protocol == protocol) publicPorts)
                 ++ lib.optional (protocol == "udp" && settings.http3.enable) ownPorts.websecure))
             )
+            ++ lib.concatMap (family: let
+              list = builtins.filter (a: isV6 a == (family == "ip6")) askers;
+            in
+              lib.optional (list != []) "${family} saddr ${set list} tcp dport ${toString ownPorts.ping} accept") ["ip" "ip6"]
             ++ lib.optionals settings.metrics.enable (lib.concatMap (family: let
               list = builtins.filter (a: isV6 a == (family == "ip6")) settings.metrics.sources;
             in
@@ -1418,6 +1425,7 @@ in {
                       configDir = "/etc/ingress/${instanceName}";
                       first = atEntryPoint;
                       handedOver = inner;
+                      askedFromElsewhere = askers != [];
                       inherit proxies;
                       plugin =
                         if plugin
@@ -1617,7 +1625,7 @@ in {
           found);
       behindOf = i: (settingsOf i).behind.instance;
       wideOnes = builtins.attrNames (lib.filterAttrs (_: i: addressesOf i == [] && behindOf i == null) entries);
-      holdsFloating = lib.any (value: lib.elem machine.name (value.floating_ip.candidates or [])) (builtins.attrValues (clanLib.selectExports (_: true) exports));
+      holdsFloating = lib.any (value: lib.elem machine.name (value.floating_ip.candidates or [] ++ [(value.floating_ip.primary or null)])) (builtins.attrValues (clanLib.selectExports (_: true) exports));
       # An instance behind another one, and what only both together show:
       # the front's packets pass none of the inner one's own rules.
       behindProblems = lib.concatLists (lib.mapAttrsToList (name: i: let
@@ -1684,6 +1692,7 @@ in {
           in
             (i.roles.entry.machines or {}) ? ${name} && c.enable && c.remediation == "plugin")
           instances)));
+      coldOnes = builtins.attrNames (lib.filterAttrs (_: i: (settingsOf i).standby) entries);
       sshLists = builtins.filter (l: l != null) (map (i: (settingsOf i).hostFirewall.sshSources) (builtins.attrValues entries));
       strangers = builtins.attrNames (lib.filterAttrs (_: i: let
           named = (settingsOf i).crowdsec.localApi;
@@ -1692,7 +1701,8 @@ in {
         entries);
     in {
       imports =
-        lib.optional (entries != {}) ({config, ...}: {
+        lib.optional (coldOnes != []) (import ./standby-helper.nix {instances = coldOnes;})
+        ++ lib.optional (entries != {}) ({config, ...}: {
           networking.nftables.tables.ingress-host = {
             family = "inet";
             content = import ./host-firewall.nix {

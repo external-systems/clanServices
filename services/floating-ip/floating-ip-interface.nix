@@ -21,6 +21,16 @@ in {
       default = [];
       description = "The machines that may hold the address.";
     };
+    votes = mkOption {
+      type = types.attrsOf types.str;
+      default = {};
+      description = "Where each candidate writes what it sees of the primary: a ConfigMap in `kube-system`, by the candidate's name. Empty without a primary.";
+    };
+    primary = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "The machine outside the cluster that has the address while it is well (D219). Null: none.";
+    };
     gateway = mkOption {
       type = types.nullOr types.str;
       default = null;

@@ -1107,6 +1107,7 @@
               lib.optional ((value.floating_ip.lease or null) != null && lib.any (name: allMembers ? ${name}) (value.floating_ip.candidates or [])) {
                 name = value.floating_ip.lease;
                 nodes = builtins.filter (name: allMembers ? ${name}) value.floating_ip.candidates;
+                votes = value.floating_ip.votes or {};
               }
           ) (lib.attrValues (clanLib.selectExports (scope: scope.serviceName == "floating-ip") exports))
         );

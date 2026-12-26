@@ -106,6 +106,67 @@ gw = {
 - Without an `entry` the holder's health is its node being Ready.
 - The design is `specs/site.md` §5.
 
+## The addresses of an `ingress`
+
+One entry machine outside the cluster serves, and the cluster's servers
+are its cold standbys. They watch it, and move its addresses to one of
+themselves when most of them agree that it is down:
+
+```nix
+front = {
+  module = { name = "ingress"; input = "clanServices"; };
+  roles.entry = {
+    settings.addresses = {
+      ipv4 = ["203.0.113.50"];
+      ipv6 = ["2001:db8:f::50"];
+    };
+    machines = {
+      gate = {};
+      s1.settings.standby = true;
+      s2.settings.standby = true;
+      s3.settings.standby = true;
+    };
+  };
+};
+front-ip = {
+  module = { name = "floating-ip"; input = "clanServices"; };
+  roles = {
+    # the provider's name for it (Hetzner Cloud: the server id)
+    primary.machines.gate.settings.target = "110";
+    candidate = {
+      settings = {
+        ingress = ["front"];
+        provider.kind = "hcloud";
+      };
+      machines = { s1 = {}; s2 = {}; s3 = {}; };
+    };
+  };
+};
+```
+
+- **The primary has no token and no mover.** Only the servers do.
+- **Down** means: `quorum` of them (more than half) got no answer from
+  its `/ping` for `primaryDownAfter` (6 s). A server that is cut off
+  alone moves nothing.
+- **Back** after `return.after` (10 minutes) of good health, or with
+  `return.auto = false` only when asked.
+- A standby that does not answer `serveGrace` (60 s) after it began to
+  serve gives the addresses to the next one.
+- While the cluster is down nothing moves, and the primary goes on.
+- A move drops the connections that are open.
+
+By hand, as root on any of the servers:
+
+```sh
+floating-ip-front-ip status    # who has it, and since when
+floating-ip-front-ip standby   # move it away and keep it away (maintenance)
+floating-ip-front-ip primary   # move it back now
+```
+
+The entry machine keeps its written addresses on an interface at all
+times (`ingress` does not put them there). A standby gets them only
+while it serves.
+
 ## Not provable in VMs
 
 The real API calls. Run `floating-ip-hcloud check` and one move on real

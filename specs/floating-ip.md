@@ -33,7 +33,7 @@ decides anything.
 
 | Item | Rule |
 | --- | --- |
-| Roles | `candidate`: a machine that may hold the address. |
+| Roles | `candidate`: a machine that may hold the address. `primary`: only for the addresses of an `ingress` (§11). |
 | Instance settings | The provider (a built-in kind or a command, never a secret in it), its record (`timeout`, `readsPerHour`, `movesPerHour`: defaults per kind, §4 item 7), `provider.credentials` (clan var names), `addresses` (by default derived from the entry: one declaration, R16), hysteresis seconds. |
 | Per candidate | `target`: the provider's name or id for that server. Hetzner Cloud: leave it unset (null); the decider reads the server's own id from the metadata service when it starts (§4 item 11, D103), so no server id is written down. An explicit `target` wins. Robot and an own provider program need it (eval error when null): it is account data and comes from the private values repo through the fleet repo, never from this repo. |
 | Eval assertions | All candidates of an instance share one provider (hcloud addresses may move between locations; Robot's rule is not documented in its API). Candidates are members of the cluster that consumes the export and borders of the `edge` instance that holds the entry. A border's uplink is NOT a Cilium device (`specs/edge-ecmp.md` §4). No host address is needed on a candidate. |
@@ -283,3 +283,42 @@ Proofs: `checks.floating-ip-decider` (the cases
 `test_gatewayBuiltInProvider`, `test_gatewayCandidateIsNoGateway`); the
 suite `site-gateway` (a stand-in provider's route hook: the first
 holder, a holder's death).
+
+## 11. The addresses of an `ingress` (`specs/ingress.md` §5.3, D216, D217, D219)
+
+One entry machine outside the cluster, the **primary**, has the
+addresses while it is well. The cluster's servers watch it. When enough
+of them agree that it is down, one of them takes the addresses, and
+gives them back when the primary is well again.
+
+| Item | Rule |
+| --- | --- |
+| The setting | `ingress`: `ingress` instances whose written `addresses` move, as one. No `entry` then |
+| Role `primary` | One machine, with `target`, the provider's name for it. It runs no decider and has no token (D216): a stolen entry machine moves nothing |
+| Candidates | Nodes of a cluster (the lock is there) and cold standbys (`standby`) of every named instance |
+| Addresses | From the `ingress` export: each IPv4 address, and one address of each IPv6 /64, which is how a provider knows it |
+| Watching | Every tick each candidate asks each instance's `/ping` on the primary, over every address the two have in common. One that answers is enough. All instances must answer |
+| Votes | Each candidate writes what it sees and for how long into a ConfigMap of its own (`floating-ip-<instance>-vote-<node>`). Only its node may write it, every candidate may read it. A vote counts while its writer was seen to renew it within 35 s of the reader's own clock |
+| Down | `quorum` fresh votes (more than half of the candidates) say down for `primaryDownAfter` (6 s). One candidate that is cut off moves nothing |
+| Who decides | The holder of the lock, and it alone. The lock's `serving` says who should have the address, and is written before anything moves |
+| The holder's action | `ingress-standby serve <instance>` when it stages and holds, `rest` when it releases. The decider is a dynamic user: a root helper on a socket does it, and knows only this machine's cold instances |
+| A bad standby | One whose own `/ping` does not answer `serveGrace` (60 s) after it began to serve gives up the lock: the next takes over |
+| Back | `return.after` (600 s) of a `quorum` of votes saying up. `return.auto = false`: only when asked. The provider moves the address first; the standby rests after that is confirmed |
+| By hand | `floating-ip-<instance> status`, `standby` (move away and stay, before maintenance), `primary` (move back now), on any candidate |
+| No cluster | The API server does not answer: no vote, no lock, nothing moves. The primary keeps serving |
+| The health port | The primary's `/ping` port (the instance's own ports, base + 90) opens to the candidates' addresses only |
+
+The addresses are written on a machine only while its instance serves.
+On the primary they are there all the time.
+
+Not covered:
+
+- The primary answers the candidates but not the internet: nothing
+  moves. The candidates see its `/ping`, not its clients.
+- The primary dies and so do the servers' majority: nothing moves.
+- A move drops the connections that are open, each way.
+
+Proofs: `checks.floating-ip-decider` (votes, one alone, stale, a request,
+the way back); nix-unit `floating-ip-ingress`; the suite
+`floating-ip-ingress` (FI01 to FI09): three k3s servers and a primary,
+with the mock provider moving the routes.

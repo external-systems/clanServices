@@ -17,7 +17,11 @@ config.json:
    "verify_every": 300,
    "kube_credentials": {"kubeconfig": "kubeconfig", "client-certificate": "kube-cert",
                         "client-key": "kube-key", "certificate-authority": "kube-ca"},
-   "release_after": 10, "healthy_for": 4, "takeover_grace": 60}
+   "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
+   "local_health": [["http://127.0.0.1:18090/ping"]], "serve_grace": 60,
+   "primary": {"name": "gate", "target": "103", "health": [["http://10.0.0.21:18090/ping"]],
+               "votes": {"beta": "floating-ip-web-vote-beta"}, "quorum": 2,
+               "down_after": 6, "return_auto": true, "return_after": 600}}
 
 Every key is written by the service: none has a default here. `anchors`
 is only logged: it is in the file so that a deploy that moves the
@@ -28,6 +32,24 @@ The provider's budget is this candidate's share of the instance's.
 metadata service, which answers a server with its own id) once at its
 start, TARGET_TRIES times. Nobody answers with a name: it logs why and
 exits (systemd starts it again), and moves nothing.
+
+A primary (section 11 of the spec; D219): a machine outside the cluster
+that has the address while it is well. The candidates are its standbys.
+- Every candidate asks the primary's health address itself and writes
+  what it sees into a ConfigMap of its own (its vote).
+- The lock's `serving` says who should have the address: `primary` or
+  `standby`. Only the holder changes it, and before it acts on it.
+- primary -> standby: `quorum` fresh votes saw it down for `down_after`
+  seconds. standby -> primary: as many saw it up for `return_after`
+  seconds, unless `return_auto` is off.
+- `request` in the lock is the operator's: `standby` moves now and stays,
+  `primary` moves back as soon as `quorum` votes see it up.
+- A health list has one entry per front that moves: the addresses it may
+  answer at. All fronts must answer, each at one of its addresses.
+- A vote is fresh when this candidate saw it change within VOTE_FRESH
+  seconds of its own clock.
+- A holder that serves asks its own `local_health` too, `serve_grace`
+  seconds after it began.
 
 Rules:
 - Only the Lease holder calls `move`, and only within renew_deadline of
@@ -107,6 +129,12 @@ DEADLINE_MARGIN = 3
 # The extra read after acquiring and after a move comes this long after
 # the provider's timeout (seconds).
 RECHECK_MARGIN = 10
+# A vote is written this often, and when it changes; it counts as long
+# as this candidate saw it change so lately (seconds).
+VOTE_EVERY = 10
+VOTE_FRESH = 35
+# How long a health address may take to answer (seconds).
+HEALTH_TIMEOUT = 1
 # The window of the provider's budget (seconds).
 HOUR = 3600
 # Neighbour states of a gateway that answers (or answered lately).
@@ -287,6 +315,39 @@ class System:
             return False, "no backend announces the entry to this border"
         return True, "ok"
 
+    def answers(self, urls):
+        """Whether one of the health addresses says 200."""
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        for url in urls:
+            try:
+                with opener.open(url, timeout=HEALTH_TIMEOUT) as resp:
+                    if resp.status == 200:
+                        return True
+            except (OSError, ValueError, http.client.HTTPException):
+                continue
+        return False
+
+    def read_votes(self):
+        """Every candidate's vote: {node: (resource version, data)}."""
+        votes = self.cfg["primary"]["votes"]
+        code, out, err = self.kubectl("-n", self.cfg["lease"]["namespace"], "get", "configmap", *sorted(votes.values()), "-o", "json")
+        if code != 0:
+            raise RuntimeError(f"votes unreadable: {err.strip()[:120]}")
+        obj = json.loads(out)
+        found = {item["metadata"]["name"]: item for item in obj.get("items", [obj])}
+        return {node: (found[name]["metadata"].get("resourceVersion"), found[name].get("data") or {}) for node, name in votes.items() if name in found}
+
+    def write_vote(self, data):
+        lease = self.cfg["lease"]
+        name = self.cfg["primary"]["votes"][self.cfg["node"]]
+        code, out, err = self.kubectl("-n", lease["namespace"], "get", "configmap", name, "-o", "json")
+        if code != 0:
+            return False, err.strip()[:160]
+        # the object's labels are the cluster's: only `data` is ours
+        obj = dict(json.loads(out), data=data)
+        code, _, err = self.kubectl("replace", "-f", "-", stdin=json.dumps(obj))
+        return code == 0, err.strip()[:160]
+
     def read_lease(self):
         """The lock: a ConfigMap whose data holds a Lease's fields. A
         node's own identity may not write a Lease outside
@@ -302,10 +363,11 @@ class System:
             raise RuntimeError("lock unreadable: not an object")
         return obj
 
-    def write_lease(self, obj, holder, placed=None):
+    def write_lease(self, obj, holder, placed=None, extra=None):
         # The written times are for people and for `kubectl get`: no
         # candidate compares them with its own clock.
         data = obj.get("data") or {}
+        data.update(extra or {})
         wall = datetime.datetime.now(datetime.timezone.utc)
         if placed is not None:
             data["placedOn"] = placed
@@ -387,6 +449,74 @@ class Anchor:
             self.stage("re-assert")
 
 
+class Primary:
+    """What this candidate sees of the primary, what the others say, and
+    who should have the address."""
+
+    def __init__(self, cfg, system):
+        self.cfg = cfg
+        self.sys = system
+        self.up = None
+        self.since = None
+        self.written = None
+        self.written_at = None
+        # the last refusal that was logged
+        self.refused = None
+        # node -> (resource version, when we saw it change)
+        self.seen = {}
+        self.votes = {}
+
+    def observe(self):
+        now = self.sys.clock()
+        up = all(self.sys.answers(urls) for urls in self.cfg["health"])
+        if up != self.up:
+            self.sys.log(f"the primary {self.cfg['name']} {'answers' if up else 'does not answer'}")
+            self.up, self.since = up, now
+        seconds = int(now - self.since)
+        vote = (up, seconds >= self.cfg["down_after"])
+        if vote != self.written or since(self.written_at, now) >= VOTE_EVERY:
+            good, err = self.sys.write_vote({"primary": "up" if up else "down", "seconds": str(seconds)})
+            if good:
+                self.written, self.written_at, self.refused = vote, now, None
+            elif err != self.refused:
+                self.refused = err
+                self.sys.log(f"vote not written: {err}")
+
+    def count(self):
+        now = self.sys.clock()
+        self.votes = {}
+        for node, (version, data) in self.sys.read_votes().items():
+            if node not in self.seen:
+                # an old vote says nothing until it changes
+                self.seen[node] = (version, None)
+            elif self.seen[node][0] != version:
+                self.seen[node] = (version, now)
+            if since(self.seen[node][1], now) <= VOTE_FRESH:
+                try:
+                    self.votes[node] = (data.get("primary"), int(data.get("seconds") or 0))
+                except ValueError:
+                    continue
+
+    def agreed(self, state, seconds):
+        return sum(1 for vote, held in self.votes.values() if vote == state and held >= seconds) >= self.cfg["quorum"]
+
+    def decide(self, serving, request):
+        """(who should serve, why), or None: as it is."""
+        if serving == "primary":
+            if request == "standby":
+                return "standby", "requested"
+            if self.agreed("down", self.cfg["down_after"]):
+                return "standby", f"the primary is down: {self.votes}"
+            return None
+        if request == "standby":
+            return None
+        if request == "primary":
+            return ("primary", "requested") if self.agreed("up", 0) else None
+        if self.cfg["return_auto"] and self.agreed("up", self.cfg["return_after"]):
+            return "primary", f"the primary is well for {self.cfg['return_after']} s"
+        return None
+
+
 class Decider:
     def __init__(self, cfg, system):
         self.cfg = cfg
@@ -406,6 +536,11 @@ class Decider:
         self.me = cfg["node"]
         self.target = cfg["target"]
         self.anchor = Anchor(system)
+        self.primary = Primary(cfg["primary"], system) if cfg["primary"] else None
+        # who should have the address: this holder, or the primary
+        self.to_primary = False
+        # when this machine began to serve
+        self.serving_since = None
         self.last_read_fail = None
         self.last_fenced_check = None
         self.fenced_every = FENCED_CHECK_EVERY
@@ -445,6 +580,57 @@ class Decider:
         may land after this one."""
         self.recheck_at = self.sys.clock() + self.provider_timeout + RECHECK_MARGIN
 
+    def serves_badly(self, now):
+        """This machine should serve and its own front does not answer."""
+        if self.anchor.state not in ("held", "staged"):
+            self.serving_since = None
+            return False
+        if self.serving_since is None:
+            self.serving_since = now
+        if not self.cfg["local_health"] or now - self.serving_since < self.cfg["serve_grace"]:
+            return False
+        return not all(self.sys.answers(urls) for urls in self.cfg["local_health"])
+
+    def choose(self, lease):
+        """The holder, right after it renewed: who should have the
+        address. The answer is in the lock before anything moves."""
+        spec = lease.get("data") or {}
+        serving = spec.get("serving") or "primary"
+        request = spec.get("request") or ""
+        try:
+            self.primary.count()
+            wanted = self.primary.decide(serving, request)
+        except (RuntimeError, ValueError) as error:
+            self.log(f"{error}: the address stays")
+            wanted = None
+        if wanted:
+            extra = {"serving": wanted[0]}
+            if wanted[0] == "primary":
+                extra["request"] = ""
+            current = self.sys.read_lease()
+            if ((current.get("data") or {}).get("holderIdentity")) != self.me:
+                return False
+            good, err = self.sys.write_lease(current, self.me, None, extra)
+            if not good:
+                self.log(f"cannot record {wanted[0]}: {err}")
+                return False
+            self.log(f"the {wanted[0]} should have the address ({wanted[1]})")
+            serving = wanted[0]
+            self.verified = {}
+            self.backoff, self.next_try = 0, None
+        elif request == "primary" and serving == "primary":
+            self.sys.write_lease(self.sys.read_lease(), self.me, None, {"request": ""})
+        self.to_primary = serving == "primary"
+        return True
+
+    def placed(self):
+        """What the holder writes about where the provider points."""
+        if self.here:
+            return self.me
+        if self.primary and self.to_primary and all(addr in self.verified for addr in self.cfg["addresses"]):
+            return self.primary.cfg["name"]
+        return None
+
     def tick(self):
         self.anchor.done_this_tick = False
         try:
@@ -482,6 +668,10 @@ class Decider:
             ok, why = self.sys.healthy()
         except (OSError, ValueError) as error:
             ok, why = False, f"health check failed: {error}"
+        if ok and self.serves_badly(t):
+            ok, why = False, "this machine serves and its own health address does not answer"
+        if self.primary:
+            self.primary.observe()
         if ok:
             self.bad_since = None
             self.good_since = t if self.good_since is None else self.good_since
@@ -519,7 +709,9 @@ class Decider:
                 return
             if not ok:
                 self.log(f"unhealthy ({why}) for {round(t - self.bad_since)} s: holding on")
-            good, err = self.sys.write_lease(lease, self.me, self.me if self.here else None)
+            good, err = self.sys.write_lease(lease, self.me, self.placed())
+            if good and self.primary and not self.choose(lease):
+                return
             if good:
                 self.last_renew = t
                 if not self.holding:
@@ -574,6 +766,9 @@ class Decider:
             self.recheck_at = None
             self.verified = {}
             self.log("read the provider once more: a move that was still running may have landed")
+        if self.primary and self.to_primary:
+            self.place_primary()
+            return
         for addr in self.cfg["addresses"]:
             if since(self.verified.get(addr), self.sys.clock()) < self.verify_every:
                 continue
@@ -610,6 +805,34 @@ class Decider:
             if not self.here:
                 self.anchor.release("the move failed and no address of the instance points here")
             return
+
+    def place_primary(self):
+        """The holder: make the provider point at the primary, then rest."""
+        target = self.primary.cfg["target"]
+        for addr in self.cfg["addresses"]:
+            if since(self.verified.get(addr), self.sys.clock()) < self.verify_every:
+                continue
+            self.verified.pop(addr, None)
+            code, out, err = self.provider("holder", addr)
+            good, current = parse_target(out) if code == 0 else (False, f"rc {code} {err}")
+            if not good:
+                self.fail(f"provider holder {addr}: {current}")
+                return
+            if current == self.target:
+                self.here.add(addr)
+            if current != target:
+                if since(self.last_renew, self.sys.clock()) > self.renew_deadline:
+                    return
+                code, _, err = self.provider("move", addr, target)
+                self.recheck_later()
+                if code != 0:
+                    self.fail(f"provider move {addr}: rc {code} {err}")
+                    return
+                self.log(f"moved {addr}: {current} -> {target} (the primary)")
+            self.verified[addr] = self.sys.clock()
+            self.backoff = 0
+            self.here.discard(addr)
+        self.anchor.release(f"the provider points at the primary {self.primary.cfg['name']}")
 
 
 def main():

@@ -425,21 +425,18 @@ An entry of `addresses.ipv4` or `addresses.ipv6` is one string
   on IPv4 need two IPv4 addresses. On IPv6 each instance takes its own
   address of the prefix.
 
-### 5.3 What `floating-ip` must learn
+### 5.3 What `floating-ip` does
 
-Today `floating-ip` moves the addresses of one `edge` entry, or a
-site's gateway routes (`specs/floating-ip.md` §3, §10). For `ingress`
-it moves, as one unit between the entry machines (D189):
+`floating-ip` moves the written `addresses` of the instances it names,
+as one unit, between one entry machine outside the cluster and its cold
+standbys on the cluster's servers (`specs/floating-ip.md` §11, D219).
 
-1. the floating IPv4 addresses of every instance on the machine set;
-2. the floating IPv6 prefix.
-
-| Change | Where |
+| From here | For what |
 | --- | --- |
-| A candidate may be an entry machine of `ingress`, not only a border of `edge` | `floating-ip`: the eval assertion of §3 there |
-| The unit to move is read from the `ingress` export (addresses, prefix) | `floating-ip`, the export `ingress` |
-| Health of a candidate: its Traefik answers on loopback (`ping`), and its bouncer runs | a hook like the site's (`specs/floating-ip.md` §10), from `ingress` |
-| A candidate that is no cluster node has no kubelet identity for the lock | It gets a lock identity of its own: a static token as in §6.3, allowed that one object. The lock stays in the cluster (D197, Q9) |
+| The export's `dns.targets` of kind `address` | Which addresses move |
+| `standby` and `healthPort` in the export | The checks at evaluation, and where `/ping` answers |
+| `ingress-standby serve\|rest\|status <instance>` | The mover starts and stops a cold instance. Root does it directly; members of the group `ingress-standby` ask a root helper over a socket, which knows this machine's cold instances only |
+| The firewall of the primary | `/ping` is open to the candidates' addresses, and to loopback everywhere else |
 
 - A **cold standby** (`standby = true` on a machine, D217) runs nothing
   of the instance but the bans, until `ingress-<instance>-serve.service`
@@ -460,15 +457,12 @@ it moves, as one unit between the entry machines (D189):
   its own machine. So an instance on `node` addresses is served by
   all its machines at once, and an instance on floating addresses by
   one at a time, with the others ready.
-- **Without a cluster `floating-ip` cannot move anything yet**: its
-  lock is an object in the cluster (D208). Until it has another lock,
-  an instance with no cluster on several entry machines uses `node`
-  addresses, or its floating address stays where the infra clan's tofu
-  put it (§14.2).
+- **Without a cluster `floating-ip` moves nothing**: its lock is an
+  object in the cluster (D216). An instance with no cluster on several
+  entry machines uses `node` addresses, or its floating address stays
+  where the infra clan's tofu put it (§14.2).
 - `node` addresses are not moved. `floating-ip` has nothing to do for
   an instance that has only those.
-- The health of a candidate is the health endpoint of each instance
-  on it (§6.1, D203).
 - A move drops what is open (§11 item 5).
 
 ### 5.4 DNS
@@ -1375,7 +1369,7 @@ ingress controller stay off.
 
 | Service | Change |
 | --- | --- |
-| `floating-ip` | §5.3. It asks each instance's health endpoint (D203) |
+| `floating-ip` | §5.3: `dns.targets`, `standby`, `healthPort`. It asks each instance's health endpoint (D203) |
 | `site` | An entry machine that is no node is a `host` of the site (`specs/site.md` §3). |
 | `lib/guards` | The entry tables are guard tables: `sources`, the bouncer's chains, the redirect. `ingress` forwards nothing and sets no forwarding sysctl |
 | `mdmesh` (new) | §7.6 |
@@ -1672,7 +1666,7 @@ The questions keep their numbers; rules in this spec cite them.
 | 6 | One machine runs the shared CrowdSec Local API; while it is away bans are kept and no new one is shared; no second Local API | D195 | §9 |
 | 7 | Headscale's STUN port is not fronted; only its HTTPS goes through `ingress` | D196 | §7.5 |
 | 8 | A probe decides whether an entry machine that is no node balances the pool itself; until then `floating-ip` moves the route. Moot since D207 | D197 | §8 |
-| 9 | An entry machine that is no node gets a lock identity of its own for `floating-ip`; the lock stays in the cluster | D197 | §5.3 |
+| 9 | An entry machine that is no node gets a lock identity of its own for `floating-ip`; the lock stays in the cluster. Replaced: such a machine has no lock and no token | D197, D216 | §5.3 |
 | 10 | Admission says who may write a Gateway or an IngressRoute of an instance's class, and refuses a Gateway without `spec.tls.frontend` where the instance requires a client certificate | D198 | §10.2 |
 | 11 | The first build: k3s, a site of kind `hcloud`, an entry machine that is no node. Since D208 that is the first build WITH a cluster | D199 | §15 |
 | 12 | The Gateway API and Traefik CRDs are in the bundle only when an instance names the cluster | D199 | §10.2 |
@@ -1787,7 +1781,7 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 10 | **Built.** Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a Gateway without `spec.tls.frontend` refused; the pinned range sets (`ingress-mtls`). `trustedProxies`, forged headers, bans in Traefik (`ingress-cdn`) | `ingress-mtls`, `ingress-cdn` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Built.** Several clusters: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
 | 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
-| 13 | An entry machine that is a cluster node (hole 9), as a cold standby (D217). **Built** | `ingress-standby` | The provider's own routing of the address |
+| 13 | An entry machine that is a cluster node (hole 9), as a cold standby (D217), and `floating-ip` moving the addresses there and back (D219). **Built** | `ingress-standby`, `floating-ip-ingress` | The provider's own routing of the address |
 | 14 | The hostile suite: scans of an entry machine's public addresses, the token stolen, a hostile tenant in a scoped instance, a forged sender on the private link | `ingress-hostile` | Whether the provider drops a forged sender on its public network |
 | 15 | rke2 twins; the kind `lan` | `rke2-ingress-entry` and on | |
 

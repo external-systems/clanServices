@@ -13,7 +13,8 @@ declarations themselves, so they always match the code.
 | [attic](attic.md) | [`server`](attic.md#role-server) | 13 | A Nix binary cache (attic) behind the tailnet: one server, clients that pull, tokens for CI |
 | [edge](edge.md) | [`backend`](edge.md#role-backend) | 2 | Edge ECMP: public entry addresses spread over every node with a ready backend, the client address kept |
 | [edge](edge.md) | [`border`](edge.md#role-border) | 16 | Edge ECMP: public entry addresses spread over every node with a ready backend, the client address kept |
-| [floating-ip](floating-ip.md) | [`candidate`](floating-ip.md#role-candidate) | 19 | Moves a provider's floating address to a healthy edge border: a Lease lock, health, fail static, a pluggable provider |
+| [floating-ip](floating-ip.md) | [`candidate`](floating-ip.md#role-candidate) | 25 | Moves a provider's floating address to a healthy edge border: a Lease lock, health, fail static, a pluggable provider |
+| [floating-ip](floating-ip.md) | [`primary`](floating-ip.md#role-primary) | 1 | Moves a provider's floating address to a healthy edge border: a Lease lock, health, fail static, a pluggable provider |
 | [headscale](headscale.md) | [`client`](headscale.md#role-client) | 15 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
 | [headscale](headscale.md) | [`server`](headscale.md#role-server) | 34 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
 | [host-tuning](host-tuning.md) | [`default`](host-tuning.md#role-default) | 18 | Host networking tuning per machine: congestion control, buffers, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath |

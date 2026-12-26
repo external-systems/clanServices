@@ -35,6 +35,16 @@ in {
       default = "";
       description = "The instance's name.";
     };
+    standby = mkOption {
+      type = types.bool;
+      default = false;
+      description = "The machine is a cold standby of the instance: whoever moves the addresses starts it.";
+    };
+    healthPort = mkOption {
+      type = types.port;
+      default = 0;
+      description = "Where the instance answers `/ping`: on loopback, and for the machines that move its addresses.";
+    };
     cluster = mkOption {
       type = types.nullOr types.str;
       default = null;
