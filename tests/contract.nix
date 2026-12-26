@@ -115,6 +115,10 @@
       "D196" = ["HI04"];
       "D212" = ["HI01" "HI02" "HI03" "HI05"];
     };
+    "services/ingress/tests/vm/gitops.nix" = {
+      "D221" = ["IO01" "IO02" "IO03" "IO04" "IO07" "IO08" "IO09" "IO10" "IO11" "IO12"];
+      "D222" = ["IO05" "IO06"];
+    };
     "services/ingress/tests/vm/networks.nix" = {
       "D218" = ["IW03"];
       "D223" = ["IW01" "IW02" "IW04" "IW05"];

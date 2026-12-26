@@ -174,11 +174,18 @@ in {
           description = "Hostnames handed on beside those of the listeners, the host sites and the dashboard: names only an IngressRoute, an Ingress or a Gateway of your own has.";
         };
       };
-      scope.namespaces = mkOption {
-        type = types.listOf types.str;
-        default = [];
-        example = ["web"];
-        description = "The namespaces the instance reads, Secrets included, and whose pods it reaches. The kube service makes and labels them.";
+      scope = {
+        kind = mkOption {
+          type = types.enum ["namespaces" "cluster"];
+          default = "namespaces";
+          description = "With a `cluster`: what the instance reads of it. `namespaces`: `scope.namespaces` and nothing else, so a new one needs a deploy. `cluster`: routes and Services of every namespace, for new domains, namespaces and routes from GitOps with no deploy. A namespace joins by the label `clan.lol/ingress-<instance>=allow`, and a ListenerSet adds a domain. Secrets are read in `scope.namespaces` only.";
+        };
+        namespaces = mkOption {
+          type = types.listOf types.str;
+          default = [];
+          example = ["web"];
+          description = "The namespaces whose Secrets the instance reads: where its Gateway and the certificates live. With the kind `namespaces` also the only ones it reads at all, and whose pods it reaches. The kube service makes and labels them.";
+        };
       };
       providers = {
         crd.enable = mkOption {
@@ -608,6 +615,7 @@ in {
         flake = directory;
         default = "";
       };
+      wholeCluster = settings.scope.kind == "cluster";
       gatewayNamespace =
         if settings.gateway.namespace != null
         then settings.gateway.namespace
@@ -765,6 +773,7 @@ in {
         # --- the cluster
         ++ lib.optionals (!hasCluster) (
           lib.optional (settings.scope.namespaces != []) "`scope.namespaces` is set without a `cluster`"
+          ++ lib.optional wholeCluster "`scope.kind` is set without a `cluster`"
           ++ lib.optional (settings.gateway.listeners != {}) "`gateway.listeners` is set without a `cluster`"
           ++ lib.optional (settings.gateway.annotations != {}) "`gateway.annotations` is set without a `cluster`"
           ++ lib.optional (settings.dnsTokenSecret != null) "`dnsTokenSecret` is set without a `cluster`"
@@ -775,7 +784,14 @@ in {
           ++ lib.optional (clusterFacts != null && apiServers == []) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
           ++ lib.optional (clusterFacts != null && clusterFacts.members ? ${machine.name}) "it is a node of the cluster '${settings.cluster}': an entry machine on a cluster node is a later step (specs/ingress.md §11, hole 9)"
           ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of a `site` on the cluster's network"
-          ++ lib.optional (settings.scope.namespaces == []) "`scope.namespaces` is empty: the instance would read nothing of the cluster '${settings.cluster}'"
+          ++ lib.optional (settings.scope.namespaces == []) "`scope.namespaces` is empty: the instance would read ${
+            if wholeCluster
+            then "no certificate"
+            else "nothing"
+          } of the cluster '${settings.cluster}'"
+          # Traefik's Ingress provider lists the Secrets of every
+          # namespace it watches (D222)
+          ++ lib.optional (wholeCluster && settings.providers.ingress.enable) "`providers.ingress.enable` with `scope.kind = \"cluster\"` would need every Secret of the cluster: use HTTPRoutes or IngressRoutes, or a second instance with the kind `namespaces`"
           ++ map (n: "`scope.namespaces` holds '${n}', which is the cluster's own: its Secrets are the cluster's keys") (builtins.filter (n: lib.hasPrefix "kube-" n) settings.scope.namespaces)
           ++ lib.optional (settings.scope.namespaces != [] && !lib.elem gatewayNamespace settings.scope.namespaces) "`gateway.namespace` '${gatewayNamespace}' is not in `scope.namespaces`"
           ++ lib.optional (!settings.gateway.enable && settings.gateway.listeners != {}) "`gateway.listeners` has no effect with `gateway.enable = false`"
@@ -993,11 +1009,13 @@ in {
         ingress = {
           instance = instanceName;
           inherit (settings) cluster tags;
+          scope = settings.scope.kind;
           inherit (settings.scope) namespaces;
           gateway = {
             enable = hasCluster && settings.gateway.enable;
             namespace = gatewayNamespace;
             httpPort = ownPorts.web;
+            httpsPort = ownPorts.websecure;
             inherit (settings.gateway) annotations;
             listeners = lib.mapAttrs (_: l: l // {ownPort = ownPorts.websecure;}) listeners;
             reservedPorts = map (name: ownPorts.${name}) (["web" "websecure"] ++ lib.unique (builtins.filter (name: settings.entryPoints ? ${name}) hostEntryPoints));
@@ -1312,13 +1330,18 @@ in {
                         endpoint = "https://127.0.0.1:${toString ownPorts.api}";
                         token = "/run/credentials/${unit}.service/cluster-token";
                         certAuthFilePath = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
-                        inherit (settings.scope) namespaces;
                       };
+                      # what it watches, and where it reads Secrets
+                      scope =
+                        if wholeCluster
+                        then {secretNamespaces = settings.scope.namespaces;}
+                        else {inherit (settings.scope) namespaces;};
                       class = identity.class instanceName;
                     in
                       lib.optionalAttrs hasCluster {
                         kubernetesGateway =
                           access
+                          // scope
                           // {
                             gatewayClass = class;
                             # Traefik's default lets a route of any namespace
@@ -1330,21 +1353,24 @@ in {
                       // lib.optionalAttrs (hasCluster && settings.providers.crd.enable) {
                         kubernetesCRD =
                           access
+                          // scope
                           // {
                             ingressClass = class;
-                            # The instance's middlewares, `<name>@file`
-                            # (D213). It opens its services too: those the
-                            # admission rules refuse (§6.6).
-                            crossProviderNamespaces = settings.scope.namespaces;
                             # no namespace: that name cannot exist
                             defaultTLSResourcesNamespace = "none.invalid";
                             disableClusterScopeResources = true;
                             safeNaming = true;
-                          };
+                          }
+                          # The instance's middlewares, `<name>@file`
+                          # (D213). It opens its services too: those the
+                          # admission rules refuse (§6.6). Unset is every
+                          # namespace: which ones join is known at run time.
+                          // lib.optionalAttrs (!wholeCluster) {crossProviderNamespaces = settings.scope.namespaces;};
                       }
                       // lib.optionalAttrs (hasCluster && settings.providers.ingress.enable) {
                         kubernetesIngress =
                           access
+                          // scope
                           // {
                             ingressClass = class;
                             crossProviderNamespaces = settings.scope.namespaces;

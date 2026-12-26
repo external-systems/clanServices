@@ -4,6 +4,11 @@
 # certificate resolvers of the entry machine. So per instance and kind:
 # one admission policy, bound to the namespaces labelled for it.
 #
+# An instance with the scope `cluster` reads the objects of every
+# namespace, labelled or not. So there every policy is bound to all of
+# them, and an object of the instance's class outside a labelled
+# namespace is refused (D221).
+#
 # The hostnames are the entry machine's own sites. Their routers also
 # outrank every priority allowed here, so a route written before the
 # policy, or a pattern that matches such a name, wins nothing either.
@@ -29,6 +34,24 @@ in rec {
   policies = instance: let
     inherit (instance) gateway providers sites;
     class = identity.class instance.name;
+    wholeCluster = instance.scope == "cluster";
+    label = identity.label instance.name;
+    joined = lib.optional wholeCluster (must "has(namespaceObject.metadata.labels) && ${text label} in namespaceObject.metadata.labels && namespaceObject.metadata.labels[${text label}] == 'allow'" "This namespace has not joined the instance: it needs the label ${label}=allow.");
+    # the routes that could be the instance's: those of its Gateway, or
+    # of a ListenerSet
+    ofGateway =
+      if wholeCluster && gateway.enable
+      then "${list ["parentRefs"]}.exists(p, p.name == ${text class} || (has(p.kind) && p.kind == 'ListenerSet'))"
+      else null;
+    # what a listener written in the cluster may not take
+    listenerRules =
+      [
+        (must "object.spec.listeners.all(l, !has(l.hostname) || ${free "l.hostname"})" taken)
+        (must "object.spec.listeners.all(l, l.protocol != 'TLS' || (has(l.hostname) && ${celList exact}.all(n, !l.hostname.startsWith('*.') || !n.endsWith(l.hostname.substring(1)))))" "A TLS listener needs a hostname that covers no site of the entry machine.")
+        (must "object.spec.listeners.all(l, !(l.protocol in ['TCP', 'UDP']) || !(l.port in [${lib.concatMapStringsSep ", " toString gateway.reservedPorts}]))" "This port is the entry machine's own.")
+      ]
+      ++ lib.optional wholeCluster (must "object.spec.listeners.all(l, !has(l.allowedRoutes) || !has(l.allowedRoutes.namespaces) || !has(l.allowedRoutes.namespaces.from) || l.allowedRoutes.namespaces.from in ['Same', 'None'] || (l.allowedRoutes.namespaces.from == 'Selector' && has(l.allowedRoutes.namespaces.selector) && has(l.allowedRoutes.namespaces.selector.matchLabels) && ${text label} in l.allowedRoutes.namespaces.selector.matchLabels && l.allowedRoutes.namespaces.selector.matchLabels[${text label}] == 'allow'))" "Routes come from this namespace or from those with the label ${label}=allow: `allowedRoutes.namespaces.from` is Same, or Selector with that label in `matchLabels`.");
+    noTls = whenMutual [(must "object.spec.listeners.all(l, l.protocol != 'TLS')" "${certain}: a TLS listener cannot.")];
     wild = map (lib.removePrefix "*") (builtins.filter (lib.hasPrefix "*.") sites.hostnames);
     exact = builtins.filter (n: !lib.hasPrefix "*." n) sites.hostnames;
     free = name: "(!(${name} in ${celList exact}) && !(${celList wild}.exists(s, ${name}.endsWith(s))))";
@@ -41,7 +64,7 @@ in rec {
     hostnames = {
       group = "gateway.networking.k8s.io";
       version = "*";
-      when = null;
+      when = ofGateway;
       rules = [(must "${list ["hostnames"]}.all(h, ${free "h"})" taken)];
     };
     traefik = when: rules: {
@@ -58,7 +81,6 @@ in rec {
     asks = "has(object.spec.tls) && has(object.spec.tls.frontend) && has(object.spec.tls.frontend.default) && has(${validation})";
     gatewayAsks = whenMutual [
       (must "${asks} && size(${validation}.caCertificateRefs) == 1 && ${validation}.caCertificateRefs.all(r, r.kind == 'ConfigMap' && r.name == ${text (identity.clientCa instance.name)} && (!has(r.namespace) || r.namespace == object.metadata.namespace)) && (!has(${validation}.mode) || ${validation}.mode == 'AllowValidOnly') && size(${path "object.spec" ["tls" "frontend" "perPort"] "[]"}) == 0" "${certain}: `spec.tls.frontend.default.validation` names the ConfigMap `${identity.clientCa instance.name}` and nothing else, without `perPort`.")
-      (must "object.spec.listeners.all(l, l.protocol != 'TLS')" "${certain}: a TLS listener cannot.")
     ];
     # `match` as Traefik reads it: one exact name in backticks
     sni = "'^HostSNI\\\\(`[a-z0-9]([a-z0-9.-]*[a-z0-9])?`\\\\)$'";
@@ -72,16 +94,32 @@ in rec {
         version = "*";
         when = "object.spec.gatewayClassName == ${text class}";
         rules =
-          gatewayAsks
+          joined
+          ++ gatewayAsks
+          ++ noTls
           ++ (
             if gateway.enable
             then [(must "object.metadata.name == ${text class} && object.metadata.namespace == ${text gateway.namespace}" "The instance has one Gateway, `${gateway.namespace}/${class}`, and its listeners are in the inventory.")]
-            else [
-              (must "object.spec.listeners.all(l, !has(l.hostname) || ${free "l.hostname"})" taken)
-              (must "object.spec.listeners.all(l, l.protocol != 'TLS' || (has(l.hostname) && ${celList exact}.all(n, !l.hostname.startsWith('*.') || !n.endsWith(l.hostname.substring(1)))))" "A TLS listener needs a hostname that covers no site of the entry machine.")
-              (must "object.spec.listeners.all(l, !(l.protocol in ['TCP', 'UDP']) || !(l.port in [${lib.concatMapStringsSep ", " toString gateway.reservedPorts}]))" "This port is the entry machine's own.")
-            ]
+            else listenerRules
           );
+      };
+      # New domains from GitOps. Its listeners take the client check of
+      # their Gateway.
+      listenersets = {
+        group = "gateway.networking.k8s.io";
+        version = "*";
+        when =
+          if gateway.enable
+          then "object.spec.parentRef.name == ${text class}"
+          else null;
+        rules =
+          joined
+          ++ noTls
+          ++ listenerRules
+          ++ [
+            (must "object.spec.listeners.all(l, !(l.protocol in ['HTTPS', 'TLS']) || l.port == ${toString gateway.httpsPort})" "A listener names the instance's own port: ${toString gateway.httpsPort}, behind the public 443.")
+            (must "object.spec.listeners.all(l, l.protocol != 'HTTP' || l.port == ${toString gateway.httpPort})" "A listener names the instance's own port: ${toString gateway.httpPort}, behind the public 80.")
+          ];
       };
     }
     # Who may write in the namespace could otherwise bring a CA of their
@@ -95,7 +133,8 @@ in rec {
       };
     }
     // lib.optionalAttrs providers.crd {
-      ingressroutes = traefik ofClass ([
+      ingressroutes = traefik ofClass (joined
+        ++ [
           (must "${routes}.all(r, !has(r.priority) || r.priority < ${toString hostPriority})" low)
           # Traefik also reads a double-quoted string, with escapes
           (must "${routes}.all(r, !r.match.contains('\"'))" "Write names and patterns in a rule in backticks.")
@@ -105,7 +144,8 @@ in rec {
           noResolver
         ]
         ++ whenMutual [noOptions]);
-      ingressroutetcps = traefik ofClass ([
+      ingressroutetcps = traefik ofClass (joined
+        ++ [
           (must (entryPoints (["websecure"] ++ sites.freeEntryPoints.tcp)) "An IngressRouteTCP is for websecure and for the TCP entry points no host service uses.")
           # On 443 a TCP route comes before every HTTPS site.
           (must "(size(${list ["entryPoints"]}) > 0 && !('websecure' in ${list ["entryPoints"]})) || ${routes}.all(r, r.match.matches(${sni}))" "On websecure an IngressRouteTCP names one hostname: HostSNI(`name`), in lower case.")
@@ -116,10 +156,11 @@ in rec {
         ++ whenMutual [
           (must "(size(${list ["entryPoints"]}) > 0 && !('websecure' in ${list ["entryPoints"]})) || (!${path "object.spec" ["tls" "passthrough"] "false"} && ${path "object.spec" ["tls" "options" "name"] "''"} == '')" "${certain}: on websecure no `tls.passthrough` and no `tls.options`.")
         ]);
-      ingressrouteudps = traefik ofClass [
-        (must "size(${list ["entryPoints"]}) > 0 && ${entryPoints sites.freeEntryPoints.udp}" "An IngressRouteUDP names its entry points, and only those no host service uses.")
-        (must services foreignService)
-      ];
+      ingressrouteudps = traefik ofClass (joined
+        ++ [
+          (must "size(${list ["entryPoints"]}) > 0 && ${entryPoints sites.freeEntryPoints.udp}" "An IngressRouteUDP names its entry points, and only those no host service uses.")
+          (must services foreignService)
+        ]);
       traefikservices = traefik null [
         (must (lib.concatStringsSep " && " [
             (own (list ["weighted" "services"]))
@@ -151,6 +192,10 @@ in rec {
           ];
       };
     };
+
+  # Names that mean something to other controllers of the cluster too, and
+  # that Traefik takes from no namespace (`defaultTLSResourcesNamespace`).
+  labelledOnly = ["tlsoptions" "tlsstores" "configmaps"];
 
   objects = {
     instance,
@@ -189,11 +234,14 @@ in rec {
         apiVersion = "admissionregistration.k8s.io/v1";
         kind = "ValidatingAdmissionPolicyBinding";
         metadata = {inherit name labels;};
-        spec = {
-          policyName = name;
-          validationActions = ["Deny"];
-          matchResources.namespaceSelector.matchLabels.${identity.label instance.name} = "allow";
-        };
+        spec =
+          {
+            policyName = name;
+            validationActions = ["Deny"];
+          }
+          // lib.optionalAttrs (instance.scope != "cluster" || lib.elem resource labelledOnly) {
+            matchResources.namespaceSelector.matchLabels.${identity.label instance.name} = "allow";
+          };
       }
     ]) (policies instance));
 }
