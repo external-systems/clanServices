@@ -57,6 +57,7 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `tls.backendPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `8085` | nginx, ingress: the port Headscale listens on (plain HTTP, for the proxy only; on loopback unless an entry machine is another machine). Not 8080 (attic), 9090 (metrics) or 50443 (gRPC). |
 | `tls.certFile` | null or string | `null` | files: the certificate chain (PEM). |
 | `tls.ingress.instance` | null or string | `null` | ingress: the instance that fronts Headscale. Exactly one of `instance` and `tag`. |
+| `tls.ingress.network` | null or string | `null` | ingress: The network an entry machine on another machine comes over, by the name of its instance: a `site`, a fabric, a VPN. Null: the one both are in. |
 | `tls.ingress.stun.ipv4` | null or string | `null` | ingress on another machine: this machine's public IPv4 address, for STUN. A proxy cannot carry STUN: it tells a client the address the server sees (D196). |
 | `tls.ingress.stun.ipv6` | null or string | `null` | The same, IPv6. |
 | `tls.ingress.tag` | null or string | `null` | ingress: a tag an instance carries, instead of its name. |

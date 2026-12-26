@@ -36,8 +36,8 @@ in {
     categories = ["Network"];
     constraints.roles.server.maxMachines = 1;
     exports = {
-      inputs = ["ingress" "node_transport"];
-      out = ["networking" "peer" "ingress_backend"];
+      inputs = ["ingress" "netif" "node_transport" "private_network"];
+      out = ["networking" "peer" "ingress_backend" "private_network"];
     };
   };
 
@@ -95,6 +95,12 @@ in {
               default = null;
               example = "public";
               description = "ingress: a tag an instance carries, instead of its name.";
+            };
+            network = mkOption {
+              type = types.nullOr types.str;
+              default = null;
+              example = "home";
+              description = "ingress: The network an entry machine on another machine comes over, by the name of its instance: a `site`, a fabric, a VPN. Null: the one both are in.";
             };
             stun = {
               ipv4 = mkOption {
@@ -270,11 +276,14 @@ in {
       inherit (entry) proxies;
     in {
       exports = mkExports (lib.optionalAttrs viaIngress {
-        ingress_backend.endpoints."headscale-${instanceName}" = {
-          hostnames = [(hostOf settings.serverUrl)];
-          port = settings.tls.backendPort;
-          healthPath = "/health";
-          inherit (wanted) instance tag;
+        ingress_backend = {
+          opensPorts = true;
+          endpoints."headscale-${instanceName}" = {
+            hostnames = [(hostOf settings.serverUrl)];
+            port = settings.tls.backendPort;
+            healthPath = "/health";
+            inherit (wanted) instance tag network;
+          };
         };
       });
       nixosModule = {
@@ -483,6 +492,10 @@ in {
             message = "headscale/${instanceName}: machine '${machine.name}': no address of the entry machines ${lib.concatStringsSep ", " otherEntries} is known, so their forwarded client addresses cannot be believed: put them in a `site` with this machine";
           }
           {
+            assertion = otherEntries == [] || config.networking.nftables.enable;
+            message = "headscale/${instanceName}: machine '${machine.name}': its entry is another machine: needs `networking.nftables.enable`";
+          }
+          {
             assertion = !apart || wanted.stun.ipv4 != null || wanted.stun.ipv6 != null;
             message = "headscale/${instanceName}: machine '${machine.name}': its entry is another machine, and a proxy cannot carry STUN: set tls.ingress.stun to this machine's public address, or derp.enable = false";
           }
@@ -622,18 +635,21 @@ in {
         };
         systemd.services.headscale.restartTriggers = [(builtins.toJSON policy)];
 
-        networking = {
-          firewall = {
-            # behind `ingress` its role `backend` opens what is needed
-            allowedTCPPorts = lib.optional (!viaIngress) settings.port ++ lib.optional viaNginx 80;
-            allowedUDPPorts = lib.optional settings.derp.enable settings.derp.stunPort;
-            extraCommands = lib.mkIf (lim.enable && !config.networking.nftables.enable) iptCommands;
-          };
-          nftables.tables."headscale-${instanceName}" = lib.mkIf (lim.enable && config.networking.nftables.enable) {
-            family = "inet";
-            content = nftTable;
-          };
-        };
+        networking = lib.mkMerge [
+          # behind `ingress` the port is the entry machines' only
+          (lib.mkIf viaIngress (entry.firewall "headscale-${instanceName}" [settings.tls.backendPort]))
+          {
+            firewall = {
+              allowedTCPPorts = lib.optional (!viaIngress) settings.port ++ lib.optional viaNginx 80;
+              allowedUDPPorts = lib.optional settings.derp.enable settings.derp.stunPort;
+              extraCommands = lib.mkIf (lim.enable && !config.networking.nftables.enable) iptCommands;
+            };
+            nftables.tables."headscale-${instanceName}" = lib.mkIf (lim.enable && config.networking.nftables.enable) {
+              family = "inet";
+              content = nftTable;
+            };
+          }
+        ];
       };
     };
   };
@@ -748,12 +764,22 @@ in {
         then (lib.head peerServers).settings.baseDomain
         else null;
     in {
-      exports = mkExports (lib.optionalAttrs (settings.clanNetwork.enable && peerDomain != null) {
-        peer = {
-          hosts = [{plain = "${machine.name}.${peerDomain}";}];
-          inherit (settings.clanNetwork) port user;
-        };
-      });
+      exports = mkExports ({
+          # tailscaled gives the addresses at run time (specs/ingress.md §7.2)
+          private_network = {
+            interface = "tailscale0";
+            hostname =
+              if peerDomain != null
+              then "${machine.name}.${peerDomain}"
+              else null;
+          };
+        }
+        // lib.optionalAttrs (settings.clanNetwork.enable && peerDomain != null) {
+          peer = {
+            hosts = [{plain = "${machine.name}.${peerDomain}";}];
+            inherit (settings.clanNetwork) port user;
+          };
+        });
       nixosModule = {
         config,
         lib,

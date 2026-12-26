@@ -44,6 +44,8 @@ in {
     };
   in {
     ingress-host = suite ./tests/vm/host.nix;
+    # Which network a backend is reached over (D223)
+    ingress-networks = suite ./tests/vm/networks.nix;
     # Step 6: two instances that share the machine only
     ingress-instances = suite ./tests/vm/instances.nix;
     # and CrowdSec over two entry machines, its Local API on a third

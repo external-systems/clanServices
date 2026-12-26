@@ -15,6 +15,7 @@
   kube_cluster = ./kube-cluster/kube-cluster-interface.nix;
   netif = ../services/netif/netif-interface.nix;
   node_transport = ./node-transport-interface.nix;
+  private_network = ./private-network-interface.nix;
   router = ../services/router/router-interface.nix;
   site_gateway = ./site-gateway-interface.nix;
 }

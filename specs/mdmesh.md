@@ -36,7 +36,7 @@ D212). Status words: `planned`, `built`, `proven`
 | The entry is | The ports | MDMesh's edge believes |
 | --- | --- | --- |
 | this machine | on loopback | this machine (`host`) |
-| other machines | on every IPv4 address; the `ingress` role `backend` drops every sender but the entry machines | their `site` or fabric addresses |
+| other machines | on every IPv4 address; the service drops every sender but the entry machines (D218) | their addresses on the network both are in (D223) |
 
 - Both at once is an evaluation error: upstream's edge takes `host` with
   a loopback port only.

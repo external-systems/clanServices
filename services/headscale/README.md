@@ -75,9 +75,11 @@ roles.server.machines.s0.settings.tls = {
     stun.ipv4 = "203.0.113.10";      # s0's own public address
   };
 };
-# only when the entry is another machine: opens 8085 for it, and nobody else
-inventory.instances.front.roles.backend.machines.s0 = {};
 ```
+
+With the entry on another machine, `s0` opens 8085 for it and nobody
+else, on the network both are in (a `site`, a fabric or a VPN;
+`tls.ingress.network` names one).
 
 The hostname's DNS points at the entry machine; 3478/udp must reach
 `s0` itself.

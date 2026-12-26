@@ -13,6 +13,11 @@ in {
       default = 1;
       description = "Schema version of this export.";
     };
+    opensPorts = mkOption {
+      type = types.bool;
+      default = false;
+      description = "The service opens the ports of its endpoints for the entry machines itself (`services/ingress/consumer.nix`). False: the role `backend` does.";
+    };
     endpoints = mkOption {
       type = types.attrsOf (types.submodule (import ./endpoint-options.nix {inherit lib;}));
       default = {};
