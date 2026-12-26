@@ -33,6 +33,8 @@ Services may still be proposed upstream to `clan-community` as focused, reviewab
   routers into guard groups and the CI tag (`specs/headscale.md`, D102, D121)
 - [attic](services/attic/README.md): a Nix binary cache on the tailnet only,
   for CI and the fleet (`specs/attic.md`, D122)
+- [wireguard-mesh](services/wireguard-mesh/README.md): a private network
+  between hosts at different places (`specs/wireguard-mesh.md`, D226)
 - [mdmesh](services/mdmesh/README.md): an Android device manager for tests
   and demos, behind `ingress` (`specs/mdmesh.md`, D212)
 - [host-tuning](services/host-tuning/README.md): sysctls, IRQs, governor

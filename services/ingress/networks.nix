@@ -169,7 +169,9 @@ in {
     closed = builtins.filter (e: rowsOf e == []) opened;
   in {
     inherit rows closed;
-    networking = lib.mkIf (rows != []) {
+    # By the endpoints, not by the rows: an address may come from a clan
+    # var, and whether nftables is on may not wait for one.
+    networking = lib.mkIf (opened != []) {
       firewall.extraInputRules = lib.concatStringsSep "\n" rows;
       nftables = {
         enable = lib.mkDefault true;

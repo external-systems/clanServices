@@ -36,3 +36,5 @@ declarations themselves, so they always match the code.
 | [site](site.md) | [`gateway`](site.md#role-gateway) | 7 | The machines that reach each other without a tunnel (one LAN, or one cloud network): a node's transport facts from its netif links, for a cluster with natively routed pods |
 | [site](site.md) | [`host`](site.md#role-host) | 4 | The machines that reach each other without a tunnel (one LAN, or one cloud network): a node's transport facts from its netif links, for a cluster with natively routed pods |
 | [site](site.md) | [`node`](site.md#role-node) | 4 | The machines that reach each other without a tunnel (one LAN, or one cloud network): a node's transport facts from its netif links, for a cluster with natively routed pods |
+| [wireguard-mesh](wireguard-mesh.md) | [`hub`](wireguard-mesh.md#role-hub) | 13 | A private network between hosts that share none: WireGuard, hubs and peers, both address families |
+| [wireguard-mesh](wireguard-mesh.md) | [`peer`](wireguard-mesh.md#role-peer) | 12 | A private network between hosts that share none: WireGuard, hubs and peers, both address families |

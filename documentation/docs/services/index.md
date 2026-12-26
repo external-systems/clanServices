@@ -23,6 +23,7 @@ IfState 2.5.x is the exclusive static networking renderer.
 | [monitoring](monitoring.md) | Prometheus, Alertmanager and Grafana on a fabric member; node exporters; pods push | built (part 2, slice 11); suite `monitoring` |
 | [host-tuning](host-tuning.md) | fleet utility (host networking tuning) | sysctls, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath (DP-H4); VM suite `host-tuning` |
 | [headscale](headscale.md) | host service (self-hosted Tailscale) | Headscale with its own TLS, clients, subnet routers into guard groups; VM suite `headscale` (D102); the CI tag (D121) |
+| [wireguard-mesh](wireguard-mesh.md) | host service (WireGuard between places) | hubs and peers, the backends of an `ingress` over it; VM suite `wireguard-mesh` (D226) |
 | [attic](attic.md) | host service (Nix binary cache) | atticd on the tailnet only, caches `public` and `private` signed with clan-var keys, tokens for CI, clients that pull; VM suite `attic` (D122) |
 | [mdmesh](mdmesh.md) | host service (Android device manager) | MDMesh's containers behind an `ingress` instance, for tests and demos, no backups; VM suite `mdmesh` (D212) |
 | [remote-builder](remote-builder.md) | fleet utility (nix builds over ssh-ng) | an own sshd per instance, untrusted by default; VM suite `remote-builder`; outside the cluster contracts (D65) |
@@ -33,7 +34,8 @@ and `checks.options-docs` keeps them current.
 
 Native routing is the only data plane (D72): on `routed-fabric`, or
 on a `site`, where pods are routed on the site's own network (D162).
-There is no `wireguard-mesh` service and no Cilium tunnel mode.
+There is no Cilium tunnel mode, and no cluster runs over
+`wireguard-mesh`.
 
 ## How the cluster services share code
 
