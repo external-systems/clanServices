@@ -1481,7 +1481,7 @@ in {
             message = "ingress/${instanceName}: machine '${machine.name}': no address of the entry machines ${quoted others} is known for ${quoted (map (e: e.name) firewall.closed)}: put them in a `site` with this machine, or set the role's `sources`";
           }
           {
-            assertion = firewall.rows == [] || config.networking.nftables.enable;
+            assertion = others == [] || mine == [] || config.networking.nftables.enable;
             message = "ingress/${instanceName}: machine '${machine.name}': needs `networking.nftables.enable`";
           }
         ];

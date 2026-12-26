@@ -56,6 +56,7 @@
             {floating-ip = "services/floating-ip.md";}
             {monitoring = "services/monitoring.md";}
             {headscale = "services/headscale.md";}
+            {wireguard-mesh = "services/wireguard-mesh.md";}
             {attic = "services/attic.md";}
             {mdmesh = "services/mdmesh.md";}
             {remote-builder = "services/remote-builder.md";}

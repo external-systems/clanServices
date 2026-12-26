@@ -119,6 +119,11 @@
       "D221" = ["IO01" "IO02" "IO03" "IO04" "IO07" "IO08" "IO09" "IO10" "IO11" "IO12"];
       "D222" = ["IO05" "IO06"];
     };
+    "services/wireguard-mesh/tests/vm/default.nix" = {
+      "D223" = ["WM06"];
+      "D226" = ["WM01" "WM02" "WM03" "WM04" "WM05" "WM07"];
+      "D227" = ["WM08"];
+    };
     "services/ingress/tests/vm/networks.nix" = {
       "D218" = ["IW03"];
       "D223" = ["IW01" "IW02" "IW04" "IW05"];
