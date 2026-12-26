@@ -77,6 +77,8 @@ in {
     # another instance here hands connections over, by loopback, and says
     # whose they are (D215)
     handedOver ? false,
+    # another machine asks for its health (D219)
+    askedFromElsewhere ? false,
   }: let
     believed = lib.optionalAttrs (proxies != []) {forwardedHeaders.trustedIPs = proxies;};
     # To many backends `X_Forwarded_For` and `X-Forwarded-For` are one
@@ -124,7 +126,7 @@ in {
             # from anybody else the PROXY header is read and not believed
             // lib.optionalAttrs handedOver {proxyProtocol.trustedIPs = ["127.0.0.1/32"];}
             // lib.optionalAttrs http3 {http3.advertisedPort = 443;};
-          ping.address = "127.0.0.1:${toString ownPorts.ping}";
+          ping.address = "${lib.optionalString (!askedFromElsewhere) "127.0.0.1"}:${toString ownPorts.ping}";
         }
         // lib.optionalAttrs (metrics != null) {
           metrics.address = "${lib.optionalString (!metrics.elsewhere) "127.0.0.1"}:${toString ownPorts.metrics}";

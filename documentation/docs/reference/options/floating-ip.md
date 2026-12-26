@@ -4,7 +4,7 @@
 
 Moves a provider's floating address to a healthy edge border: a Lease lock, health, fail static, a pluggable provider
 
-Roles: `candidate`. The service's own page: [floating-ip](../../services/floating-ip.md).
+Roles: `candidate`, `primary`. The service's own page: [floating-ip](../../services/floating-ip.md).
 
 ## Role `candidate` { #role-candidate }
 
@@ -14,10 +14,12 @@ Roles: `candidate`. The service's own page: [floating-ip](../../services/floatin
 | `entry` | `null or string matching the pattern [A-Za-z0-9_-]+` | `null` | The `floating` entry of the machine's edge instance that this address is. Null: the instance moves no address, only a site's gateway (`gateway`). |
 | `gateway` | null or string | `null` | The `site` instance of kind `hcloud` whose links to other sites this instance's holder holds (specs/site.md §5, D163). The candidates are the site's gateways. The ranges of the linked sites are moved like addresses: the provider is asked `holder <range>` and `move <range> <target>`, a route of the site's private network to the holder. Only a `provider.command` knows routes today: with a built-in provider it is an evaluation error. Null: no gateway moves. |
 | `healthyFor` | integer between 0 and 600 (both inclusive) | `4` | Seconds a candidate must be healthy before it takes the Lease. |
+| `ingress` | list of string | `[ ]` | `ingress` instances whose written `addresses` this instance moves, as one (D219). The role `primary` names their entry machine; the candidates are their cold standbys (`standby`) and nodes of a cluster. No `entry` then. |
 | `kubeconfig` | null or string | `null` | A kubeconfig with the node's identity that embeds its certificates and key. Null: the k3s or rke2 kubelet kubeconfig of this machine and the files it names. The decider gets them as systemd credentials (it runs as a dynamic user). |
 | `lease.duration` | integer between 5 and 300 (both inclusive) | `15` | Seconds a Lease holds without a renewal: the decider's part of a failover after a crash. |
 | `lease.renewDeadline` | integer between 3 and 300 (both inclusive) | `10` | Seconds after its last renewal in which a holder may still act (self-fencing). Below `duration`. |
 | `lease.tick` | integer between 1 and 30 (both inclusive) | `2` | Seconds between two rounds of the decider. |
+| `primaryDownAfter` | integer between 2 and 600 (both inclusive) | `6` | Seconds a candidate must have seen the primary not answer before its vote says it is down. A restart of Traefik takes 2 to 4. |
 | `provider.command` | null or (list of string) | `null` | An own provider program instead of a built-in one (`specs/floating-ip.md` §5: `holder`, `move`, `check`). Never a secret in its arguments. |
 | `provider.credentials` | null or (attribute set of string) | `null` | Credential files handed to the provider (systemd `LoadCredential`), by name. Null: a clan var of the instance, asked for once (hcloud: `token`; hrobot: `user`, `password`). |
 | `provider.endpoint` | null or string | `null` | Another API endpoint for a built-in provider (a mock in a test). |
@@ -25,7 +27,17 @@ Roles: `candidate`. The service's own page: [floating-ip](../../services/floatin
 | `provider.movesPerHour` | `null or (positive integer, meaning >0)` | `null` | The instance's own budget of provider moves an hour, all candidates together. Null: 120 for `hcloud`, 20 for `hrobot` (of 50 an account), 60 for a `command`. |
 | `provider.readsPerHour` | `null or (positive integer, meaning >0)` | `null` | The instance's own budget of provider reads an hour, all candidates together (each candidate gets its share); a read over it is not made and the address stays. Null: 1200 for `hcloud` (of 3600 a project), 60 for `hrobot` (of 100 an account), 600 for a `command`. |
 | `provider.timeout` | null or integer between 5 and 600 (both inclusive) | `null` | Seconds one provider call may take; then the decider kills it and the address stays. A failing move is retried no sooner. Null: 30, and 150 for `hrobot`, whose switch takes up to 110 s (limit L11; below 130 is an eval error). |
+| `quorum` | `null or (positive integer, meaning >0)` | `null` | How many candidates must agree on what they see of the primary. Null: more than half. |
 | `releaseAfter` | integer between 0 and 600 (both inclusive) | `10` | Seconds a holder must be unhealthy before it gives the Lease up: a rollout or a flapping backend moves nothing. |
+| `return.after` | integer between 0 and 86400 (both inclusive) | `600` | Seconds the primary must have been well before that. Each return drops the connections that are open. |
+| `return.auto` | boolean | `true` | The address goes back to the primary by itself. False: only on `floating-ip-<instance> primary`. |
+| `serveGrace` | integer between 5 and 600 (both inclusive) | `60` | Seconds a standby has to answer after it began to serve. Then one that does not gives the address to the next. |
 | `takeoverGrace` | integer between 0 and 3600 (both inclusive) | `60` | Extra seconds a candidate waits whose own reads of the Lease failed: an API outage must not move the address. |
 | `target` | null or string | `null` | The provider's name for THIS machine (Hetzner Cloud: the server id; Robot: the server's main IP). Null, with `hcloud` only: the decider reads the server's own id from Hetzner Cloud's metadata service when it starts, so no server id is written down (D103). Robot and a `provider.command` need it (eval error when null). Account data: it comes from the fleet's private values, never from this repo. |
 | `verifyEvery` | integer between 30 and 86400 (both inclusive) | `300` | Seconds between two reads of the provider by the holder (Robot allows 100 reads an hour). |
+
+## Role `primary` { #role-primary }
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `target` | string | **required** | The provider's name for this machine (Hetzner Cloud: the server id). The candidates cannot ask for it as for their own (D103). Account data: from the fleet's private values. |

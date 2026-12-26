@@ -96,6 +96,10 @@
       "DP-K22" = ["F01" "F02" "F03" "F04" "F10" "F20" "F21" "F30" "F31" "F32" "F40"];
       "DP-F24" = ["F33"];
     };
+    "services/floating-ip/tests/vm/ingress.nix" = {
+      "D216" = ["FI01"];
+      "D219" = ["FI02" "FI03" "FI04" "FI05" "FI06" "FI07" "FI08" "FI09"];
+    };
     "services/attic/tests/vm/default.nix" = {
       "D121" = ["AT01" "AT02" "AT03" "AT04" "AT10"];
       "D122" = ["AT05" "AT06" "AT07" "AT08" "AT09" "AT15"];

@@ -1816,6 +1816,8 @@ in rec {
           # it may. It exists from the bundle (no data: the fields are
           # the decider's), so no node needs the right to create one; the
           # named nodes may read and update exactly this object.
+          # A candidate's vote (D219) is read by all of them and written
+          # by itself alone.
           ++ map (lease: {
             "core"."v1".ConfigMap.${lease.name}.metadata = {
               namespace = "kube-system";
@@ -1830,8 +1832,14 @@ in rec {
                 {
                   apiGroups = [""];
                   resources = ["configmaps"];
+                  resourceNames = [lease.name] ++ builtins.attrValues lease.votes;
+                  verbs = ["get"];
+                }
+                {
+                  apiGroups = [""];
+                  resources = ["configmaps"];
                   resourceNames = [lease.name];
-                  verbs = ["get" "update"];
+                  verbs = ["update"];
                 }
               ];
             };
@@ -1854,6 +1862,46 @@ in rec {
                 lease.nodes;
             };
           })
+          (map (lease: {votes = {};} // lease) nodeLeases)
+          ++ lib.concatMap (lease:
+            lib.mapAttrsToList (node: vote: {
+              "core"."v1".ConfigMap.${vote}.metadata = {
+                namespace = "kube-system";
+                labels = manifestLabels;
+              };
+              "rbac.authorization.k8s.io"."v1".Role.${vote} = {
+                metadata = {
+                  namespace = "kube-system";
+                  labels = manifestLabels;
+                };
+                rules = [
+                  {
+                    apiGroups = [""];
+                    resources = ["configmaps"];
+                    resourceNames = [vote];
+                    verbs = ["update"];
+                  }
+                ];
+              };
+              "rbac.authorization.k8s.io"."v1".RoleBinding.${vote} = {
+                metadata = {
+                  namespace = "kube-system";
+                  labels = manifestLabels;
+                };
+                roleRef = {
+                  apiGroup = "rbac.authorization.k8s.io";
+                  kind = "Role";
+                  name = vote;
+                };
+                subjects = [
+                  {
+                    apiGroup = "rbac.authorization.k8s.io";
+                    kind = "User";
+                    name = "system:node:${node}";
+                  }
+                ];
+              };
+            }) (lease.votes or {}))
           nodeLeases
           # B12: the admin kubeconfig's user is cluster-admin, by this
           # binding alone (no `system:masters`): a regenerated kubeconfig
