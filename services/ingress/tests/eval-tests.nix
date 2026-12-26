@@ -99,6 +99,10 @@
           type = lib.types.bool;
           default = true;
         };
+        options.pools = lib.mkOption {
+          type = lib.types.attrsOf lib.types.raw;
+          default = {};
+        };
       };
       perInstance = {
         settings,
@@ -117,6 +121,7 @@
           // lib.optionalAttrs settings.member {
             kube_cluster = {
               name = "prod";
+              inherit (settings) pools;
               members =
                 lib.mapAttrs (name: _: {
                   ipv4 = address name;
@@ -208,6 +213,11 @@
       then "fired"
       else found;
     expected = "fired";
+  };
+  # one of the messages of another machine
+  firesOn = machine: needle: instances: {
+    expr = lib.any (lib.hasInfix needle) (messages instances machine);
+    expected = true;
   };
   clean = instances: {
     expr = messages instances "gate";
@@ -315,6 +325,34 @@
           gateway.listeners = {inherit wild;};
         }
         // settings) ["gate"];
+    };
+  # `gate` serves, `back` is its cold standby, `api` a third machine
+  standing = settings: machines:
+    base
+    // {
+      app = server "gate" {address = "192.0.2.10";};
+      front = {
+        service = "ingress";
+        roles = {
+          backend.machines = lib.genAttrs ["gate" "api"] (_: {});
+          entry = {
+            settings =
+              {
+                tags = ["public"];
+                addresses.ipv4 = ["198.51.100.7"];
+                certificates.default = "var";
+              }
+              // settings;
+            machines =
+              {
+                gate = {};
+                back.settings.standby = true;
+              }
+              // machines;
+          };
+        };
+      };
+      net = kube ["gate" "back" "api"] false;
     };
   # `inner` has no address: `front` hands its names on
   behind = outer: inner:
@@ -1386,7 +1424,81 @@ in {
   });
   test_clusterNameTwice = fires "is a listener's and a host backend's" (clustered {gateway.listeners.wild = wild // {hostname = "app.example.com";};});
   test_clusterNoSite = fires "knows no address of this machine" (removeAttrs (clustered {}) ["site"]);
-  test_clusterNode = fires "it is a node of the cluster" (removeAttrs (clustered {}) ["site"] // {prod = kube ["back" "gate"] true;});
+  # an entry machine on a node of its cluster (hole 9)
+  test_clusterNode = clean (removeAttrs (clustered {}) ["site"] // {prod = kube ["back" "gate"] true;});
+  test_clusterNodePool = fires "is in a load balancer pool" (removeAttrs (clustered {addresses.ipv4 = ["198.51.100.7"];}) ["site"]
+    // {
+      prod =
+        lib.recursiveUpdate (kube ["back" "gate"] true) {roles.server.settings.pools.public.blocks = ["198.51.100.0/28"];};
+    });
+
+  # --- cold standbys (D217, D220, D225)
+  test_standby = {
+    expr = let
+      instances = standing {
+        crowdsec = {
+          enable = true;
+          localApi = "api";
+        };
+      } {};
+      machines = (mkEvaled instances).config.nixosConfigurations;
+      cold = machines.back.config;
+      warm = machines.gate.config;
+      starts = config: name: config.systemd.services.${name}.wantedBy;
+    in {
+      problems = messages instances "back" ++ messages instances "gate";
+      cold = map (starts cold) ["ingress-front" "ingress-crowdsec" "ingress-bouncer"];
+      warm = map (starts warm) ["ingress-front" "ingress-crowdsec" "ingress-bouncer"];
+      tables = map (config: config.networking.nftables.tables ? ingress-front) [cold warm];
+      serve = [(cold.systemd.services ? ingress-front-serve) (warm.systemd.services ? ingress-front-serve)];
+      takes = lib.hasInfix "ip addr replace 198.51.100.7/32 dev lo" cold.systemd.services.ingress-front-serve.script;
+    };
+    expected = {
+      problems = [];
+      cold = [["ingress-front-serve.service"] [] ["multi-user.target"]];
+      warm = [["multi-user.target"] ["multi-user.target"] ["multi-user.target"]];
+      tables = [false true];
+      serve = [true false];
+      takes = true;
+    };
+  };
+  test_standbyAcme = firesOn "back" "could never renew a certificate" (standing {
+    certificates.default = "acme";
+    acme = {
+      email = "admin@example.com";
+      challenge = "dns";
+      dnsProvider = "example";
+    };
+  } {});
+  test_standbyNode = firesOn "back" "`standby` needs written `addresses`" (standing {addresses.ipv4 = ["node"];} {});
+  test_standbyLocalApi = firesOn "back" "Local API on this machine, which rests with it" (standing {crowdsec.enable = true;} {});
+  test_standbyAll = firesOn "back" "none serves" (standing {} {gate.settings.standby = true;});
+  # D220: any second entry machine, not only one DNS lists
+  test_tlsAlpnTwoEntries = fires "may reach one that did not order" (base // {front = front {addresses.ipv4 = ["198.51.100.7"];} ["gate" "back"];});
+  test_sshSources = fires "`hostFirewall.sshSources`: 'office'" (base // {front = front {hostFirewall.sshSources = ["office"];} ["gate"];});
+  test_hostFirewall = {
+    expr = let
+      table = settings: (mkEvaled (base // {front = front settings ["gate"];})).config.nixosConfigurations.gate.config.networking.nftables.tables.ingress-host.content;
+    in
+      map (settings: map (text: lib.hasInfix text (table settings)) ["mDNS" "admins"]) [{} {hostFirewall.sshSources = ["203.0.113.7"];}];
+    # no sshd here: nothing to shut
+    expected = [[true false] [true false]];
+  };
+  test_connections = {
+    expr = let
+      table = settings: (mkEvaled (base // {front = front settings ["gate"];})).config.nixosConfigurations.gate.config.networking.nftables.tables.ingress-front.content;
+    in
+      map (lib.hasInfix "limit rate over 50/second burst 200 packets") [
+        (table {})
+        (table {
+          limits.connections = {
+            perSecond = 50;
+            burst = 200;
+          };
+        })
+      ];
+    expected = [false true];
+  };
   test_layer4WrongProtocol = fires "is tcp" (base
     // {
       front = front {entryPoints.db.port = 5432;} ["gate"];
