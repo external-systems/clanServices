@@ -11,12 +11,13 @@ Roles: `backend`, `entry`.
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `endpoints` | attribute set of (submodule) | `{ }` | What this machine asks to have fronted, by name: a systemd service, a container's published port. An endpoint without `instance` and `tag` goes to the instance of this role. |
-| `endpoints.<name>.address` | null or string | `null` | The address an entry machine dials. Null: loopback on the entry machine itself, else the backend machine's address on the site or the fabric. |
+| `endpoints.<name>.address` | null or string | `null` | The address an entry machine dials. Null: loopback on the entry machine itself, else the backend machine's address on `network`. |
 | `endpoints.<name>.entryPoint` | null or string | `null` | Protocol `tcp` or `udp`: the entry point of the instance it takes, alone. |
 | `endpoints.<name>.healthPath` | null or string | `null` | An HTTP path Traefik asks; an unhealthy server gets no request. Null: no check. |
 | `endpoints.<name>.hostnames` | list of string | `[ ]` | The names routed to this backend. Empty with protocol `tcp` or `udp` only. |
 | `endpoints.<name>.instance` | null or string | `null` | The `ingress` instance that fronts it. Exactly one of `instance` and `tag`. |
 | `endpoints.<name>.middlewares` | list of string | `[ ]` | Middlewares of the instance (`middlewares.<name>`) a request passes, in this order. Never a Kubernetes object (D213). |
+| `endpoints.<name>.network` | null or string | `null` | The network the entry machines reach it over, by the name of its instance: a `site`, a fabric, a VPN. Null: the `site` both are in, else the fabric, else the one VPN; several of a kind are an evaluation error. |
 | `endpoints.<name>.path` | `string matching the pattern /.*` | `"/"` | A path prefix of the site. Endpoints share a hostname when their paths differ; the longest wins. |
 | `endpoints.<name>.port` | integer between 0 and 65535 (both inclusive) | `0` | Where the service listens. 0 is unset: an evaluation error of the instance. |
 | `endpoints.<name>.protocol` | one of "http", "https", "h2c", "tcp", "udp" | `"http"` | How Traefik speaks to the service. |

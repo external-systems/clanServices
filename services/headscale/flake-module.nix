@@ -6,7 +6,10 @@
 }: let
   module = ./default.nix;
 in {
-  clan.modules.headscale = module;
+  clan = {
+    modules.headscale = module;
+    exportInterfaces.private_network = ../../lib/private-network-interface.nix;
+  };
 
   perSystem = _: {
     nix-unit.tests.headscale = import ./tests/eval-tests.nix {

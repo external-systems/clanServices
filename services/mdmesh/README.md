@@ -13,8 +13,6 @@ inventory.instances = {
       acme.email = "admin@example.com";
       limits.timeouts.read = 1800;        # uploads of up to 500 MB
     };
-    # only when MDMesh is on another machine than the entry
-    roles.backend.machines.apps = {};
   };
   demo = {
     module = { name = "mdmesh"; input = "clanServices"; };
@@ -27,7 +25,7 @@ inventory.instances = {
 ```
 
 One instance per machine. The entry is this machine, or other machines
-in a `site` with it; not both.
+on one network with it (a `site`, a fabric or a VPN); not both.
 
 ## The first login
 

@@ -46,7 +46,6 @@
                     }
                     front;
                 });
-                backend.machines.apps = {};
               };
             };
             demo = {

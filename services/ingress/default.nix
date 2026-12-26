@@ -42,6 +42,7 @@
   duplicates = list: lib.attrNames (lib.filterAttrs (_: found: builtins.length found > 1) (lib.groupBy (x: x) list));
   quoted = lib.concatMapStringsSep ", " (x: "'${x}'");
   traefik = import ./traefik.nix {inherit lib;};
+  networks = import ./networks.nix {inherit clanLib lib;};
   apiFront = import ./api-front.nix {inherit lib;};
   identity = import ../../lib/ingress-identity.nix;
   # nftables' anonymous set
@@ -79,7 +80,13 @@
   # Every endpoint any service of the clan exports, with its machine.
   allEndpoints = exports:
     lib.concatLists (lib.mapAttrsToList (key: value:
-      lib.mapAttrsToList (name: endpoint: endpoint // {inherit name;} // {machine = (clanLib.parseScope key).machineName;})
+      lib.mapAttrsToList (name: endpoint:
+        endpoint
+        // {
+          inherit name;
+          inherit (value.ingress_backend) opensPorts;
+          machine = (clanLib.parseScope key).machineName;
+        })
       (value.ingress_backend.endpoints or {})) (clanLib.selectExports (_: true) exports));
 
   # The addresses a machine is dialled at from another one, and dials
@@ -89,13 +96,6 @@
       lib.concatMap (value: [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
       (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machineName) exports))
     );
-  # The IPv6 addresses a machine may send from beside those: with several,
-  # Linux picks one.
-  otherSenders = exports: machineName:
-    builtins.filter (a: isV6 a && !lib.hasPrefix "fe80:" (lib.toLower a)) (map plain (
-      lib.concatMap (value: lib.concatMap (link: link.addresses) (builtins.attrValues (value.netif.links or {})))
-      (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machineName) exports))
-    ));
   transportAddress = exports: machineName: lib.findFirst (_: true) null (transportAddresses exports machineName);
 in {
   _class = "clan.service";
@@ -105,7 +105,7 @@ in {
     categories = ["Network"];
     readme = builtins.readFile ./README.md;
     exports = {
-      inputs = ["netif" "node_transport" "ingress_backend" "kube_cluster"];
+      inputs = ["netif" "node_transport" "private_network" "ingress_backend" "kube_cluster" "floating_ip"];
       out = ["ingress" "ingress_backend"];
     };
   };
@@ -695,13 +695,30 @@ in {
 
       # --- one backend per endpoint name, a server per machine
       grouped = lib.groupBy (e: e.name) mine;
-      sameEverywhere = e: removeAttrs e ["machine" "address" "port"];
+      sameEverywhere = e: removeAttrs e ["machine" "address" "port" "network" "opensPorts"];
+      met = e:
+        networks.between exports {
+          from = machine.name;
+          to = e.machine;
+          inherit (e) network;
+        };
+      apart = e: e.machine != machine.name;
+      byNetwork = e: apart e && (e.address == null || e.network != null);
       dial = e:
         if e.address != null
         then e.address
         else if e.machine == machine.name
         then "127.0.0.1"
-        else transportAddress exports e.machine;
+        else (met e).address;
+      # A private address whose link is down would follow the default
+      # route: what goes to a backend leaves by its network only.
+      kept = lib.unique (lib.concatMap (e: let
+          found = met e;
+          address = dial e;
+        in
+          lib.optional (byNetwork e && found.problem == null && found.target.kind != "fabric" && found.own.interfaces != [] && ip.isLiteral address)
+          "ip${lib.optionalString (isV6 address) "6"} daddr ${address} ${networks.protocolOf e} dport ${toString e.port} oifname != ${set (map (i: "\"${i}\"") found.own.interfaces)} counter drop")
+        mine);
       kubernetesName = value: lib.hasInfix "@kubernetes" (builtins.toJSON value);
 
       problems =
@@ -810,8 +827,8 @@ in {
             then "${where e} names the middleware '${m}' of another provider: a host site uses the instance's own `middlewares` only (D213)"
             else "${where e} names the middleware '${m}', which the instance does not define")
           (builtins.filter (m: !(middlewares ? ${m})) e.middlewares)
-          ++ lib.optional (e.machine != machine.name && !(roles.backend.machines or {} ? ${e.machine})) "${where e} is on another machine, whose port only the role `backend` opens: give '${e.machine}' that role"
-          ++ lib.optional (e.machine != machine.name && e.address == null && transportAddress exports e.machine == null) "${where e} is on another machine and has no address this one can dial: set its `address`, or put both machines in a `site`")
+          ++ lib.optional (apart e && !e.opensPorts && !(roles.backend.machines or {} ? ${e.machine})) "${where e} is on another machine, whose port only the role `backend` opens: give '${e.machine}' that role"
+          ++ lib.optional (byNetwork e && (met e).problem != null) "${where e} ${toString (met e).problem}")
         mine
         ++ map (name: "`${name}` is a middleware of the service itself: take another name")
         (builtins.filter (name: middlewares ? ${name}) ["instance-rate" "instance-bans" "instance-headers" "dashboard-limit" "dashboard-sources" "acme-retry"])
@@ -1153,6 +1170,10 @@ in {
                   type nat hook output priority -110; policy accept;
                   ${lib.concatStringsSep "\n  " (redirectsFrom (_: ""))}
                 }
+                chain to-backends {
+                  type filter hook output priority filter; policy accept;
+                  ${lib.concatStringsSep "\n  " kept}
+                }
               '';
             };
           };
@@ -1410,17 +1431,15 @@ in {
       entries = roles.entry.machines or {};
       tags = lib.unique (lib.concatMap (m: m.settings.tags) (builtins.attrValues entries));
       others = builtins.filter (name: name != machine.name) (builtins.attrNames entries);
-      mine = builtins.filter (e: e.machine == machine.name && e.port != 0 && (e.instance == instanceName || (e.tag != null && lib.elem e.tag tags))) (allEndpoints exports);
-      opened = lib.optionals (others != []) mine;
-      sources = lib.unique (settings.sources ++ lib.concatMap (transportAddresses exports) others ++ lib.optionals (lib.any (name: transportAddresses exports name != []) others) (lib.concatMap (otherSenders exports) others));
-      rows = lib.concatMap (family: let
-        list = builtins.filter (a: isV6 a == (family == "ip6")) sources;
-      in
-        lib.concatMap (e: lib.optional (list != []) "${family} saddr ${set list} ${transportOf e} dport ${toString e.port} accept") opened) ["ip" "ip6"];
-      transportOf = e:
-        if e.protocol == "udp"
-        then "udp"
-        else "tcp";
+      # a service that opens its own ports needs nothing here
+      mine = builtins.filter (e: e.machine == machine.name && !e.opensPorts && e.port != 0 && (e.instance == instanceName || (e.tag != null && lib.elem e.tag tags))) (allEndpoints exports);
+      firewall = networks.opening {
+        inherit exports others;
+        inherit (settings) sources;
+        machine = machine.name;
+        endpoints = mine;
+        name = instanceName;
+      };
     in {
       exports = mkExports {
         ingress_backend.endpoints =
@@ -1429,42 +1448,18 @@ in {
             // lib.optionalAttrs (endpoint.instance == null && endpoint.tag == null) {instance = instanceName;})
           settings.endpoints;
       };
-      nixosModule = {
-        config,
-        lib,
-        ...
-      }: {
+      nixosModule = {config, ...}: {
         assertions = [
           {
-            assertion = opened == [] || sources != [];
-            message = "ingress/${instanceName}: machine '${machine.name}': no address of the entry machines ${quoted others} is known: put them in a `site` with this machine, or set the role's `sources`";
+            assertion = firewall.closed == [];
+            message = "ingress/${instanceName}: machine '${machine.name}': no address of the entry machines ${quoted others} is known for ${quoted (map (e: e.name) firewall.closed)}: put them in a `site` with this machine, or set the role's `sources`";
           }
           {
-            assertion = opened == [] || config.networking.nftables.enable;
+            assertion = firewall.rows == [] || config.networking.nftables.enable;
             message = "ingress/${instanceName}: machine '${machine.name}': needs `networking.nftables.enable`";
           }
         ];
-        networking = lib.mkIf (rows != []) {
-          firewall.extraInputRules = lib.concatStringsSep "\n" rows;
-          nftables = {
-            enable = lib.mkDefault true;
-            # Before any port mapping: Docker forwards a published port
-            # past the input rules, for everybody.
-            tables."ingress-${instanceName}-backend" = {
-              family = "inet";
-              content = ''
-                chain entries-only {
-                  type filter hook prerouting priority mangle; policy accept;
-                  iifname "lo" accept
-                  ct direction reply accept
-                  fib daddr type != local accept
-                  ${lib.concatStringsSep "\n  " rows}
-                  ${lib.concatMapStringsSep "\n  " (e: "${transportOf e} dport ${toString e.port} counter drop") opened}
-                }
-              '';
-            };
-          };
-        };
+        inherit (firewall) networking;
       };
     };
   };
@@ -1497,6 +1492,7 @@ in {
           found);
       behindOf = i: (settingsOf i).behind.instance;
       wideOnes = builtins.attrNames (lib.filterAttrs (_: i: addressesOf i == [] && behindOf i == null) entries);
+      holdsFloating = lib.any (value: lib.elem machine.name (value.floating_ip.candidates or [])) (builtins.attrValues (clanLib.selectExports (_: true) exports));
       # An instance behind another one, and what only both together show:
       # the front's packets pass none of the inner one's own rules.
       behindProblems = lib.concatLists (lib.mapAttrsToList (name: i: let
@@ -1604,6 +1600,10 @@ in {
           {
             assertion = !protected || apiOf api == api;
             message = "ingress: machine '${machine.name}': `crowdsec.localApi` is '${api}', which itself uses the one of '${apiOf api}': name that one";
+          }
+          {
+            assertion = wideOnes == [] || !holdsFloating;
+            message = "ingress: machine '${machine.name}': ${quoted wideOnes} listens on every address, and the machine may hold a floating address: set its `addresses`, or it answers on the machine's own too (D224)";
           }
           {
             assertion = builtins.length (builtins.attrNames entries) < 2 || wideOnes == [];

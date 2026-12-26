@@ -116,7 +116,6 @@ in {
               certificates.default = "var";
               limits.timeouts.read = 1800;
             };
-            backend.machines.server = {};
           };
         };
         demo = {

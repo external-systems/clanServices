@@ -25,7 +25,13 @@ in {
       type = types.nullOr types.str;
       default = null;
       example = "192.0.2.10";
-      description = "The address an entry machine dials. Null: loopback on the entry machine itself, else the backend machine's address on the site or the fabric.";
+      description = "The address an entry machine dials. Null: loopback on the entry machine itself, else the backend machine's address on `network`.";
+    };
+    network = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      example = "home";
+      description = "The network the entry machines reach it over, by the name of its instance: a `site`, a fabric, a VPN. Null: the `site` both are in, else the fabric, else the one VPN; several of a kind are an evaluation error.";
     };
     protocol = mkOption {
       type = types.enum ["http" "https" "h2c" "tcp" "udp"];

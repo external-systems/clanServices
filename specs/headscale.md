@@ -102,13 +102,13 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
   asserted. `port` must stay 443. STUN stays on Headscale's UDP port.
 - `ingress` (D212): an instance of the `ingress` service holds the
   hostname and its certificate, on this machine or another. The service
-  exports the endpoint `headscale-<instance>` and opens no port for it.
+  exports the endpoint `headscale-<instance>`.
   - The entry on this machine: Headscale on loopback, as with nginx.
   - The entry on another machine: Headscale on every address, its port
-    opened for the entry machines only, by the `ingress` role `backend`
-    on this machine. Headscale believes `X-Forwarded-For` from their
-    `site` or fabric addresses; without a known address: an evaluation
-    error.
+    opened by this service for the entry machines only (D218), on the
+    network both are in (`tls.ingress.network`, D223). Headscale
+    believes `X-Forwarded-For` from their addresses there; without a
+    known address: an evaluation error.
   - STUN cannot pass a proxy (D196). With the entry on another machine
     the relay map has two nodes: the relay on the hostname (through the
     entry), and a node for STUN only with this machine's own address.

@@ -24,7 +24,7 @@ in {
     categories = ["System"];
     readme = builtins.readFile ./README.md;
     exports = {
-      inputs = ["ingress" "node_transport"];
+      inputs = ["ingress" "netif" "node_transport" "private_network"];
       out = ["ingress_backend"];
     };
   };
@@ -53,11 +53,17 @@ in {
             example = "public";
             description = "A tag an `ingress` instance carries, instead of its name.";
           };
+          network = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "home";
+            description = "The network an entry machine on another machine comes over, by the name of its instance: a `site`, a fabric, a VPN. Null: the one both are in.";
+          };
         };
         port = mkOption {
           type = types.port;
           default = 8090;
-          description = "The published port of MDMesh's edge: on loopback, or on every address when the entry is another machine (the `ingress` role `backend` then opens it for that machine only).";
+          description = "The published port of MDMesh's edge: on loopback, or on every address when the entry is another machine (open for that machine only).";
         };
         uploadSeconds = mkOption {
           type = types.ints.positive;
@@ -110,28 +116,31 @@ in {
       ...
     }: {
       exports = mkExports {
-        ingress_backend.endpoints =
-          {
-            "mdmesh-${instanceName}" = {
-              hostnames = [settings.hostname];
-              inherit (settings) port;
-              inherit (settings.ingress) instance tag;
-              healthPath = "/healthz";
-              readTimeout = settings.uploadSeconds;
-            };
-          }
-          // (
-            if settings.apks.directory == null
-            then {}
-            else {
-              "mdmesh-${instanceName}-apks" = {
+        ingress_backend = {
+          opensPorts = true;
+          endpoints =
+            {
+              "mdmesh-${instanceName}" = {
                 hostnames = [settings.hostname];
-                path = "/apks/";
-                inherit (settings.apks) port;
-                inherit (settings.ingress) instance tag;
+                inherit (settings) port;
+                inherit (settings.ingress) instance tag network;
+                healthPath = "/healthz";
+                readTimeout = settings.uploadSeconds;
               };
             }
-          );
+            // (
+              if settings.apks.directory == null
+              then {}
+              else {
+                "mdmesh-${instanceName}-apks" = {
+                  hostnames = [settings.hostname];
+                  path = "/apks/";
+                  inherit (settings.apks) port;
+                  inherit (settings.ingress) instance tag network;
+                };
+              }
+            );
+        };
       };
 
       nixosModule = {
@@ -284,6 +293,10 @@ in {
             message = "mdmesh/${instanceName}: machine '${machine.name}': it is an entry machine of its own `ingress` instance beside others (${lib.concatStringsSep ", " entry.others}); MDMesh's edge cannot believe both: front it from this machine alone, or from the others alone";
           }
           {
+            assertion = !apart || config.networking.nftables.enable;
+            message = "mdmesh/${instanceName}: machine '${machine.name}': its entry is another machine: needs `networking.nftables.enable`";
+          }
+          {
             assertion = !apart || entry.proxies != [];
             message = "mdmesh/${instanceName}: machine '${machine.name}': no address of the entry machines ${lib.concatStringsSep ", " entry.others} is known, so their forwarded client addresses cannot be believed: put them in a `site` with this machine";
           }
@@ -313,10 +326,15 @@ in {
         environment.systemPackages = [reset];
 
         # The containers' names are answered on the bridge.
-        networking.firewall.interfaces.${bridge} = {
-          allowedUDPPorts = [53];
-          allowedTCPPorts = [53];
-        };
+        networking = lib.mkMerge [
+          (entry.firewall "mdmesh-${instanceName}" ([settings.port] ++ lib.optional serveApks settings.apks.port))
+          {
+            firewall.interfaces.${bridge} = {
+              allowedUDPPorts = [53];
+              allowedTCPPorts = [53];
+            };
+          }
+        ];
 
         virtualisation.oci-containers.containers = {
           mdmesh-postgres =

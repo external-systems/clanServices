@@ -97,7 +97,7 @@ Non-goals:
 | Role | A machine that | Exports |
 | --- | --- | --- |
 | `entry` | runs the instance's Traefik and takes its public traffic | `ingress` |
-| `backend` | runs host services that an instance fronts. It reads its own machine's `ingress_backend` exports and renders the machine's side (§7.3) | nothing |
+| `backend` | runs host services that no clan service opens for an instance (D218). It reads its own machine's `ingress_backend` exports and renders the machine's side (§7.3) | nothing |
 
 - 0 to n instances per clan, per cluster and per machine (D183).
 - An instance reads one cluster (`cluster`), or none. With none it
@@ -349,8 +349,10 @@ which a machine may override.
   `readTimeout` is longer than the instance's; an extra port whose entry point the
   instance does not declare; two backends on one UDP entry point, or
   on one TCP entry point without TLS (§7.1).
-- An `ingress_backend` export on a machine without the role `backend`
-  (the pattern of `specs/edge-ecmp.md` §9.1).
+- An `ingress_backend` export on another machine that neither opens
+  its ports itself nor has the role `backend` (§7.3).
+- `addresses` left empty on a machine that may hold a floating address
+  (D224).
 - An entry machine that is a cluster node, where §11 item 9 says so.
 - `scope.kind = "cluster"` with an empty `scope.namespaces` is a
   warning, not an error: the instance then serves no certificate from
@@ -902,6 +904,7 @@ ingress_backend.endpoints.control = {
   path = "/";                    # the part of the site it serves
   port = 8085;
   address = null;               # null: by the rule of §7.2
+  network = null;               # null: by the rule of §7.2
   protocol = "http";            # http, https, h2c, tcp, udp
   tls = "terminate";            # terminate, passthrough
   healthPath = "/health";       # null: no active check
@@ -919,6 +922,7 @@ ingress_backend.endpoints.control = {
 | `path` | `"/"` | A path prefix. Several endpoints share one hostname when their paths differ; the longest one wins |
 | `port` | `0` (unset: an evaluation error) | Where the service listens |
 | `address` | `null` | An address to dial instead of the one §7.2 finds: a tailnet address, or a clan without `site` |
+| `network` | `null` | The network the entry machines reach it over, by the name of its instance (§7.2) |
 | `protocol` | `"http"` | How Traefik speaks to it |
 | `tls` | `"terminate"` | `"passthrough"`: the service holds its own certificate; routed by SNI |
 | `healthPath` | `null` | An HTTP path Traefik checks every 2 s; an unhealthy server takes no request. Every change of the configuration starts the checks over with all servers up, so a dead one can get requests for about 2 s then. At 10 s, a name whose certificate kept failing over port 443 changed the configuration so often that a dead server was never taken out (`ingress-host`, IG10) |
@@ -926,6 +930,9 @@ ingress_backend.endpoints.control = {
 | `middlewares` | `[]` | The instance's middlewares a request passes, in this order (§7.7) |
 | `instance`, `tag` | `null` | Which instance fronts it: exactly one of the two |
 | `entryPoint` | `null` | With `tcp` or `udp`: the declared entry point of the instance it takes, alone. A service with a second port declares a second endpoint |
+
+`opensPorts` stands beside `endpoints`: true when the service opens
+its ports for the entry machines itself (§7.3, D218).
 
 An endpoint with one name on several machines is one backend with
 several servers. Two names on one hostname and path are an error.
@@ -942,50 +949,69 @@ these fields, answered 200 through the instance.
 
 ### 7.2 The reachability rule
 
+Each backend is reached over one network (D223). One instance may use
+several. Both sides read the rule from `services/ingress/networks.nix`,
+so the address that is dialled and the port that is opened are of one
+network.
+
+A network is one instance: a `site`, a fabric (both in
+`node_transport`), or a VPN (`private_network`: the interface, the
+addresses, or a name when the VPN gives addresses at run time). A
+Headscale client exports its tailnet there.
+
 | The backend is | Traefik dials | Who may reach the port |
 | --- | --- | --- |
 | on the entry machine itself | loopback | loopback only |
-| on another machine of the same site | the backend's address on the site's node link | the entry machines of the instance, by address, on that link |
-| on another site | the backend's address, through the site `gateway` (`specs/site.md` §5), or its tailnet address | the same, as the gateway or the tailnet lets through |
-| not reachable by any of these | an evaluation error | |
+| in one `site` with the entry machine | its address there | the entry machines, by address, on the site's link |
+| in one fabric with it, and no `site` | its address there | the same, on the fabric's links |
+| in one VPN with it, and neither | its address there, or its name | the same, on the VPN's interface; by the interface alone when the addresses are known at run time only |
 
-- The entry machines' addresses come from the `ingress` export; the
-  backend's from its `node_transport` export (a `site` role `host`, or
-  a fabric member).
+- `network` names another one than the default.
+- An evaluation error: no shared network; several of the kind that
+  decides (two VPNs and no `site`), until `network` names one; a named
+  network that one of the two is not in.
+- `address` still says where to dial. The port then opens for every
+  known address of the entry machines, on any link, unless `network`
+  is set too.
+  A backend on another `site`, reached through the site `gateway`
+  (`specs/site.md` §5), needs it: two sites are two networks.
+- What goes to a backend leaves by its network's interface only. With
+  a VPN down its private address would follow the default route, in
+  plain HTTP: the entry machine drops it instead (`ingress-networks`,
+  IW05). Not with a fabric, whose links change, and not with a name.
 - A backend on the entry machine itself needs none of these exports:
   loopback. So one machine, `ingress` and one app service are a whole
   setup, with no `site`, no fabric and no cluster (D208).
 - Between an entry machine and a backend on another machine the hop
-  is plain HTTP on the site's private network unless the backend
-  serves TLS (`protocol = "https"`). On a cloud site the provider
-  checks senders there (`specs/site.md` §6); on a LAN it does not.
-  Stated, not solved.
+  is plain HTTP on that network unless the backend serves TLS
+  (`protocol = "https"`). On a cloud site the provider checks senders
+  there (`specs/site.md` §6); on a LAN it does not. Stated, not
+  solved.
 
-### 7.3 The role `backend`
+### 7.3 Who opens the port
 
-- It opens each endpoint's port for the entry machines' addresses
-  only. An app service writes no firewall row for it. An endpoint on a
-  machine without this role is an evaluation error of the entry
-  machines: its port would stay closed.
-- It drops every other sender **before** any port mapping. Docker
-  forwards a published port past the firewall's input rules, so a rule
-  there would leave a container open to the whole network.
+- A clan service that exports an endpoint opens its port itself and
+  says so with `opensPorts` (D218). Its machine needs no role in the
+  instance. `services/ingress/consumer.nix` gives it the rules, and the
+  entry machines' addresses for its list of trusted proxies.
+- The role `backend` does it for the rest: endpoints it declares
+  itself (`endpoints`), and a service that does not set `opensPorts`.
+  Without the role such an endpoint on another machine is an
+  evaluation error of the entry machines: its port would stay closed.
+- Either way the port opens for the entry machines only, and every
+  other sender is dropped **before** any port mapping. Docker forwards
+  a published port past the firewall's input rules, so a rule there
+  would leave a container open to the whole network.
 - So nobody else reaches such a port, a metrics scraper neither: what
   others must reach gets a port of its own.
-- `sources` adds addresses the entry machines come from, for a tailnet
-  or a clan without `site`.
-- It tells the app how to trust the forwarded client address: the
-  entry machines' addresses, as a list the app service reads from the
-  `ingress` export (Headscale's `trusted_proxies`).
-- It may declare endpoints itself (`endpoints`) for what is no clan
-  service.
+- The role's `sources` adds addresses the entry machines come from.
 
 ### 7.4 Systemd and Docker, same host and another host
 
 | Backend | Same machine as Traefik | Another machine |
 | --- | --- | --- |
 | A systemd service | The export; loopback | The export; the site's link |
-| A container a clan service declares (`oci-containers`) | The export; the published port on loopback | The export; the published port, opened by the role `backend` |
+| A container a clan service declares (`oci-containers`) | The export; the published port on loopback | The export; the published port, opened by the service or the role `backend` |
 | A container nobody declared | Traefik's Docker provider, off by default, by label, this machine only | Not offered |
 
 - The Docker provider needs the Docker socket. Upstream warns that

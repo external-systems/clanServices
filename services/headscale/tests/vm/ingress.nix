@@ -80,7 +80,6 @@ in {
               certificates.default = "var";
               limits.timeouts.read = 5;
             };
-            backend.machines.server = {};
           };
         };
         tailnet = {

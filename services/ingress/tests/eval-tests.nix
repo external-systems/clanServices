@@ -22,6 +22,11 @@
     roles.server = {
       description = "The fixture's server.";
       interface = {lib, ...}: {
+        # as a service that opens its own port
+        options.opens = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+        };
         options.endpoint = lib.mkOption {
           type = lib.types.attrsOf lib.types.raw;
           default = {};
@@ -33,14 +38,46 @@
         ...
       }: {
         exports = mkExports {
-          ingress_backend.endpoints.app =
-            {
-              hostnames = ["app.example.com"];
-              port = 8085;
-              tag = "public";
-            }
-            // settings.endpoint;
+          ingress_backend = {
+            opensPorts = settings.opens;
+            endpoints.app =
+              {
+                hostnames = ["app.example.com"];
+                port = 8085;
+                tag = "public";
+              }
+              // settings.endpoint;
+          };
         };
+      };
+    };
+  };
+
+  # Networks, and who may hold a floating address, as their exports only.
+  # One instance is one network.
+  networkFixture = {
+    _class = "clan.service";
+    manifest = {
+      name = "network";
+      description = "Eval fixture: a network's exports";
+      categories = ["System"];
+      readme = "Eval fixture only.";
+      exports.out = ["node_transport" "private_network" "floating_ip"];
+    };
+    roles.member = {
+      description = "The fixture's member.";
+      interface = {lib, ...}: {
+        options.exported = lib.mkOption {
+          type = lib.types.attrsOf lib.types.raw;
+          default = {};
+        };
+      };
+      perInstance = {
+        settings,
+        mkExports,
+        ...
+      }: {
+        exports = mkExports settings.exported;
       };
     };
   };
@@ -113,6 +150,7 @@
       modules = {
         inherit app;
         kube = kubeFixture;
+        network = networkFixture;
         ingress = module;
         netif = netifModule;
       };
@@ -179,6 +217,76 @@
   base = {
     front = front {} ["gate"];
     app = server "gate" {};
+  };
+
+  member = exported: {
+    service = "network";
+    roles.member.machines = lib.mapAttrs (_: e: {settings.exported = e;}) exported;
+  };
+  ends = f:
+    member (lib.mapAttrs f {
+      gate = 10;
+      back = 8;
+    });
+  home = ends (_: n: {
+    node_transport = {
+      ipv4 = "10.1.0.${toString n}";
+      interfaces.lan0.mtu = 1500;
+      directRoutingDevice = "lan0";
+      site.kind = "lan";
+    };
+  });
+  mesh = interface: net:
+    ends (_: n: {
+      private_network = {
+        inherit interface;
+        ipv6 = "fd00:${toString net}::${toString n}";
+      };
+    });
+  tailnet = ends (name: _: {
+    private_network = {
+      interface = "tailscale0";
+      hostname = "${name}.tail.example";
+    };
+  });
+  # a service on `back` that opens its own port, fronted by `gate`: what
+  # is wrong, what Traefik dials, what a backend there would open, and
+  # whether the entry machine keeps it on that network
+  over = networks: endpoint: let
+    instances =
+      networks
+      // {
+        front = front {} ["gate"];
+        app = {
+          service = "app";
+          roles.server.machines.back.settings = {
+            opens = true;
+            inherit endpoint;
+          };
+        };
+      };
+    evaled = mkEvaled instances;
+    gate = evaled.config.nixosConfigurations.gate.config;
+    route = builtins.fromJSON gate.environment.etc."ingress/front/backend-app.yaml".source.text;
+    inherit ((import ../networks.nix {inherit clanLib lib;}).opening {
+      inherit (evaled.config) exports;
+      machine = "back";
+      others = ["gate"];
+      name = "app";
+      endpoints = [
+        {
+          port = 8085;
+          protocol = "http";
+          address = null;
+          network = endpoint.network or null;
+        }
+      ];
+    }) rows;
+  in {
+    problems = messages instances "gate";
+    dials = lib.concatMap (s: map (x: x.url) s.loadBalancer.servers) (lib.attrValues route.http.services);
+    opens = lib.concatStringsSep "|" rows;
+    keeps = lib.hasInfix "oifname != " gate.networking.nftables.tables.ingress-front.content;
   };
   kube = machines: member: {
     service = "kube";
@@ -721,6 +829,71 @@ in {
         };
       } (front {} ["gate"]);
     });
+
+  # --- the network of a backend on another machine (§7.2, D223)
+  test_siteIsTheDefault = {
+    expr = over {
+      inherit home;
+      vpn = mesh "mesh" 5;
+    } {};
+    expected = {
+      problems = [];
+      dials = ["http://10.1.0.8:8085"];
+      opens = ''iifname { "lan0" } ip saddr { 10.1.0.10 } tcp dport 8085 accept'';
+      keeps = true;
+    };
+  };
+  test_theOneVpn = {
+    expr = over {vpn = mesh "mesh" 5;} {};
+    expected = {
+      problems = [];
+      dials = ["http://[fd00:5::8]:8085"];
+      opens = ''iifname { "mesh" } ip6 saddr { fd00:5::10 } tcp dport 8085 accept'';
+      keeps = true;
+    };
+  };
+  test_aNamedNetworkWins = {
+    expr =
+      (over {
+        inherit home;
+        vpn = mesh "mesh" 5;
+      } {network = "vpn";}).dials;
+    expected = ["http://[fd00:5::8]:8085"];
+  };
+  test_aTailnetByName = {
+    expr = over {tail = tailnet;} {};
+    expected = {
+      problems = [];
+      dials = ["http://back.tail.example:8085"];
+      opens = ''iifname { "tailscale0" } tcp dport 8085 accept'';
+      # its address is known at run time only
+      keeps = false;
+    };
+  };
+  test_twoVpns = {
+    expr =
+      map (lib.hasInfix "shares the networks 'one', 'two' with 'gate': name one")
+      (over {
+        one = mesh "one" 5;
+        two = mesh "two" 6;
+      } {}).problems;
+    expected = [true];
+  };
+  test_aNetworkItIsNotIn = {
+    expr = map (lib.hasInfix "names the network 'gone', which 'gate', 'back' is not in") (over {inherit home;} {network = "gone";}).problems;
+    expected = [true];
+  };
+  test_noNetwork = {
+    expr = map (lib.hasInfix "shares no private network with 'gate'") (over {} {}).problems;
+    expected = [true];
+  };
+  test_floatingNeedsAddresses = fires "the machine may hold a floating address" (base // {vip = member {gate.floating_ip.candidates = ["gate" "back"];};});
+  test_floatingWithAddresses = clean (base
+    // {
+      front = front {addresses.ipv4 = ["192.0.2.10"];} ["gate"];
+      vip = member {gate.floating_ip.candidates = ["gate" "back"];};
+    });
+
   # one endpoint on two machines is one backend with two servers
   test_oneBackendTwoServers = clean (base
     // {

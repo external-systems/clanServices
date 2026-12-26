@@ -2,7 +2,7 @@
 
 The public front door on entry machines: one Traefik per instance, for
 systemd services, containers and a Kubernetes cluster. The
-design: `specs/ingress.md` (D182 to D214).
+design: `specs/ingress.md` (D182 to D228).
 
 **In development.** Host services work, with no cluster (step 3 of the
 build plan, `specs/ingress.md` §15), also several instances on one
@@ -15,7 +15,7 @@ whole cluster and rke2 are later steps.
 | Role | Machines | What it does |
 |---|---|---|
 | `entry` | the ones that take public traffic | runs Traefik, redirects the instance's public addresses and ports to it, gets its certificates |
-| `backend` | the ones whose services entry machines elsewhere dial | opens those ports for the entry machines only, also a container's published port; names endpoints no clan service exports |
+| `backend` | the ones with services no clan service exports | names their endpoints, and opens their ports for the entry machines only, also a container's published port |
 
 ## Example
 
@@ -49,6 +49,24 @@ Traefik is not on the containers' network: a container publishes its
 port on loopback, or, on another machine, on the address its `site` or
 fabric gives it.
 
+## The network to a backend
+
+An entry machine reaches a backend on another machine over a network
+both are in: the `site`, else the fabric, else the one VPN. The port
+opens for the entry machines on that network only. `network` names
+another one:
+
+```nix
+roles.backend.machines.nas.settings.endpoints.files = {
+  hostnames = ["files.example.com"];
+  port = 8080;
+  network = "tailnet"; # a `headscale` instance both are clients of
+};
+```
+
+A machine that may hold a floating address needs `addresses`: Traefik
+then never answers on the machine's own.
+
 ## Certificates
 
 | Source | When |
@@ -80,6 +98,10 @@ exports = mkExports {
 
 An endpoint with the same name on several machines is one backend with
 several servers.
+
+The machine needs the role `backend` for its port to open, unless the
+service opens it itself, as `headscale` and `mdmesh` do
+(`services/ingress/consumer.nix`, `specs/ingress.md` §7.3).
 
 ## Middlewares
 
