@@ -54,12 +54,15 @@ is a companion of the kube services (`k3s`, `rke2`).
 | A site behind a CDN admits the CDN only | Two locks: the CDN's ranges in the firewall and the CDN's client certificate (§3.1) |
 | DNS follows the infrastructure | An export that an infra clan turns into records (§5.4) |
 
-When to use which (D182):
+When to use which (D239 to D244, planned: the direction, not yet the
+default of the code):
 
-| Where | Service |
+| What | Service |
 | --- | --- |
-| A cloud site where the provider routes a floating address to exactly one server | `ingress` (the default there) |
-| Bare metal and on-prem with real BGP, or a need for the client's address on any protocol | `edge` (`specs/edge-ecmp.md`) |
+| A service outside Kubernetes (systemd, a container) | `ingress` |
+| A cluster's apps on a cloud site | `edge`, with a proxy in the cluster (Envoy Gateway) |
+| A site whose NixOS router keeps internet traffic off the nodes | `ingress` on the router |
+| A need for the client's address on any protocol | `edge` (`specs/edge-ecmp.md`) |
 | A heavy or address-sensitive layer-4 Service on a cloud site | the bypass path (§10): a floating IPv4 on the pod's own node |
 
 Non-goals:
@@ -1513,7 +1516,8 @@ one flow and 9.2 to 10.6 with 16; UDP at 100 Mbit/s without loss.
 | A filter by behaviour | CrowdSec | none |
 | The best home | a cloud site with one routed floating address | bare metal, on-prem, a provider with BGP |
 
-Both on one cloud site (D233, suite `ingress-edge`): every server is
+Both on one cloud site (D233, suite `ingress-edge`; D239 and D241 will
+replace the split of HTTP and the two ranges): every server is
 border and backend of `edge` and a cold standby of `ingress`.
 
 - Each has floating addresses of its own. `ingress`: in no LB-IPAM
