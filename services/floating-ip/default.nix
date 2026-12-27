@@ -477,6 +477,9 @@ in {
           hold = actions "hold";
           stage = actions "stage";
           release = actions "release";
+          # the old holder's, until the new one has the address: only an
+          # `edge` entry knows it (D235)
+          yield = lib.optional (settings.entry != null) ["edge-entry" "yield" settings.entry];
           lease = {
             namespace = "kube-system";
             name = lease;

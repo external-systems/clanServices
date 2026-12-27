@@ -102,8 +102,11 @@ decides anything.
    still announces it plainly, no backend sends a reply to the new
    holder, where the provider does not route the entry yet. Once the
    provider confirmed the move (`move` exit 0) the new holder holds it
-   plainly; the old holder withdraws when `placedOn` names another node
-   (one tick later). When the old holder is dead the staged anchor is
+   plainly. The old holder YIELDS its anchor when it gives up the lock
+   (`edge-entry yield`: on `eo-yield`, a one-fold prepend, D235): it
+   keeps the replies while the new one is staged and loses them when the
+   new one holds, without a tick of its own. It withdraws when
+   `placedOn` names another node. When the old holder is dead the staged anchor is
    the only one and carries the replies at once. An address of the
    instance that already points here keeps the anchor plain.
 9. **The recheck (R15c):** one extra `holder` read at provider timeout

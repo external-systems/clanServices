@@ -158,7 +158,8 @@ class Hcloud:
             # (the decider reads the holder again before it moves)
             if remaining() <= 1:
                 raise ProviderError(LATER, f"action {action['id']} still running at the deadline")
-            time.sleep(1)
+            # the entry's replies are lost from the move to this answer
+            time.sleep(0.3)
             status, payload = self.call("GET", f"/floating_ips/actions/{action['id']}")
             if status != 200:
                 raise ProviderError(LATER, f"action {action['id']}: {status} {payload}")

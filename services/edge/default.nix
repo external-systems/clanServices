@@ -537,6 +537,9 @@
     # a floating entry's anchor while its new holder waits for the
     # provider (DP-F24): announced with a longer AS path
     stageLink = "eo-stage";
+    # a floating entry's anchor on a holder that gave up its lock
+    # (D235): between a held one and a staged one
+    yieldLink = "eo-yield";
     # how an address of the anchor pools starts, as `ip addr` prints it
     anchorPrefix4 = "10.251.";
     anchorPrefix6 = "fd00:251:";
@@ -614,6 +617,11 @@
        match interface ${stageLink}
        set as-path prepend ${ownAsn'} ${ownAsn'} ${ownAsn'}
       exit
+      route-map EDGE-ANCHOR4 permit 6
+       match ip address prefix-list EDGE-ANC4
+       match interface ${yieldLink}
+       set as-path prepend ${ownAsn'}
+      exit
       route-map EDGE-ANCHOR4 permit 10
        match ip address prefix-list EDGE-ANC4
       exit
@@ -621,6 +629,11 @@
        match ipv6 address prefix-list EDGE-ANC6
        match interface ${stageLink}
        set as-path prepend ${ownAsn'} ${ownAsn'} ${ownAsn'}
+      exit
+      route-map EDGE-ANCHOR6 permit 6
+       match ipv6 address prefix-list EDGE-ANC6
+       match interface ${yieldLink}
+       set as-path prepend ${ownAsn'}
       exit
       route-map EDGE-ANCHOR6 permit 10
        match ipv6 address prefix-list EDGE-ANC6
@@ -916,6 +929,12 @@
             state = "up";
             master = vrf;
           };
+          # and after its holder gave it up (`edge-entry yield`)
+          ${yieldLink}.link = {
+            kind = "dummy";
+            state = "up";
+            master = vrf;
+          };
         }
         // lib.listToAttrs (map (p:
             tunnel {
@@ -1048,11 +1067,13 @@
         name = "edge-entry";
         runtimeInputs = [pkgs.iproute2 pkgs.gnugrep pkgs.coreutils];
         text = ''
-          # hold | stage | release | status <entry>: whether this border
+          # hold | yield | stage | release | status <entry>: whether this border
           # announces the entry's anchor (specs/edge-ecmp.md §5). `stage`
           # announces it with a longer AS path: while the provider still
           # routes the entry to the old holder, every reply keeps going
-          # there (DP-F24); `hold` once the provider points here.
+          # there (DP-F24); `hold` once the provider points here. `yield`
+          # is the old holder's: preferred to a staged one, and beaten by
+          # the new holder's `hold` at once (D235).
           action=''${1:-status}
           entry=''${2:-}
           case "$entry" in
@@ -1077,24 +1098,26 @@
             { [ -z "$anchor4" ] || ip -4 -o addr show dev "$1" | grep -F " $anchor4/32" >/dev/null; } \
               && { [ -z "$anchor6" ] || ip -6 -o addr show dev "$1" | grep -F " $anchor6/128" >/dev/null; }
           }
-          # put the anchors on one link, then take them off the other: the
-          # entry is announced all along
+          # put the anchors on one link, then take them off the others:
+          # the entry is announced all along
           move() {
             [ -z "$anchor4" ] || ip addr replace "$anchor4/32" dev "$1"
             [ -z "$anchor6" ] || ip -6 addr replace "$anchor6/128" dev "$1" nodad
-            off "$2"
+            for link in ${holdLink} ${stageLink} ${yieldLink}; do
+              [ "$link" = "$1" ] || off "$link"
+            done
           }
           off() {
             [ -z "$anchor4" ] || ip addr del "$anchor4/32" dev "$1" 2>/dev/null || true
             [ -z "$anchor6" ] || ip -6 addr del "$anchor6/128" dev "$1" 2>/dev/null || true
           }
           # Every anchor this border may hold now. An address of the
-          # anchor pools on ${holdLink} or ${stageLink} that is none of them
+          # anchor pools on one of the three links that is none of them
           # is stale (a deploy moved an entry's anchor, or removed the
           # entry): its announcement would draw another entry's replies.
           current=" ${lib.concatMapStringsSep " " (entry: lib.concatStringsSep " " (lib.optional (entry.v4 != []) "${entry.anchor4}/32" ++ lib.optional (entry.v6 != []) "${entry.anchor6}/128")) ownEntries} "
           reconcile() {
-            for link in ${holdLink} ${stageLink}; do
+            for link in ${holdLink} ${stageLink} ${yieldLink}; do
               ip -o addr show dev "$link" | while read -r _ _ _ address _; do
                 case "$address" in
                   ${anchorPrefix4}* | ${anchorPrefix6}*)
@@ -1122,30 +1145,39 @@
                 echo "$entry held"
               elif on ${stageLink}; then
                 echo "$entry staged"
+              elif on ${yieldLink}; then
+                echo "$entry yielding"
               else
                 echo "$entry released"
               fi
               ;;
             hold)
               # idempotent: the decider calls it every tick
-              move ${holdLink} ${stageLink}
+              move ${holdLink}
               reconcile
               echo "$entry held"
               ;;
             stage)
               floating
-              move ${stageLink} ${holdLink}
+              move ${stageLink}
               reconcile
               echo "$entry staged"
+              ;;
+            yield)
+              floating
+              move ${yieldLink}
+              reconcile
+              echo "$entry yielding"
               ;;
             release)
               floating
               off ${holdLink}
               off ${stageLink}
+              off ${yieldLink}
               echo "$entry released"
               ;;
             *)
-              echo "usage: edge-entry status|hold|stage|release <entry>" >&2
+              echo "usage: edge-entry status|hold|yield|stage|release <entry>" >&2
               exit 2
               ;;
           esac
@@ -1563,7 +1595,7 @@
       entryTool = pkgs.writeShellApplication {
         name = "edge-entry";
         text = ''
-          # hold | stage | release | status <entry>: with the entry kind
+          # hold | yield | stage | release | status <entry>: with the entry kind
           # `local` a border announces nothing. Who serves an entry is
           # the provider's routing alone, so every action succeeds and
           # changes nothing (`floating-ip` calls them as on an `ecmp`
@@ -1585,9 +1617,10 @@
             status) echo "$entry local" ;;
             hold) echo "$entry held" ;;
             stage) echo "$entry staged" ;;
+            yield) echo "$entry yielding" ;;
             release) echo "$entry released" ;;
             *)
-              echo "usage: edge-entry status|hold|stage|release <entry>" >&2
+              echo "usage: edge-entry status|hold|yield|stage|release <entry>" >&2
               exit 2
               ;;
           esac

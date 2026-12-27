@@ -22,7 +22,7 @@ CFG = {
     "entry": "web", "entry_kind": "ecmp", "entry_prefixes": ["203.0.113.10/32"], "anchors": [],
     "uplink": "up0", "gateways": ["203.0.113.1"],
     "provider": {"command": ["fake"], "timeout": 30, "reads_per_hour": 100000, "moves_per_hour": 100000},
-    "hold": ["hold"], "stage": ["stage"], "release": ["release"],
+    "hold": ["hold"], "stage": ["stage"], "release": ["release"], "yield": [["yield"]],
     "lease": {"namespace": "kube-system", "name": "floating-ip-web", "duration": 15, "renew_deadline": 10, "tick": 2},
     "verify_every": 300, "kube_credentials": {},
     "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
@@ -33,7 +33,7 @@ PRIMARY = {
     "votes": {"me": "vote-me", "b": "vote-b", "c": "vote-c"}, "quorum": 2,
     "down_after": 6, "return_auto": True, "return_after": 600,
 }
-STATES = {"hold": "held", "stage": "staged", "release": "released"}
+STATES = {"hold": "held", "stage": "staged", "release": "released", "yield": "yielding"}
 
 
 def result(name, ok, detail=""):
@@ -331,6 +331,45 @@ def case_staged_failed_move():
     world.move_rc["203.0.113.10"] = 1
     world.run(d, 6)
     result("failed-move-releases-staged-anchor", world.anchor_at_move[:1] == ["staged"] and world.anchor_state == "released", f"at the move {world.anchor_at_move}, now {world.anchor_state}")
+
+
+def give_way(world_cfg=None):
+    """A holder that turns unhealthy: the anchor's state after it gave up
+    the lock, and after another one has the address."""
+    world, d = make({"addresses": ["203.0.113.10"], **(world_cfg or {})})
+    world.run(d, 6)
+    before = world.anchor_state
+    world.ok = False
+    world.run(d, 8)
+    given_up = (world.lock["data"]["holderIdentity"], world.anchor_state)
+    world.bump(dict(world.lock["data"], holderIdentity="other", placedOn="other"))
+    world.run(d, 1)
+    return before, given_up, world.anchor_state
+
+
+def case_give_way():
+    """D235: it keeps the replies until the next holder has the address,
+    and cannot keep them after that: no wait for its next tick."""
+    got = give_way()
+    result("old-holder-yields-with-the-lock", got == ("held", ("", "yielding"), "released"), f"{got}")
+
+
+def case_give_way_control():
+    """Control: without the command the anchor stays plain, as before."""
+    got = give_way({"yield": []})
+    result("control-without-yield-it-stays-held", got == ("held", ("", "held"), "released"), f"{got}")
+
+
+def case_give_way_back():
+    """It is well again and takes the lock back: a plain anchor."""
+    world, d = make({"addresses": ["203.0.113.10"]})
+    world.run(d, 6)
+    world.ok = False
+    world.run(d, 8)
+    yielded = world.anchor_state
+    world.ok = True
+    world.run(d, 8)
+    result("holder-again-holds-plainly", yielded == "yielding" and world.anchor_state == "held", f"{yielded}, then {world.anchor_state}")
 
 
 def slow_health_takeover(health_takes):
@@ -769,6 +808,9 @@ def main():
         case_staged_move,
         case_staged_move_control,
         case_staged_failed_move,
+        case_give_way,
+        case_give_way_control,
+        case_give_way_back,
         case_slow_health,
         case_slow_health_control,
         case_recheck,
