@@ -1513,6 +1513,16 @@ one flow and 9.2 to 10.6 with 16; UDP at 100 Mbit/s without loss.
 | A filter by behaviour | CrowdSec | none |
 | The best home | a cloud site with one routed floating address | bare metal, on-prem, a provider with BGP |
 
+Both on one cloud site (D233, suite `ingress-edge`): every server is
+border and backend of `edge` and a cold standby of `ingress`.
+
+- Each has floating addresses of its own. `ingress`: in no LB-IPAM
+  pool. `edge`: the cluster's public pool. For IPv6 that is two
+  floating /64: a provider routes one to one machine.
+- HTTP goes to `ingress`; what must keep the client's address, and
+  ports that apps open themselves, go to `edge`.
+- One server may hold `edge`'s range and serve `ingress` at once.
+
 Does `ingress` use FRR or ECMP? No. On this provider a machine
 cannot pick a next hop on the private network, so ECMP to backends
 needs a tunnel, and a tunnel there runs near 1 Gbit/s (field test: 0.82

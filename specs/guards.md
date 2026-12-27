@@ -156,8 +156,7 @@ fabric, but not the WAN to the fabric.
   CIDRs, the fabric origins.
 - A kube node of a site (`specs/site.md` §6.1, D178) has no fabric
   link and filters the link where a forged sender arrives. `hcloud`:
-  the public link; deny as above plus the node's own /64, and the
-  other nodes' /64 in the link's allow set. `lan`: the node link, with
+  the public link; deny as above plus every node's /64 (D232). `lan`: the node link, with
   the other members' addresses and the pod ranges in its allow set, so
   what is left there is the own-address rule: no link of a LAN has
   true senders.

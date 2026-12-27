@@ -66,22 +66,47 @@ in rec {
     })
     (lib.groupBy (e: e.ingress.instance) mine);
 
-  # One entry per machine for the pod gate: [{ machine; cidrs; labels; }].
-  # A machine that serves several instances reaches the pods of each.
-  gateEntries = instances: let
+  # One entry per machine for the pod gate: [{ machine; name; cidrs;
+  # labels; }]. A machine that serves several instances reaches the pods
+  # of each. `publicIPv6` (an `hcloud` site): there the machine's IPv6
+  # address arrives beside the internet, which can forge it. It reaches
+  # the pods on the private network by IPv4, so no label opens a pod to
+  # its IPv6 addresses (D232).
+  gateEntries = {
+    publicIPv6 ? false,
+  }: instances: let
     machines = lib.unique (lib.concatMap (i: i.machines) instances);
     cidr = address:
       if lib.hasInfix ":" address
       then "${address}/128"
       else "${address}/32";
   in
-    builtins.filter (e: e.cidrs != []) (map (machine: let
+    builtins.filter (e: e.cidrs != []) (lib.concatMap (machine: let
         on = builtins.filter (i: lib.elem machine i.machines) instances;
-      in {
-        inherit machine;
         cidrs = lib.unique (map cidr (builtins.head on).senders.${machine});
         labels = map (i: identity.label i.name) on;
-      })
+        byFamily = lib.partition (lib.hasInfix ":") cidrs;
+      in
+        if publicIPv6
+        then [
+          {
+            inherit machine labels;
+            name = machine;
+            cidrs = byFamily.wrong;
+          }
+          {
+            inherit machine;
+            name = "${machine}-public-ipv6";
+            cidrs = byFamily.right;
+            labels = null;
+          }
+        ]
+        else [
+          {
+            inherit machine cidrs labels;
+            name = machine;
+          }
+        ])
       machines);
 
   # The pod gate (D193): a pod takes an entry machine when it, or its
@@ -94,28 +119,31 @@ in rec {
     entries,
   }:
     map (entry: {
-      name = "clan-ingress-${entry.machine}";
+      name = "clan-ingress-${entry.name}";
       metadata.labels = manifestLabels;
       spec = {
-        description = "No pod takes the entry machine ${entry.machine} unless it, or its namespace, is labelled for an ingress instance of that machine.";
+        description =
+          if entry.labels == null
+          then "No pod takes the entry machine ${entry.machine} on its public IPv6 addresses: it reaches pods on the private network."
+          else "No pod takes the entry machine ${entry.machine} unless it, or its namespace, is labelled for an ingress instance of that machine.";
         endpointSelector.matchExpressions =
-          lib.concatMap (label: [
-            {
-              inherit (label) key;
-              operator = "NotIn";
-              values = [label.value];
-            }
-            {
-              key = "io.cilium.k8s.namespace.labels.${label.key}";
-              operator = "NotIn";
-              values = [label.value];
-            }
-          ]) ([outsideLabel]
-            ++ map (key: {
-              inherit key;
-              value = "allow";
-            })
-            entry.labels);
+          lib.optionals (entry.labels != null) (lib.concatMap (label: [
+              {
+                inherit (label) key;
+                operator = "NotIn";
+                values = [label.value];
+              }
+              {
+                key = "io.cilium.k8s.namespace.labels.${label.key}";
+                operator = "NotIn";
+                values = [label.value];
+              }
+            ]) ([outsideLabel]
+              ++ map (key: {
+                inherit key;
+                value = "allow";
+              })
+              entry.labels));
         enableDefaultDeny = {
           ingress = false;
           egress = false;

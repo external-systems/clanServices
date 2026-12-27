@@ -72,7 +72,6 @@
     (object "v1" "Service" namespace "app" {
       spec = {
         selector.app = "app";
-        ipFamilyPolicy = "RequireDualStack";
         ports = [{port = 8080;}];
       };
     })

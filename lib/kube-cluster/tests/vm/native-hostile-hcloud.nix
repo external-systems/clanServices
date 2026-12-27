@@ -30,8 +30,8 @@
 #     own address, its own pods or its /64, or an IPv4 source of the
 #     private network, is dropped and counted by the source filter
 #     (control: without the filter the node's own address reaches the
-#     pod). Stated limit, asserted as it is: a forged source of ANOTHER
-#     node or of its pods reaches the pod, one way;
+#     pod). So is a forged source of ANOTHER node or of its pods: no
+#     node sends to another on the public card (D232);
 #   - a server of the private network that is no node finds no port of a
 #     node and no pod (control: an opened pod answers it), and the
 #     provider drops the node address it forges.
@@ -235,7 +235,6 @@
     };
     spec = {
       inherit selector;
-      ipFamilyPolicy = "RequireDualStack";
       ports = [{port = 8080;}];
     };
   };
@@ -748,7 +747,7 @@ in {
         return machine.succeed("cat /tmp/cap").strip()
 
 
-    def pods_cross_nodes(web, check, tries=1, families=("v4", "v6"), only=None):
+    def pods_cross_nodes(web, check, tries=1, families=("v4",), only=None):
         """Every pod asks the pod on every other node: the peer sees the pod's own address."""
         for source in sorted(web):
             for target in sorted(web):
@@ -919,12 +918,8 @@ in {
             for port, what in [(6443, "the API"), (2379, "etcd's client port"), (2380, "etcd's peer port"), (10250, "the kubelet"), (4240, "Cilium's health port")]:
                 code, out = here.execute(f"nc -z -w 3 {priv4[there.name]} {port} 2>&1")
                 results.append((f"{here.name} reaches {what} ({port}) of {there.name} on IPv4", code == 0, out.strip()[-80:]))
-            for port, what in [(6443, "the API"), (10250, "the kubelet")]:
-                code, out = here.execute(f"nc -z -w 3 {pub6[there.name]} {port} 2>&1")
-                results.append((f"{here.name} reaches {what} ({port}) of {there.name} on IPv6", code == 0, out.strip()[-80:]))
-            for flag, address in [("-4", priv4[there.name]), ("-6", pub6[there.name])]:
-                code, out = here.execute(f"ping {flag} -c 2 -W 2 {address} 2>&1")
-                results.append((f"{here.name} pings {there.name} ({flag})", code == 0, out.strip()[-80:]))
+            code, out = here.execute(f"ping -4 -c 2 -W 2 {priv4[there.name]} 2>&1")
+            results.append((f"{here.name} pings {there.name}", code == 0, out.strip()[-80:]))
             # the API server and its etcd member
             code, out = here.execute(f"{KUBECTL} get --raw='/readyz?verbose' 2>&1")
             results.append((f"the API server on {here.name} is ready with etcd", code == 0 and "[+]etcd ok" in out, out.strip()[-120:]))
@@ -941,9 +936,8 @@ in {
             code, out = in_pod(here, web[here.name]["v4"], f"nc -z -w 3 {priv4[there.name]} 4244")
             results.append((f"the pod on {here.name} reaches Hubble's peer port on {there.name}", code == 0, out.strip()[-80:]))
         for source, target in [("alpha", "beta"), ("beta", "alpha")]:
-            for family in ("v4", "v6"):
-                code, out = fetch(web[source]["name"], web[target][family], tries=2)
-                results.append((f"the pod on {source} reaches the pod on {target} ({family})", code == 0 and seen_address(out) == web[source][family], out[-80:]))
+            code, out = fetch(web[source]["name"], web[target]["v4"], tries=2)
+            results.append((f"the pod on {source} reaches the pod on {target}", code == 0 and seen_address(out) == web[source]["v4"], out[-80:]))
         code, out = alpha.execute(f"{KUBECTL} get nodes --no-headers 2>&1")
         results.append(("every node is Ready", code == 0 and len([line for line in out.splitlines() if " Ready " in line]) == 3, out.strip()[-160:]))
         return results
@@ -1013,7 +1007,7 @@ in {
                     sets = json.loads(node.succeed(f"cat {config}"))
                     check(sets["links"] == ["eth1"], f"{name}: the source filter is on the public card", f"{sets['links']}")
                     check(net6[name] in sets["deny"] and "${network4}" in sets["deny"], f"{name}: the filter denies the private network and the node's own /64 as sources", f"{sets['deny']}")
-                    check(sorted(sets["allow"].get("eth1", [])) == sorted(net6[other] for other in NAMES if other != name), f"{name}: the other nodes' /64 are at home on the public card", f"{sets['allow']}")
+                    check(all(net6[other] in sets["deny"] for other in NAMES) and sets["allow"].get("eth1", []) == [], f"{name}: every node's /64 is denied on the public card, and nothing is at home there (D232)", f"{sets['allow']} {sets['deny']}")
                     check(node.execute(f"clan-source-filter check {config}")[0] == 0 and node.execute("bpftool net show dev eth1 | grep clan_src_filter >/dev/null")[0] == 0, f"{name}: the filter is first on the public card")
                     node.wait_until_succeeds('test "$(host-audit)" = Enabled', timeout=120)
                     check(node.succeed("host-audit").strip() == "Enabled", f"{name}: the host endpoint is in audit mode")
@@ -1218,7 +1212,7 @@ in {
                 check(refused_again is not None, "without the label the pod refuses the client again", f"after {refused_again} s")
             print("NATIVE_HOSTILE_HCLOUD_GATE_OK")
 
-        with subtest("forged sources from the internet: the filter drops what can never be true on the public card; another node's address is the stated limit"):
+        with subtest("forged sources from the internet: the filter drops what can never be true on the public card, another node's address and pods too"):
             gateway = provider.succeed("cat /sys/class/net/eth3/address").strip()
             target = web["alpha"]["v6"]
             own_node = pub6["alpha"]
@@ -1252,22 +1246,25 @@ in {
                 for source, entry, what in private:
                     check(verdict(f"NH11d {what} ({source}) on the public card is dropped and counted", rose.get(entry, 0) >= 3, f"{entry} +{rose.get(entry, 0)}"), f"{what} ({source}) on the public card is dropped and counted", f"{entry} +{rose.get(entry, 0)}")
                 check(verdict("NH09d the client's own source does not reach the closed pod (the gate)", from_source(at_pod, C6) == 0), "the client's own source does not reach the closed pod (the gate)")
-                # The stated limit, asserted as it is: on the public card
-                # another node's address and its pods are at home, and
-                # the internet has no source check. One way only: the
-                # answer goes to the real owner of the address.
-                check(fact("NH12 LIMIT: a frame the internet sends with another node's address, or with a pod address of another node, reaches the closed pod", from_source(at_pod, other_node) >= 1 and from_source(at_pod, other_pod) >= 1, f"node {from_source(at_pod, other_node)}, pod {from_source(at_pod, other_pod)}"), "LIMIT: a frame the internet sends with another node's address, or with a pod address of another node, reaches the closed pod", f"node {from_source(at_pod, other_node)}, pod {from_source(at_pod, other_pod)}")
+                # D232: nodes speak to each other on the private card
+                # only, so no true sender there has a node's /64. The
+                # internet has no source check.
+                beta_net = ipaddress.IPv6Network(net6["beta"])
+                beta_hits = sum(value for key, value in rose.items() if "/" in key and ":" in key and ipaddress.IPv6Network(key).subnet_of(beta_net))
+                check(control("NH12 control: both frames that name beta arrive on alpha's public card", from_source(on_link, other_node) >= 1 and from_source(on_link, other_pod) >= 1, on_link[-300:]), "control: both frames that name beta arrive on alpha's public card", on_link[-300:])
+                check(verdict("NH12 a source that is another node's address, or a pod of another node, reaches no pod: dropped and counted", from_source(at_pod, other_node) == 0 and from_source(at_pod, other_pod) == 0 and beta_hits >= 2, f"node {from_source(at_pod, other_node)}, pod {from_source(at_pod, other_pod)}, {net6['beta']} +{beta_hits}"), "a source that is another node's address, or a pod of another node, reaches no pod: dropped and counted", f"node {from_source(at_pod, other_node)}, pod {from_source(at_pod, other_pod)}, {net6['beta']} +{beta_hits}")
             # the control of the filter: without it the node's own
             # address reaches the pod (Cilium names the sender `host`)
             config = alpha.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
             alpha.succeed("systemctl stop clan-guard-verifier.service")
             alpha.succeed("clan-source-filter detach eth1")
-            open_pod = pod_capture(alpha, target, "udp dst port 47999", lambda: fire([own_node, own_pod, own_net], target), wait=10)
+            open_pod = pod_capture(alpha, target, "udp dst port 47999", lambda: fire([own_node, own_pod, own_net, other_node, other_pod], target), wait=10)
             alpha.succeed("systemctl start clan-guard-verifier.service")
             back = seconds_until(alpha, f"clan-source-filter check {config}", limit=30)
             print(f"FINDING without the filter, at the pod: own address {from_source(open_pod, own_node)}, own pod block {from_source(open_pod, own_pod)}, own /64 {from_source(open_pod, own_net)}")
             with soft_checks("the filter is the wall") as check:
                 check(control("NH11 control: with the filter detached the frame with the node's own address reaches the pod", from_source(open_pod, own_node) >= 1, open_pod[-300:]), "control: with the filter detached the frame with the node's own address reaches the pod", open_pod[-300:])
+                check(control("NH12 control: with the filter detached the frames that name beta reach the pod", from_source(open_pod, other_node) >= 1 and from_source(open_pod, other_pod) >= 1, open_pod[-300:]), "control: with the filter detached the frames that name beta reach the pod", open_pod[-300:])
                 check(back is not None, "the guard verifier attaches the filter again", f"after {back} s")
             print("NATIVE_HOSTILE_HCLOUD_FORGED_OK")
 

@@ -38,7 +38,7 @@ in {
         inherit (self.lib) exportInterfaces;
         modules = {
           ingress = module;
-          inherit (self.clan.modules) k3s netif site;
+          inherit (self.clan.modules) edge k3s netif site;
         };
       };
     };
@@ -62,6 +62,8 @@ in {
     ingress-mtls = suite ./tests/vm/mtls.nix;
     ingress-cdn = suite ./tests/vm/cdn.nix;
     ingress-clusters = suite ./tests/vm/clusters.nix;
+    # beside `edge`, on the servers that are its borders (D233)
+    ingress-edge = suite ./tests/vm/edge.nix;
     # Step 9: cert-manager in that cluster
     ingress-certs = suite (import ./tests/vm/certs.nix {
       certManager = inputs.org-pkgs.lib.cert-manager.manifest;

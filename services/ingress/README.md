@@ -328,12 +328,13 @@ spec:
 
 - **Deploy the cluster's servers first, then the entry machine.** The
   API server reads the instance's token at its start only.
-- Traefik reaches a pod on the address families of its Service. The
-  default, one family (IPv4), stays on the private network. On a site of
-  kind `hcloud` the pods' IPv6 addresses are on the public network, so a
-  dual-stack Service sends part of the requests there, and they time out
-  where a provider firewall does not admit the entry machines. Visitors
-  on IPv6 need no dual-stack Service: Traefik takes both families.
+- Traefik reaches a pod on the address families of its Service. On a
+  site of kind `hcloud` that is IPv4, on the private network: the
+  cluster refuses a dual-stack Service there, and no pod takes the entry
+  machine's public IPv6 address. Visitors on IPv6 need no dual-stack
+  Service: Traefik takes both families.
+- `edge` may run beside it on the cluster's servers, for Services with
+  public addresses of their own (`specs/ingress.md` §12.2).
 - The entry machine reaches every pod of the named namespaces, and no
   other pod. The label on them, `clan.lol/ingress-<instance>=allow`,
   does it. The internet still reaches none.

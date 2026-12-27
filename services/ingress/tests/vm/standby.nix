@@ -78,7 +78,6 @@
         };
         spec = {
           selector.app = "app";
-          ipFamilyPolicy = "RequireDualStack";
           ports = [{port = 8080;}];
         };
       }
