@@ -194,6 +194,15 @@ provider does not route the entry to (90 to 110 s on Robot; review
 - A holder's FRR restart loses a few requests for its entries (E10: 4
   to 5 of about 180, gaps up to 4.7 s); a backend's restart with
   graceful-shutdown loses none.
+- The budget (D234): traffic of an entry address stops for at most
+  60 s in the worst case, a holder that dies without a word. A planned
+  move, restart or reboot stays far below it.
+- A planned shutdown: the kubelet stops the pods, Cilium among them,
+  about a minute before systemd stops FRR, and graceful restart keeps
+  Cilium's routes that long. `edge-drain-watch` holds a delay inhibitor
+  and drains with `bgp graceful-shutdown` when the shutdown begins, so
+  the borders move first. A connection to that server is cut then, not
+  when its pod's grace ends.
 - Not provable in VMs (field checks): a Hetzner failover IP or subnet
   routed without the address on an interface, and Hetzner's source
   filtering (doc checks C1, C2: unclear); whether a Hetzner Cloud

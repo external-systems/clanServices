@@ -1198,6 +1198,34 @@
       portless = ["icmp" "icmpv6" "esp" "gre"];
       # this machine's BGP instance is rendered here (a node of a site)
       siteBackend = ownsFrr machine.name && ownSite != null && ownCluster != null && homeless == [];
+      # DP-F22 (D234): this backend asks its borders to prefer the
+      # others. BGP graceful-shutdown is a preference, not a withdrawal:
+      # the last backend left still gets the traffic. The next start of
+      # FRR serves again. Three seconds for the borders to move.
+      drain = pkgs.writeShellApplication {
+        name = "edge-drain";
+        runtimeInputs = [pkgs.frr pkgs.coreutils];
+        text = ''
+          vtysh -c 'configure terminal' -c 'router bgp ${toString ownAsn}' -c 'bgp graceful-shutdown'
+          echo drained
+          sleep 3
+        '';
+      };
+      drainWatch = pkgs.writeShellApplication {
+        name = "edge-drain-watch";
+        runtimeInputs = [pkgs.systemd];
+        text = ''
+          echo armed
+          while read -r line; do
+            case "$line" in
+              *true*)
+                ${lib.getExe drain} || echo "FRR took no drain: the shutdown goes on" >&2
+                exit 0
+                ;;
+            esac
+          done < <(busctl monitor --system --json=short --match "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForShutdown'")
+        '';
+      };
     in {
       imports = [
         (import ../../lib/ifstate.nix {inherit ifstateOverlay;})
@@ -1449,6 +1477,40 @@
                 after = ["ifstate.service"];
                 # DP-F18: FRR is always retried
                 startLimitIntervalSec = lib.mkForce 0;
+              };
+              # A restart of FRR alone; on a fabric `fabric-drain` does it.
+              # Not restarted by a deploy, whose stop would drain in the
+              # middle of a switch (as fabric-drain.service).
+              edge-drain = {
+                description = "edge: move entry traffic to the other backends before FRR stops (DP-F22)";
+                wantedBy = ["multi-user.target" "frr.service"];
+                after = ["frr.service"];
+                partOf = ["frr.service"];
+                restartIfChanged = false;
+                serviceConfig = {
+                  Type = "oneshot";
+                  RemainAfterExit = true;
+                  ExecStart = "${pkgs.coreutils}/bin/true";
+                  ExecStop = lib.getExe drain;
+                  TimeoutStopSec = 15;
+                };
+              };
+            })
+            # At a planned shutdown the kubelet stops the pods, Cilium
+            # among them, about a minute before systemd stops FRR, and
+            # graceful restart keeps Cilium's routes that long: the
+            # borders went on sending to pods that were gone. So the
+            # drain starts with the shutdown itself (D234).
+            (lib.mkIf isBackend {
+              edge-drain-watch = {
+                description = "edge: move entry traffic to the other backends when a shutdown begins (a delay inhibitor)";
+                wantedBy = ["multi-user.target"];
+                after = ["frr.service"];
+                serviceConfig = {
+                  ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=shutdown --mode=delay --who=edge-drain --why=drain ${lib.getExe drainWatch}";
+                  Restart = "on-failure";
+                  RestartSec = 5;
+                };
               };
             })
             (lib.mkIf isBorder {

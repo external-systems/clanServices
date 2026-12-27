@@ -39,6 +39,10 @@ backend's BGP instance itself:
   `vtysh -c 'configure terminal' -c 'router bgp <asn>' -c 'bgp graceful-shutdown'`.
   `floating-ip` moves the entry away, and the other borders stop
   sending to the server. `no bgp graceful-shutdown` undoes it.
+- A planned shutdown or reboot of a node does that by itself, on a site
+  and on a fabric: `edge-drain-watch` drains when the shutdown begins,
+  before the pods stop. A restart of FRR on a site drains first too
+  (`edge-drain`). The next start of FRR serves again.
 
 ## Entry kinds
 

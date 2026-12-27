@@ -697,6 +697,25 @@ in {
   };
 
   # The eval errors.
+  # D234: every backend drains when a shutdown begins; on a fabric FRR's
+  # own stop is fabric-drain's
+  test_drain = {
+    expr = lib.mapAttrs (_: machine: {
+      watch = machine.systemd.services ? edge-drain-watch;
+      stop = machine.systemd.services ? edge-drain;
+    }) {inherit (base) b1 n3;};
+    expected = {
+      b1 = {
+        watch = true;
+        stop = false;
+      };
+      n3 = {
+        watch = true;
+        stop = false;
+      };
+    };
+  };
+
   test_assertions = {
     expr = {
       noAsn = failedAssertion (with' {instances.fabric.roles.node.machines.n3.settings.asn = null;}).n3 "neither a routed-fabric member nor a machine of a site";
