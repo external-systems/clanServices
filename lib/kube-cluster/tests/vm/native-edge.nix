@@ -28,7 +28,8 @@
 #     instance; the entry is spread over the three servers and follows
 #     the ready pods; replies leave by the holder (the provider counts no
 #     forged source); a drain moves the entry with the loss measured; a
-#     backend's death is measured; the host policy in audit mode logs no
+#     planned shutdown of a backend loses nothing to speak of (control:
+#     without edge-drain-watch it does); a backend's death is measured; the host policy in audit mode logs no
 #     audit verdict for the sessions and in enforce mode keeps them up
 #     (control: a policy that denies BFD on one node takes that node's
 #     sessions down);
@@ -847,6 +848,36 @@ in {
         return len(rows), sum(1 for _, result in rows if result == "fail"), round(longest, 1)
 
 
+    def back(victim, held):
+        """A server that was down is a server and a backend again: the web pods."""
+        by_name[victim].start()
+        by_name[victim].wait_for_unit("${serverUnit}.service", timeout=900)
+        by_name[held].wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/{victim} --timeout=60s", timeout=600)
+        # the cluster has its three servers again before another one dies
+        by_name[victim].wait_until_succeeds(f"{KUBECTL} get --raw=/readyz", timeout=600)
+        found = wait_for_pods("web", timeout=600)
+        wait_for_routing(timeout=600)
+        wait_for_spread(found, NAMES, timeout=300)
+        return found
+
+
+    def web_grace(seconds):
+        # OnDelete: a rolling update would stop a pod with its old grace of
+        # up to 120 s, and the delete below then waits for all of it
+        patch = json.dumps({
+            "spec": {
+                "updateStrategy": {"type": "OnDelete", "rollingUpdate": None},
+                "template": {"spec": {"terminationGracePeriodSeconds": seconds}},
+            }
+        })
+        alpha.succeed(f"{KUBECTL} patch daemonset web -p '{patch}'")
+        alpha.succeed(f"{KUBECTL} delete pod -l app=web --grace-period=1 --timeout=300s")
+        found = wait_for_pods("web")
+        wait_for_routing()
+        wait_for_spread(found, NAMES)
+        return found
+
+
     # --- the decider and the provider ---
 
     def mock_log():
@@ -1342,6 +1373,44 @@ in {
                 wait_for_spread(web, NAMES)
                 print("${marker}_MOVE_OK")
 
+            with subtest("a planned shutdown of a backend: its traffic moves before its pods stop (D234); control: without the watch requests are lost"):
+                # As a proxy that drains: the pod uses the whole grace the
+                # kubelet gives it, so Cilium stops before it does and
+                # withdraws nothing.
+                web = web_grace(120)
+                held, _ = wait_for_holder(timeout=120)
+                victim = [name for name in NAMES if name != held][-1]
+                lost = {}
+                for tag in ("control", "drained"):
+                    if tag == "control":
+                        by_name[victim].succeed("systemctl stop edge-drain-watch.service")
+                    else:
+                        by_name[victim].succeed("systemctl is-active edge-drain-watch.service")
+                    for family in ("v4", "v6"):
+                        loop_start(tag, family, 100)
+                    time.sleep(5)
+                    scan_before_stop(by_name[victim])
+                    by_name[victim].shutdown()
+                    for family in ("v4", "v6"):
+                        lost[tag, family] = loop_result(tag, family)
+                        total, failed, longest = lost[tag, family]
+                        print(f"FINDING the backend {victim} shuts down, {tag} ({family}): {failed} of {total} requests failed, the longest gap {longest} s")
+                    for family in ("v4", "v6"):
+                        loop_start(f"{tag}-back", family, 150)
+                    web = back(victim, held)
+                    for family in ("v4", "v6"):
+                        total, failed, longest = loop_result(f"{tag}-back", family)
+                        print(f"FINDING the backend {victim} comes back, {tag} ({family}): {failed} of {total} requests failed, the longest gap {longest} s")
+                with soft_checks("a planned shutdown") as check:
+                    for family in ("v4", "v6"):
+                        total, failed, longest = lost["drained", family]
+                        check(total >= 200 and failed <= 2 and longest <= 2.0, f"{family}: a planned shutdown loses at most 2 requests of {total}", f"{failed} failed, the longest gap {longest} s")
+                    control = sum(lost["control", family][1] for family in ("v4", "v6"))
+                    check(control >= 8, "control: without the watch the same shutdown loses requests", f"{control} failed")
+                    check(holder() == held, "the holder did not change", f"{placed()} {lease()}")
+                web = web_grace(1)
+                print("${marker}_SHUTDOWN_OK")
+
             with subtest("a backend dies: the entry goes on through the other servers; the loss is measured"):
                 held, _ = wait_for_holder(timeout=120)
                 victim = [name for name in NAMES if name != held][-1]
@@ -1358,14 +1427,7 @@ in {
                         check(total >= 80 and longest <= 10.0 and failed < total / 2, f"{family}: the entry goes on through {rest}", f"{failed} of {total} failed, the longest gap {longest} s")
                     took, seen = wait_for_spread({name: web[name] for name in rest}, rest)
                     check(holder() == held, "the holder did not change", f"{placed()} {lease()}")
-                by_name[victim].start()
-                by_name[victim].wait_for_unit("${serverUnit}.service", timeout=900)
-                by_name[held].wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/{victim} --timeout=60s", timeout=600)
-                # the cluster has its three servers again before another one dies
-                by_name[victim].wait_until_succeeds(f"{KUBECTL} get --raw=/readyz", timeout=600)
-                web = wait_for_pods("web", timeout=600)
-                wait_for_routing(timeout=600)
-                wait_for_spread(web, NAMES, timeout=300)
+                web = back(victim, held)
                 print("${marker}_BACKEND_DEATH_OK")
 
         with subtest("the holder dies: the decider moves the entry to another border, which serves it; the loss is measured"):

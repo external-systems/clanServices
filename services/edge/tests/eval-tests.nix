@@ -187,8 +187,8 @@ in {
           state = "up";
           master = "edge";
         };
-        # eo-hold, eo-stage, eo-self and the tunnel to n3
-        tunnelsOut = 4;
+        # eo-hold, eo-stage, eo-yield, eo-self and the tunnel to n3
+        tunnelsOut = 5;
       };
       b2 = {
         self = false;
@@ -487,6 +487,8 @@ in {
       activate = count "neighbor 10.250." " activate" n3;
       # DP-F24: an anchor on the stage link goes out with a longer AS path
       staged = has "match interface eo-stage\n set as-path prepend " b1;
+      # D235: one AS number, between a held anchor and a staged one
+      yielding = builtins.match ".*match interface eo-yield\n set as-path prepend [0-9]+\nexit\n.*" b1 != null;
       # 16 addresses of `fixed` and one of `web`
       limit4 = has "maximum-prefix 17 restart 1" b1;
       limit6 = has "maximum-prefix 512 restart 1" b1;
@@ -500,6 +502,7 @@ in {
       bfd = 2;
       activate = 4;
       staged = true;
+      yielding = true;
       limit4 = true;
       limit6 = true;
       local = true;
@@ -697,6 +700,25 @@ in {
   };
 
   # The eval errors.
+  # D234: every backend drains when a shutdown begins; on a fabric FRR's
+  # own stop is fabric-drain's
+  test_drain = {
+    expr = lib.mapAttrs (_: machine: {
+      watch = machine.systemd.services ? edge-drain-watch;
+      stop = machine.systemd.services ? edge-drain;
+    }) {inherit (base) b1 n3;};
+    expected = {
+      b1 = {
+        watch = true;
+        stop = false;
+      };
+      n3 = {
+        watch = true;
+        stop = false;
+      };
+    };
+  };
+
   test_assertions = {
     expr = {
       noAsn = failedAssertion (with' {instances.fabric.roles.node.machines.n3.settings.asn = null;}).n3 "neither a routed-fabric member nor a machine of a site";

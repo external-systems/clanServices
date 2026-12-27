@@ -11,7 +11,7 @@ config.json:
    "provider": {"command": ["/nix/store/...-floating-ip-hcloud/bin/floating-ip-hcloud"],
                 "timeout": 30, "reads_per_hour": 600, "moves_per_hour": 60},
    "hold": ["edge-entry", "hold", "web"], "stage": ["edge-entry", "stage", "web"],
-   "release": ["edge-entry", "release", "web"],
+   "release": ["edge-entry", "release", "web"], "yield": [["edge-entry", "yield", "web"]],
    "lease": {"namespace": "kube-system", "name": "floating-ip-web",  # a ConfigMap
              "duration": 15, "renew_deadline": 10, "tick": 2},
    "verify_every": 300,
@@ -407,7 +407,8 @@ class System:
 class Anchor:
     """How this border announces the entry: `held` (plainly), `staged`
     (with a longer AS path, before the provider confirmed a move here),
-    `released`, or None (not known yet). The state is put back every
+    `yielding` (it gave up the lock: the next holder's `held` wins at
+    once, D235), `released`, or None (not known yet). The state is put back every
     tick (something else may have changed it: a recreated link, a deploy
     that moved the anchor)."""
 
@@ -440,6 +441,12 @@ class Anchor:
             if code == 0:
                 self.state = "released"
 
+    def give_way(self, why):
+        """Held, and no longer the lock's holder. Without a command for
+        it nothing changes: the anchor is released as before."""
+        if self.state == "held" and self.sys.cfg["yield"]:
+            self._apply("yield", "yielding", why)
+
     def reassert(self):
         if self.done_this_tick:
             return
@@ -447,6 +454,8 @@ class Anchor:
             self.hold("re-assert")
         elif self.state == "staged":
             self.stage("re-assert")
+        elif self.state == "yielding":
+            self._apply("yield", "yielding", "re-assert")
 
 
 class Primary:
@@ -645,6 +654,7 @@ class Decider:
         if self.holding and since(self.last_renew, t) > self.renew_deadline:
             self.holding = False
             self.log(f"self-fence: cannot renew for {self.renew_deadline} s ({error})")
+            self.anchor.give_way("another one may take over")
         if self.holding or self.anchor.state == "released" or since(self.last_fenced_check, t) < self.fenced_every:
             return
         if self.last_fenced_check is not None:
@@ -657,7 +667,7 @@ class Decider:
                 self.log(f"fenced: provider holder {addr}: {current}; the entry stays")
                 return
             if current == self.target:
-                if self.anchor.state != "held":
+                if self.anchor.state not in ("held", "yielding"):
                     self.anchor.hold("fenced: the provider points here")
                 return
         self.anchor.release("the provider points elsewhere")
@@ -706,6 +716,8 @@ class Decider:
                 self.holding = False
                 self.here = set()
                 self.log(f"release the lease: {why} for {round(t - self.bad_since)} s (written: {good} {err})")
+                if good:
+                    self.anchor.give_way("the lock is free")
                 return
             if not ok:
                 self.log(f"unhealthy ({why}) for {round(t - self.bad_since)} s: holding on")
@@ -722,6 +734,7 @@ class Decider:
                 if since(self.last_renew, t) > self.renew_deadline:
                     self.holding = False
                     self.log(f"self-fence: renew failed: {err}")
+                    self.anchor.give_way("another one may take over")
                     return
             if not ok:
                 # DP-K22: an unhealthy holder never moves the address to
@@ -754,6 +767,8 @@ class Decider:
             self.recheck_at = None
             if placed and placed != self.me:
                 self.anchor.release(f"the provider points at {placed}")
+            else:
+                self.anchor.give_way("not the holder")
             return
         self.place()
 
@@ -769,6 +784,8 @@ class Decider:
         if self.primary and self.to_primary:
             self.place_primary()
             return
+        if self.here and self.anchor.state == "yielding":
+            self.anchor.hold("the holder again")
         for addr in self.cfg["addresses"]:
             if since(self.verified.get(addr), self.sys.clock()) < self.verify_every:
                 continue

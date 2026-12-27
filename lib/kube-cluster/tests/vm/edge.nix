@@ -120,8 +120,8 @@
   };
   linksOf = name: prefix: builtins.filter (lib.hasPrefix prefix) (builtins.attrNames nodes.${name}.networking.ifstate.settings.interfaces);
   # the border's links that carry traffic: its tunnels and the self link
-  # (eo-hold and eo-stage only hold anchors)
-  carriers = name: builtins.filter (link: !(lib.elem link ["eo-hold" "eo-stage"])) (linksOf name "eo-");
+  # (eo-hold, eo-stage and eo-yield only hold anchors)
+  carriers = name: builtins.filter (link: !(lib.elem link ["eo-hold" "eo-stage" "eo-yield"])) (linksOf name "eo-");
   # alpha's edge tunnel to beta, and beta's address on it
   alphaTunnel = lib.findFirst (name: name != "eo-self") null (carriers "alpha");
   # the entry's IPv4 anchor (a floating entry: `edge-entry` puts it on)
