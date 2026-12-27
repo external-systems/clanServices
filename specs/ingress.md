@@ -297,7 +297,7 @@ which a machine may override.
 | `dnsTokenSecret` | `null` | `{ namespace = "cert-manager"; name = "ingress-dns-token"; key = "token"; }`: the Secret with cert-manager's DNS token, from a clan var (§6.5) |
 | `gateway.listeners.<name>` | `{}` | `{ hostname; tls = "terminate" or "passthrough"; secret; certificate = "cluster" or "var"; }`: its TLS listeners. The plain HTTP listener is always there |
 | `gateway.annotations` | `{}` | Annotations of that Gateway: cert-manager's makes the certificate of every listener that ends TLS (§6.4) |
-| `gateway.statusAddress` | `null` | A hostname Traefik writes into every Gateway's status, for external-dns (§5.4) |
+| `gateway.statusAddress` | `null` | **Built** (`ingress-gitops`, IO13). A hostname Traefik writes into every Gateway's status, for external-dns (§5.4) |
 | `sources` | `[]` | CIDRs, or `"set:<name>"` for a range set pinned in external-systems/pkgs, admitted to the instance's addresses, in nftables. Empty: anyone |
 | `trustedProxies` | `[]` | CIDRs or a set, whose `X-Forwarded-For` and `X-Forwarded-Proto` Traefik believes; the client is the last address in it. Empty: nobody's. Must lie inside `sources` when that is set |
 | `http3.enable` | `true` | HTTP/3 on UDP port 443. A CDN does not speak it to an origin |
@@ -531,8 +531,9 @@ Kind (ii): external-dns with an external Traefik. What was read
 | The record's name comes from the route. Its target comes from the route's parent Gateway: the Gateway's `status.addresses` | verified (its source) |
 | The annotation `external-dns.kubernetes.io/target` on the Gateway replaces the status addresses as the target. On a route it is ignored. Before 0.22 the prefix was `external-dns.alpha.kubernetes.io/` | verified (its documentation and source) |
 | Traefik writes `status.addresses` only from `statusAddress`: one IP (`ip`), one hostname (`hostname`), or the load balancer status of a named Service (`service`). Without the option it writes none | verified (its documentation and source, v3.8) |
-| So with Traefik outside the cluster and no setting, external-dns finds no target and makes no record | follows from the two rows above; not run |
-| `statusAddress.ip` holds one address: one family only | verified (its documentation) |
+| So with Traefik outside the cluster and no setting, external-dns finds no target and makes no record | run by hand (2026-12-27, external-dns 0.22, dry run) |
+| `statusAddress.ip` holds one address: one family only | run by hand (2026-12-27, Traefik 3.8): a list of two gives none, and beside `hostname` only the address is written |
+| `statusAddress.hostname` gives a CNAME per route | run by hand (the same day, dry run) |
 | The whole chain on a real cluster | *(to prove: a field check)* |
 
 - Recommended, when external-dns is wanted: the instance sets

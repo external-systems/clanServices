@@ -296,6 +296,7 @@ in {
                 ipv6 = ["node"];
               };
               certificates.default = "var";
+              gateway.statusAddress = "front.example.test";
               middlewares.stamp.headers.customRequestHeaders.X-Stamp = "nix";
             };
             backend.machines.gate.settings.endpoints.host = {
@@ -425,6 +426,8 @@ in {
         until("crd.new.test", "200")
         answers = [site("app.new.test", host) for host in [G4, G6]]
         fact("IO01 a domain of a ListenerSet, a route of a new namespace, both families", [(s, field(b, "Name")) for s, b in answers] == [("200", "tenant")] * 2, str(answers)[:300])
+        named = json.loads(alpha.succeed(f"{KUBECTL} get gateway -n certs ingress-front -o json"))["status"].get("addresses")
+        fact("IO13 the Gateway's status names the instance's hostname, for external-dns", named == [{"type": "Hostname", "value": "front.example.test"}], str(named))
         crd = site("crd.new.test")
         fact("IO02 an IngressRoute there, with the listener's certificate and a middleware from Nix", crd[0] == "200" and field(crd[1], "X-Stamp") == "nix", str(crd)[:300])
         fact("IO03 Traefik was not restarted", run_id() == first, first)

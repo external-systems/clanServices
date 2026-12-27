@@ -228,6 +228,12 @@ in {
           example = {"cert-manager.io/cluster-issuer" = "letsencrypt";};
           description = "Annotations of that Gateway, for the controllers of the cluster that read them. With cert-manager's, it makes the certificate of EVERY listener that ends TLS.";
         };
+        statusAddress = mkOption {
+          type = types.nullOr types.str;
+          default = null;
+          example = "front.example.com";
+          description = "A hostname with the A and AAAA records of the instance's addresses, which Traefik writes into the status of every Gateway it serves. external-dns then makes a CNAME to it for each route. Not an address: Traefik takes one only, so one family. Null: the status names nothing, and external-dns makes no record.";
+        };
         listeners = mkOption {
           type = types.attrsOf (types.submodule {
             options = {
@@ -825,11 +831,14 @@ in {
           ++ lib.optional (written == [] && settings.entryPoints != {}) "`entryPoints` need an address of the instance's own: '${settings.behind.instance}' hands on HTTPS only"
         )
         # --- the cluster
+        # a hostname: labels with a letter in the last one, so no address
+        ++ lib.optional (settings.gateway.statusAddress != null && builtins.match "([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+[a-z][a-z0-9-]*[a-z0-9]" settings.gateway.statusAddress == null) "`gateway.statusAddress` '${settings.gateway.statusAddress}' is no hostname in lower case (an address would name one family only)"
         ++ lib.optionals (!hasCluster) (
           lib.optional (settings.scope.namespaces != []) "`scope.namespaces` is set without a `cluster`"
           ++ lib.optional wholeCluster "`scope.kind` is set without a `cluster`"
           ++ lib.optional (settings.gateway.listeners != {}) "`gateway.listeners` is set without a `cluster`"
           ++ lib.optional (settings.gateway.annotations != {}) "`gateway.annotations` is set without a `cluster`"
+          ++ lib.optional (settings.gateway.statusAddress != null) "`gateway.statusAddress` is set without a `cluster`"
           ++ lib.optional (settings.dnsTokenSecret != null) "`dnsTokenSecret` is set without a `cluster`"
           ++ lib.optional settings.providers.ingress.enable "`providers.ingress.enable` is set without a `cluster`"
         )
@@ -1458,6 +1467,9 @@ in {
                               # name `api@internal`, past the dashboard's login,
                               # and the entry machine's own services.
                               crossProviderNamespaces = [];
+                            }
+                            // lib.optionalAttrs (settings.gateway.statusAddress != null) {
+                              statusAddress.hostname = settings.gateway.statusAddress;
                             };
                         }
                         // lib.optionalAttrs (hasCluster && settings.providers.crd.enable) {
