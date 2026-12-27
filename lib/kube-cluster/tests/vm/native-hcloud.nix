@@ -1023,9 +1023,9 @@ in {
                 check(code == 0, f"a packet of {NODE_MTU} bytes passes from alpha to gamma with fragmentation forbidden", out.strip()[-160:])
                 code, out = alpha.execute(f"ping -4 -M do -c 2 -W 2 -s {NODE_MTU - 27} {priv4['gamma']} 2>&1")
                 check(code != 0 and "too long" in out, f"control: a packet of {NODE_MTU + 1} bytes is refused on alpha (message too long)", out.strip()[-160:])
-                # between two pods on two nodes, both families (48 bytes
-                # of IPv6 and ICMPv6 header)
-                for family, flag, header in [("v4", "-4", 28), ("v6", "-6", 48)]:
+                # between two pods on two nodes: IPv4 only, no IPv6
+                # crosses a node (D232)
+                for family, flag, header in [("v4", "-4", 28)]:
                     target = web["gamma"][family]
                     code, out = in_pod(alpha, web["alpha"]["v4"], f"ping {flag} -M do -c 2 -W 2 -s {POD_MTU - header} {target}")
                     check(code == 0, f"a packet of {POD_MTU} bytes passes from alpha's pod to gamma's pod with fragmentation forbidden ({family})", out.strip()[-160:])
@@ -1033,8 +1033,8 @@ in {
                     check(code != 0 and "too long" in out, f"control: a packet of {POD_MTU + 1} bytes is refused in alpha's pod (message too long) ({family})", out.strip()[-160:])
                     # nothing on the way cuts a packet: while a full-size
                     # one travels, the provider's card sees no fragment
-                    card = "eth2" if family == "v4" else "eth1"
-                    fragments = "(ip[6:2] & 0x3fff != 0)" if family == "v4" else "(ip6[6] == 44)"
+                    card = "eth2"
+                    fragments = "(ip[6:2] & 0x3fff != 0)"
                     seen = capture(provider, card, fragments, lambda: in_pod(alpha, web["alpha"]["v4"], f"ping {flag} -M do -c 2 -W 2 -s {POD_MTU - header} {target}"), wait=8)
                     check(seen == "", f"the provider's {card} sees no fragment of a full-size pod packet ({family})", seen[-200:])
                     # a body larger than any packet crosses in full-size segments
