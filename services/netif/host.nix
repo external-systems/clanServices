@@ -744,6 +744,20 @@ in {
         }
       ];
 
+      # N56: clan-core gives a var that was never generated the path
+      # /no-such-path. IfState then refuses the whole file at boot and the
+      # guard rolls back, so the system must not build. A check, not a
+      # part of the bundle: it never changes the bundle's path.
+      system.checks = [
+        (pkgs.runCommand "netif-secrets-exist" {file = config.environment.etc."ifstate/ifstate.yaml".source;} ''
+          if grep -n '/no-such-path' "$file"; then
+            echo "netif: the lines above of ifstate.yaml include a secret that was never generated; run: clan vars generate ${config.networking.hostName}" >&2
+            exit 1
+          fi
+          touch $out
+        '')
+      ];
+
       environment = {
         etc =
           lib.mapAttrs' (

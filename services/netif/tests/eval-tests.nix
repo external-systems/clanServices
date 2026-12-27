@@ -1448,6 +1448,11 @@ in {
       expr = kam.services.resolved.settings.Resolve.LLMNR;
       expected = "false";
     };
+    # N56: the build itself refuses the placeholder path of a missing secret
+    test_missingSecretsRefused = {
+      expr = builtins.any (check: (check.name or "") == "netif-secrets-exist") kam.system.checks;
+      expected = true;
+    };
     test_guardRetryTimer = {
       expr = {
         timer = kam.systemd.timers.netif-guard-retry.timerConfig;
