@@ -378,8 +378,13 @@ in {
         data = json.loads(alpha.succeed(f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip -o json")).get("data") or {}
         return data.get("holderIdentity") or "", data.get("placedOn") or ""
 
+    def announced():
+        """How each border announces the entry: {border: held, yielding or staged}."""
+        states = {name: node.succeed("edge-entry status web").split()[-1] for name, node in nodes.items() if node.is_up()}
+        return {name: state for name, state in states.items() if state in ("held", "yielding", "staged")}
+
     def holds():
-        """Which borders announce the entry."""
+        """Which borders announce the entry plainly."""
         return sorted(name for name, node in nodes.items() if node.is_up() and "held" in node.succeed("edge-entry status web"))
 
     def served(count=10):
@@ -467,12 +472,14 @@ in {
             alpha.succeed("systemctl stop k3s.service")
             time.sleep(45)
             during = served(10)
-            held = holds()
+            # it cannot renew the lock, so it yields (D235): still the only
+            # one that announces the entry, and it serves
+            during_by = announced()
             alpha.succeed("systemctl start k3s.service")
             alpha.wait_until_succeeds(f"{KUBECTL} get --raw=/readyz", timeout=300)
             time.sleep(40)
-            verdict("F20 while the cluster does not answer the address stays where it is, served", moves() == before and during == 10 and held == ["alpha"], f"moves {moves()}; {during} of 10 served during the outage; held by {held}")
-            fact("F21 after the outage the incumbent keeps the address: no move", moves() == before and lease()[0] == "alpha", f"moves {moves()}; lease {lease()}")
+            verdict("F20 while the cluster does not answer the address stays where it is, served", moves() == before and during == 10 and during_by == {"alpha": "yielding"}, f"moves {moves()}; {during} of 10 served during the outage; announced by {during_by}")
+            fact("F21 after the outage the incumbent keeps the address: no move", moves() == before and lease()[0] == "alpha" and announced() == {"alpha": "held"}, f"moves {moves()}; lease {lease()}; announced by {announced()}")
             print("FLOATING_IP_API_OUTAGE_OK")
 
         with subtest("an unhealthy holder and a provider that does not answer: the address stays; the provider back: it moves to the healthy candidate"):

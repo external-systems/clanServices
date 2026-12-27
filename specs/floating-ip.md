@@ -105,7 +105,9 @@ decides anything.
    plainly. The old holder YIELDS its anchor when it gives up the lock
    (`edge-entry yield`: on `eo-yield`, a one-fold prepend, D235): it
    keeps the replies while the new one is staged and loses them when the
-   new one holds, without a tick of its own. It withdraws when
+   new one holds, without a tick of its own. A holder that cannot renew
+   the lock yields too: with nobody else announcing, it still serves
+   (`floating-ip`, F20). It withdraws when
    `placedOn` names another node. When the old holder is dead the staged anchor is
    the only one and carries the replies at once. An address of the
    instance that already points here keeps the anchor plain.
