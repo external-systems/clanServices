@@ -1435,6 +1435,11 @@ in {
     expected = true;
   };
   test_clusterDnsTokenInScope = fires "a DNS token stays in the cluster" (clustered {dnsTokenSecret.namespace = "web";});
+  test_statusAddress = clean (clustered {gateway.statusAddress = "front.example.com";});
+  # an address would name one family only
+  test_statusAddressIp4 = fires "is no hostname" (clustered {gateway.statusAddress = "203.0.113.1";});
+  test_statusAddressIp6 = fires "is no hostname" (clustered {gateway.statusAddress = "2001:db8::a";});
+  test_statusAddressWithoutCluster = fires "`gateway.statusAddress` is set without a `cluster`" (base // {front = front {gateway.statusAddress = "front.example.com";} ["gate"];});
   test_dnsTokenWithoutCluster = fires "`dnsTokenSecret` is set without a `cluster`" (base // {front = front {dnsTokenSecret = {};} ["gate"];});
   test_clusterIngressWithoutCluster = fires "`providers.ingress.enable` is set without a `cluster`" (base // {front = front {providers.ingress.enable = true;} ["gate"];});
   test_clusterHostUnderPassthrough = fires "which passes TLS through" (clustered {
