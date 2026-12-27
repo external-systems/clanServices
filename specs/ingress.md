@@ -54,12 +54,15 @@ is a companion of the kube services (`k3s`, `rke2`).
 | A site behind a CDN admits the CDN only | Two locks: the CDN's ranges in the firewall and the CDN's client certificate (§3.1) |
 | DNS follows the infrastructure | An export that an infra clan turns into records (§5.4) |
 
-When to use which (D182):
+When to use which (D239 to D244, planned: the direction, not yet the
+default of the code):
 
-| Where | Service |
+| What | Service |
 | --- | --- |
-| A cloud site where the provider routes a floating address to exactly one server | `ingress` (the default there) |
-| Bare metal and on-prem with real BGP, or a need for the client's address on any protocol | `edge` (`specs/edge-ecmp.md`) |
+| A service outside Kubernetes (systemd, a container) | `ingress` |
+| A cluster's apps on a cloud site | `edge`, with a proxy in the cluster (Envoy Gateway) |
+| A site whose NixOS router keeps internet traffic off the nodes | `ingress` on the router |
+| A need for the client's address on any protocol | `edge` (`specs/edge-ecmp.md`) |
 | A heavy or address-sensitive layer-4 Service on a cloud site | the bypass path (§10): a floating IPv4 on the pod's own node |
 
 Non-goals:
@@ -1513,7 +1516,8 @@ one flow and 9.2 to 10.6 with 16; UDP at 100 Mbit/s without loss.
 | A filter by behaviour | CrowdSec | none |
 | The best home | a cloud site with one routed floating address | bare metal, on-prem, a provider with BGP |
 
-Both on one cloud site (D233, suite `ingress-edge`): every server is
+Both on one cloud site (D233, suite `ingress-edge`; D239 and D241 will
+replace the split of HTTP and the two ranges): every server is
 border and backend of `edge` and a cold standby of `ingress`.
 
 - Each has floating addresses of its own. `ingress`: in no LB-IPAM
@@ -1624,6 +1628,32 @@ The same machines, by hand, with Traefik 3.8.3.
 | Jool on a floating /64, kube-proxy on the machine | 15 of 15 (8/4/3); a ClusterIP, a pod and an unused pool address timed out |
 | kube-proxy's `/healthz` 503 | `nodeEligible` is false without a Node object; `/livez` says 200. It was one minor newer than the API server, which Kubernetes does not support |
 | Jool and kube-proxy taken off (D207) | Both entry machines and the servers deployed one at a time; every site 200 after it |
+
+### 12.6 Local or through the tunnel (2026-12-27, real servers, by hand)
+
+One cloud site of three servers with 16 cores, one client with 2 cores
+in the same location, IPv6, `edge` with the entry on one server. Runs of
+4 to 6 s, most of them once: read them as an order of size.
+
+| Path | Result |
+| --- | --- |
+| Layer 4, the pod on the holder | 7.7 to 7.8 Gbit/s down, 8.1 to 9.3 up (8 connections); 6.2 to 6.4 with one |
+| Layer 4, straight to the pod without `edge` (control) | 7.9 down, 8.2 up; 5.5 with one |
+| Layer 4, the pod behind the tunnel | 0.80 to 0.86 down, 0.83 to 0.91 up; 0.75 with one |
+| Two tunnels at once | 0.78 Gbit/s down together, 1.03 up: one limit, shared |
+| Envoy on the holder, four HTTPS downloads | 5.5 Gbit/s |
+| Envoy behind the tunnel / spread over all three | 0.79 / 0.86 Gbit/s |
+| Envoy, small requests over HTTP/2 | 37 600 per second on the holder, 33 900 behind the tunnel, 44 800 spread; the client was near its own limit |
+| Envoy, one request at a time, median | 1.5 ms on the holder, 2.1 behind the tunnel |
+| Two servers over the private network, TCP | 5.9 Gbit/s with one connection, 9.5 with 8 |
+| The same, UDP with 1350 bytes, no tunnel | at most 1.0 Gbit/s with one flow, 1.3 with 8 |
+| From another location over a 1 Gbit/s link | 0.92 on the holder, 0.87 behind the tunnel |
+
+The tunnel is WireGuard, so UDP: the provider's network carries many
+small packets badly, and large TCP segments well. One core of the holder
+was 93 % busy; spreading the receive work over the cores (RPS) changed
+nothing. Not measured: the same with other server types, HTTP/3, and
+host Traefik on the same servers.
 
 ## 13. Upstream facts this design leans on
 
