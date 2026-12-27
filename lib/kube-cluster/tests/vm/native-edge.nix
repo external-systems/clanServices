@@ -863,8 +863,14 @@ in {
 
     def web_grace(seconds):
         patch = json.dumps({"spec": {"template": {"spec": {"terminationGracePeriodSeconds": seconds}}}})
-        alpha.succeed(f"{KUBECTL} patch daemonset web -p '{patch}' && {KUBECTL} rollout status daemonset/web --timeout=300s")
-        return wait_for_pods("web")
+        alpha.succeed(f"{KUBECTL} patch daemonset web -p '{patch}'")
+        # the old pods use the whole of their old grace, one after another
+        alpha.succeed(f"{KUBECTL} delete pod -l app=web --grace-period=1 --timeout=120s")
+        alpha.succeed(f"{KUBECTL} rollout status daemonset/web --timeout=300s")
+        found = wait_for_pods("web")
+        wait_for_routing()
+        wait_for_spread(found, NAMES)
+        return found
 
 
     # --- the decider and the provider ---
