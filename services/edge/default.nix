@@ -259,6 +259,21 @@
             connection is refused at once.
           '';
         };
+        spread = mkOption {
+          type = types.enum ["even" "local-first"];
+          default = "even";
+          description = ''
+            How the border that holds an entry of kind `ecmp` picks a
+            backend (specs/edge-ecmp.md §4 item 16, D251).
+            `even`: every backend with a ready pod gets an equal share
+            of the connections, the border's own included.
+            `local-first`: the border's own ready pod gets all of them,
+            over no tunnel. With none, or while the border drains, the
+            other backends share them evenly. For a network that
+            carries tunnels badly. A border that is no backend has no
+            pod of its own and spreads evenly.
+          '';
+        };
       };
   };
 
@@ -590,13 +605,30 @@
           neighbor ${p.backend4} timers 3 9
           neighbor ${p.backend4} bfd'')
         borderPairs;
-      activate = address: which: limit: ''
+      # `local-first`: the self link's routes win while they are there.
+      # A local preference and no weight: a drain (graceful-shutdown)
+      # lowers it to 0, a weight would outlive it.
+      localFirst = selfPair != null && (borderSettings machine.name).spread == "local-first";
+      activate = p: which: limit: let
+        address = p.backend4;
+        self = lib.optionalString (p.self && localFirst) "-SELF";
+      in ''
         neighbor ${address} activate
-         neighbor ${address} route-map EDGE-IN${which} in
+         neighbor ${address} route-map EDGE-IN${which}${self} in
          neighbor ${address} route-map EDGE-OUT${which} out
          neighbor ${address} maximum-prefix ${toString limit} restart 1'';
     in ''
       ${lists}
+      ${lib.optionalString localFirst ''
+        route-map EDGE-IN4-SELF permit 10
+         match ip address prefix-list EDGE-VIP4
+         set local-preference 200
+        exit
+        route-map EDGE-IN6-SELF permit 10
+         match ipv6 address prefix-list EDGE-VIP6
+         set local-preference 200
+        exit
+      ''}
       route-map EDGE-IN4 permit 10
        match ip address prefix-list EDGE-VIP4
       exit
@@ -646,12 +678,12 @@
        address-family ipv4 unicast
         maximum-paths ${toString maximumPaths}
         redistribute connected route-map EDGE-ANCHOR4
-        ${lib.concatMapStringsSep "\n  " (p: activate p.backend4 "4" limit4) borderPairs}
+        ${lib.concatMapStringsSep "\n  " (p: activate p "4" limit4) borderPairs}
        exit-address-family
        address-family ipv6 unicast
         maximum-paths ${toString maximumPaths}
         redistribute connected route-map EDGE-ANCHOR6
-        ${lib.concatMapStringsSep "\n  " (p: activate p.backend4 "6" limit6) borderPairs}
+        ${lib.concatMapStringsSep "\n  " (p: activate p "6" limit6) borderPairs}
        exit-address-family
       exit
     '';

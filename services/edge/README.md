@@ -44,6 +44,22 @@ backend's BGP instance itself:
   before the pods stop. A restart of FRR on a site drains first too
   (`edge-drain`). The next start of FRR serves again.
 
+## Which backend
+
+`spread` on the border role, for the kind `ecmp`:
+
+| | `even` (the default) | `local-first` |
+|---|---|---|
+| The holder has a ready pod | every backend gets an equal share | the holder's own pod gets everything |
+| It has none, or it drains | the others share | the others share |
+| Crosses a tunnel | all but the holder's share | only without a pod on the holder |
+
+Choose `local-first` where the network carries tunnels badly. On one
+cloud a tunnel ran near 1 Gbit/s and the holder's own pod near 8. A
+proxy on the holder still balances over the app's pods on every server.
+Long connections break when the holder's pod goes, and again when it is
+back.
+
 ## Entry kinds
 
 `entryKind` on the border role, one per instance:

@@ -511,6 +511,29 @@ in {
     };
   };
 
+  # D251: only the self link's routes are preferred, only when asked, and
+  # a border that is no backend has none.
+  test_localFirst = let
+    of = config: config.services.frr.config;
+    patched = with' {instances.edge.roles.border.settings.spread = "local-first";};
+    preferred = config: has "set local-preference 200" (of config);
+    selfMaps = config: builtins.length (builtins.filter (lib.hasInfix "-SELF in") (lib.splitString "\n" (of config)));
+  in {
+    expr = {
+      even = preferred base.b1;
+      b1 = preferred patched.b1;
+      # IPv4 and IPv6 of the one self link, not n3's tunnel
+      maps = selfMaps patched.b1;
+      noBackend = preferred patched.b2;
+    };
+    expected = {
+      even = false;
+      b1 = true;
+      maps = 2;
+      noBackend = false;
+    };
+  };
+
   # A floating entry's anchor comes and goes at run time: IfState
   # leaves it alone. A routed entry's anchor is IfState's.
   test_anchors = {

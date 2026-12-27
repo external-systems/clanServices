@@ -41,13 +41,19 @@
   lib,
   distro,
   kind,
+  # `local-first` (kind `ecmp`): a short suite of its own, up to the
+  # sessions and then `localFirstPhase`
+  spread ? "even",
 }: let
   ecmp = kind == "ecmp";
+  localFirst = spread == "local-first";
   upper = lib.toUpper distro;
   kube = import ../../../../lib/kube-cluster {inherit lib;};
   manifestLabels = kube.render.mkManifestLabels {instanceName = distro;};
   suite =
-    if ecmp
+    if localFirst
+    then "native-edge-local-first"
+    else if ecmp
     then "native-edge"
     else "native-edge-local";
   marker = lib.toUpper (lib.replaceStrings ["-"] ["_"] suite);
@@ -309,6 +315,78 @@
       };
     };
   };
+  # What `spread = "local-first"` promises (D251).
+  localFirstPhase = ''
+    with subtest("local first: the holder's own pod answers everything, with the client's own address"):
+        first, _ = wait_for_holder(timeout=300)
+        wait_for_spread(web, [first])
+        with soft_checks("local first") as check:
+            # the control: the other servers' routes are there, not chosen
+            for family, vip in (("ipv4", VIP["v4"]), ("ipv6", VIP["v6"])):
+                paths = json.loads(by_name[first].succeed(f"vtysh -c 'show bgp vrf edge {family} unicast {vip} json'"))["paths"]
+                check(len(paths) == 3 and sum(1 for path in paths if path.get("bestpath", {}).get("overall") or path.get("multipath")) == 1, f"{family} control: three backends announce the entry and one path is used", f"{[(path.get('locPrf'), path.get('bestpath'), path.get('multipath')) for path in paths]}")
+            for family, (counts, failed) in spread(web, count=45).items():
+                check(counts == {first: 45} and failed == 0, f"{family}: the holder {first} answers all of 45 connections", f"{counts}, {failed} failed")
+                answers, failed = ask(VIP[family], path="/cgi-bin/ip", count=12)
+                check(failed == 0 and {seen_address(answer) for answer in answers} == {CLIENT[family]}, f"{family}: the pod sees the client's own address", f"{sorted(set(answers))}")
+        print("${marker}_FIRST_OK")
+
+    with subtest("the holder has no pod: the other servers answer, and the entry stays; the pod is back: it answers again"):
+        rest = [name for name in NAMES if name != first]
+        for family in ("v4", "v6"):
+            loop_start("fallback", family, 60)
+        time.sleep(5)
+        alpha.succeed(f"{KUBECTL} label node {first} suite/web=off")
+        alpha.succeed(f"{KUBECTL} delete pod {web[first]['name']} --wait=false")
+        current = wait_for_pods("web", rest)
+        with soft_checks("the fallback") as check:
+            took, seen = wait_for_spread(current, rest, timeout=60)
+            seen = spread(current, count=45)
+            for family, (counts, failed) in seen.items():
+                check(sorted(counts) == rest and failed == 0 and min(counts.values()) >= 8, f"{family}: without a pod on {first} the others share 45 connections", f"{counts}, {failed} failed, {took} s")
+                answers, failed = ask(VIP[family], path="/cgi-bin/ip", count=12)
+                check(failed == 0 and {seen_address(answer) for answer in answers} == {CLIENT[family]}, f"{family}: they see the client's own address", f"{sorted(set(answers))}")
+            check(holder() == first, "the entry did not move", f"{placed()} {lease()}")
+            for family in ("v4", "v6"):
+                total, failed, longest = loop_result("fallback", family)
+                print(f"FINDING the holder's pod goes ({family}): {failed} of {total} requests failed, the longest gap {longest} s")
+                check(total >= 120 and failed <= 5 and longest <= 3.0, f"{family}: the change to the others loses at most 5 requests of {total}", f"{failed} failed, the longest gap {longest} s")
+        alpha.succeed(f"{KUBECTL} label node {first} suite/web-")
+        web = wait_for_pods("web")
+        wait_for_spread(web, [first])
+        print("${marker}_FALLBACK_OK")
+
+    with subtest("a drained holder stops using its own pod before the entry moves; the new holder uses its own"):
+        provider_forget()
+        for family in ("v4", "v6"):
+            loop_start("move", family, 75)
+        time.sleep(5)
+        asn = asn_of(by_name[first])
+        by_name[first].succeed(f"vtysh -c 'configure terminal' -c 'router bgp {asn}' -c 'bgp graceful-shutdown'")
+        with soft_checks("the drain") as check:
+            left, seen = wait_for_spread(web, rest, timeout=15)
+            check(holder() == first, "the holder's own pod is left out while the entry is still there", f"after {left} s: {seen}; {placed()}")
+            new, took = wait_for_holder(other_than=first, timeout=60)
+            wait_for_spread(web, [new])
+            for family in ("v4", "v6"):
+                total, failed, longest = loop_result("move", family)
+                print(f"FINDING drain move {first} -> {new} ({family}): {failed} of {total} requests failed, the longest gap {longest} s; the entry moved {took} s after the change")
+                check(total >= 150 and failed <= 15 and longest <= 5.0, f"{family}: the move loses at most 15 requests of {total}", f"{failed} failed, the longest gap {longest} s")
+            by_name[first].succeed(f"vtysh -c 'configure terminal' -c 'router bgp {asn}' -c 'no bgp graceful-shutdown'")
+            wait_for_routing()
+            time.sleep(10)
+            check(holder() == new, "the entry stays with the new holder", f"{placed()} {lease()}")
+            wait_for_spread(web, [new])
+        print("${marker}_MOVE_OK")
+  '';
+  # the short suite: everything up to the line `@even@`, then the phase
+  cut = script: let
+    parts = lib.splitString "# @even@\n" script;
+    indented = lib.concatMapStrings (line: "    ${line}\n") (lib.splitString "\n" localFirstPhase);
+  in
+    if localFirst
+    then "${builtins.head parts}\n${indented}\nprint(\"${upper}_${marker}_OK\")\n"
+    else script;
 in {
   name = "${distro}-${suite}";
   # three servers are crashed and started again
@@ -397,6 +475,7 @@ in {
               border = {
                 settings = {
                   entryKind = kind;
+                  inherit spread;
                   uplink = "eth1";
                   gateway4 = publicGateway4;
                   gateway6 = publicGateway6;
@@ -641,7 +720,7 @@ in {
       };
   };
 
-  testScript = ''
+  testScript = cut ''
     import ipaddress
     import json
     import re
@@ -1140,6 +1219,7 @@ in {
                         print(f"FINDING {node.name}: backend AS {asn}; sessions up {took} s after the phase began")
             print("${marker}_RENDERED_OK")
 
+        # @even@
         with subtest("the decider places the floating addresses; the entry answers on both families with the client's own address"):
             first, took = wait_for_holder(timeout=300)
             print(f"FINDING the first holder is {first} ({took} s after the phase began): the provider {placed()}, the lock {lease()}")
