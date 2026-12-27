@@ -360,6 +360,9 @@ still answers.
 - every member answers `empty`: it founds the cluster (a first install);
 - a member does not answer within 300 s: it refuses.
 
+On a first install, deploy every server, then start `rke2-server.service` again on
+the `clusterInit` server: it came up before the others could answer.
+
 To rejoin a wiped `clusterInit` server to the live cluster: on a live
 server run `kubectl delete node <this machine>`, then create
 `/var/lib/rancher/rke2/server/rejoin-<instance>` on the wiped one and

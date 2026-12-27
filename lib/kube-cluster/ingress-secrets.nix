@@ -86,7 +86,7 @@ in rec {
 
     systemd.services.${unitName} = {
       description = "Secrets of the ingress instances of ${instanceName}, from clan vars (idempotent)";
-      wantedBy = ["multi-user.target"];
+      wantedBy = ["multi-user.target" serverUnit];
       after = [serverUnit];
       before = [bootstrapUnit];
       requires = [serverUnit];

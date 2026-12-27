@@ -390,6 +390,14 @@ Status: `proven` by `<distro>-decider` and `<distro>-hostile` (K28).
 | Every member `empty` | Founds |
 | A silent member after 300 s | Refuses |
 
+- What a server applies after its start (the bundle, the Secrets of
+  Hubble, ClusterMesh, TopoLVM and the ingress instances) is wanted by
+  the server's unit, not by the boot alone: a server that was refused
+  at boot and started later applies it too (D231).
+- A first install, one machine after the other: the `clusterInit`
+  server is up first, and members without this configuration cannot say
+  `empty`, so it refuses after 300 s. Start its server again once the
+  others are deployed; the marker is not needed.
 - A closed port proves nothing; only a member's own `empty` counts.
   Rejoin a wiped server: `kubectl delete node`, the marker, restart.
 - Moving `clusterInit` to another server: pick a Ready etcd member. A
