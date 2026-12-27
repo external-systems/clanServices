@@ -328,10 +328,12 @@ spec:
 
 - **Deploy the cluster's servers first, then the entry machine.** The
   API server reads the instance's token at its start only.
-- On a site of kind `hcloud` the pods' IPv6 addresses are on the public
-  network: a provider firewall in front of the nodes must admit the entry
-  machines' /64s too, for every TCP and UDP port. Without it each request
-  that Traefik sends to a pod's IPv6 address times out: about half.
+- Traefik reaches a pod on the address families of its Service. The
+  default, one family (IPv4), stays on the private network. On a site of
+  kind `hcloud` the pods' IPv6 addresses are on the public network, so a
+  dual-stack Service sends part of the requests there, and they time out
+  where a provider firewall does not admit the entry machines. Visitors
+  on IPv6 need no dual-stack Service: Traefik takes both families.
 - The entry machine reaches every pod of the named namespaces, and no
   other pod. The label on them, `clan.lol/ingress-<instance>=allow`,
   does it. The internet still reaches none.
