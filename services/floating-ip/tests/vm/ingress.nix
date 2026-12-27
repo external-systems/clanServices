@@ -81,7 +81,6 @@
         };
         spec = {
           selector.app = "app";
-          ipFamilyPolicy = "RequireDualStack";
           ports = [{port = 8080;}];
         };
       }
@@ -431,7 +430,7 @@ in {
         with subtest("the primary comes back"):
             # the dead server's pod is a backend until its node is given up,
             # and a request to it fails: that is no part of the way back
-            next(iter(up().values())).wait_until_succeeds(f"{KUBECTL} -n web get endpointslices -l kubernetes.io/service-name=app -o json | jq -e '[.items[].endpoints[] | select(.conditions.ready)] | length == 4'", timeout=120)
+            next(iter(up().values())).wait_until_succeeds(f"{KUBECTL} -n web get endpointslices -l kubernetes.io/service-name=app -o json | jq -e '[.items[].endpoints[] | select(.conditions.ready)] | length == 2'", timeout=120)
             loop_start("back")
             gate.start()
             gate.wait_for_unit("ingress-front.service")

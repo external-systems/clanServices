@@ -730,7 +730,7 @@ in rec {
     # DP-K1, DP-F21: the `admin` leaves the pod guard admits
     adminSources ? [],
     # D193: the entry machines of the `ingress` instances on this
-    # cluster, [{ machine; cidrs; labels; }]
+    # cluster, [{ machine; name; cidrs; labels; }] (gateEntries)
     ingressEntries ? [],
   }: let
     noDeny = {
@@ -1003,6 +1003,8 @@ in rec {
     # the LB-IPAM pools: name -> { blocks; public; }
     pools ? {},
     # rke2: refuse `helm.cattle.io` objects
+    # D232: an `hcloud` site: IPv6 crosses no node but to a public entry
+    publicIPv6Only ? false,
     refuseHelmCharts ? false,
     # DP-K24 (specs/host-services.md §7.1): the ports host services own
     # on the nodes, TCP or UDP. A Service or a pod that claimed one
@@ -1159,6 +1161,12 @@ in rec {
                 messageExpression = "'Cilium annotations not on the allowlist: ' + variables.foreign.join(', ')";
               }
             ]
+            # D232. `ipFamilies` is filled in after admission, so the
+            # policy that asks for both families is judged too
+            ++ lib.optional publicIPv6Only {
+              expression = "(${isLb} && variables.pool in ${celOf publicPools}) || ((!has(object.spec.ipFamilies) || !('IPv6' in object.spec.ipFamilies)) && (!has(object.spec.ipFamilyPolicy) || object.spec.ipFamilyPolicy == 'SingleStack'))";
+              message = "on this site pods reach each other on IPv4 only: an IPv6 or dual-stack Service must be of type LoadBalancer in a public pool (clan.lol/pool)";
+            }
             ++ lib.optional (meshVip != null) {
               expression = "!('${meshVip}' in variables.requested) || (object.metadata.namespace == 'kube-system' && object.metadata.name == 'clustermesh-apiserver')";
               message = "${meshVip} is the ClusterMesh API server's address: only kube-system/clustermesh-apiserver may request it";
@@ -1977,6 +1985,7 @@ in rec {
           ++ [
             (mkAdmissionResources {
               inherit manifestLabels refuseHelmCharts hostPorts;
+              publicIPv6Only = native != null && native.kind == "hcloud";
               sources = serviceSources;
               pools = admissionPools;
               meshVip = mesh.vip4 or null;

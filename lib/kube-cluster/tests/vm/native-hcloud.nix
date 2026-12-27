@@ -27,12 +27,15 @@
 #     that holds other blocks);
 #   - Cilium routes natively, no link of a tunnel kind exists, and no
 #     node holds a route to another node's block (the provider routes);
-#   - a pod reaches the pod on every other node: on IPv4 through the
+#   - a pod reaches the pod on every other node on IPv4, through the
 #     provider with the pod addresses on the wire (control: without the
-#     provider's route the packets are dropped and counted, while IPv6
-#     goes on), on IPv6 with its own public address;
-#   - a dual-stack ClusterIP Service answers on both families through
-#     backends on other nodes (control: a Service without endpoints);
+#     provider's route the packets are dropped and counted). On IPv6 no
+#     pod and no node reaches another node's pod or port (D232): the
+#     packet arrives on the public card, where the source filter counts
+#     and drops it;
+#   - a ClusterIP Service answers through backends on other nodes
+#     (control: a Service without endpoints), and the API refuses a
+#     dual-stack or IPv6 one (D232; control: a normal one is taken);
 #   - toward the internet a pod leaves behind its node's public IPv4
 #     address and with its own IPv6 address, and the answer returns;
 #   - the internet reaches a pod's public IPv6 address only when the pod
@@ -218,7 +221,6 @@
     };
     spec = {
       inherit selector;
-      ipFamilyPolicy = "RequireDualStack";
       ports = [{port = 8080;}];
     };
   };
@@ -644,7 +646,7 @@ in {
         return machine.succeed("cat /tmp/cap").strip()
 
 
-    def pods_cross_nodes(web, check, tries=1, families=("v4", "v6"), only=None):
+    def pods_cross_nodes(web, check, tries=1, families=("v4",), only=None):
         """Every pod asks the pod on every other node: the peer sees the pod's own address."""
         for source in sorted(web):
             for target in sorted(web):
@@ -711,12 +713,13 @@ in {
                         if other == node.name:
                             continue
                         node.wait_until_succeeds(f"ping -4 -c 2 -W 2 {priv4[other]}", timeout=120)
-                        node.wait_until_succeeds(f"ping -6 -c 2 -W 2 {pub6[other]}", timeout=120)
                         # not on-link: the next hop is the provider, both ways
                         route = json.loads(node.succeed(f"ip -j route get {priv4[other]}"))[0]
                         check(route.get("gateway") == "${privateGateway}" and route.get("dev") == "eth2", f"{node.name} reaches {other}'s private address through the provider's gateway", f"{route}")
                         route = json.loads(node.succeed(f"ip -j -6 route get {pub6[other]}"))[0]
-                        check(route.get("gateway") == "${publicGateway6}" and route.get("dev") == "eth1", f"{node.name} reaches {other}'s public IPv6 address through the provider's gateway", f"{route}")
+                        check(route.get("gateway") == "${publicGateway6}" and route.get("dev") == "eth1", f"{node.name} has the provider's gateway as its way to {other}'s public IPv6 address", f"{route}")
+                    # IPv6 is for the internet, not for the other nodes (D232)
+                    node.wait_until_succeeds(f"ping -6 -c 2 -W 2 {C6}", timeout=120)
                     # the private network carries no IPv6: a node has no address there
                     check(node.succeed("ip -j -6 addr show dev eth2 scope global").strip() in ("", "[]", "[{}]"), f"{node.name} holds no IPv6 address on the private card")
                 counters, sources = provider_drops()
@@ -814,7 +817,7 @@ in {
                 check(found == [("tvx0", "vxlan")], "control: the detector finds a vxlan link made on the client", f"{found}")
             print("NATIVE_HCLOUD_NO_TUNNEL_OK")
 
-        with subtest("a pod reaches the pod on every other node: IPv4 through the provider's route, IPv6 with its own public address"):
+        with subtest("a pod reaches the pod on every other node on IPv4, through the provider's route, and none on IPv6 (D232)"):
             alpha.succeed(f"{KUBECTL} apply -f /etc/native-hcloud/workload.json")
             web = wait_for_pods("web")
             opened = wait_for_pods("open")
@@ -832,8 +835,9 @@ in {
                 pods_cross_nodes(web, check)
                 # On the provider's cards: the packet arrives from alpha
                 # with the two POD addresses in its header, IPv4 on the
-                # private card and IPv6 on the public one. A tunnel would
-                # show node addresses, a masquerade the node's.
+                # private card and IPv6 on the public one, where alpha
+                # may send it and gamma drops it. A tunnel would show
+                # node addresses, a masquerade the node's.
                 for family, flag, card in [("v4", "ip", "eth2"), ("v6", "ip6", "eth1")]:
                     wire = f"{flag} and src host {web['alpha'][family]} and dst host {web['gamma'][family]} and tcp dst port 8080"
                     seen = capture(provider, card, wire, lambda: fetch(web["alpha"]["name"], web["gamma"][family], tries=3))
@@ -844,9 +848,20 @@ in {
                     check(seen == "", f"control: the capture is empty while alpha's pod asks a pod of its own node ({family})", seen[-200:])
                 counters, sources = provider_drops()
                 check(counters.get("spoof_priv") == 0 and counters.get("spoof_pub") == 0, "the provider refused no source while the pods talked", f"{counters} {sorted(sources)}")
+                # D232: the opened pod is the sharper target, for its
+                # gate lets every address of the internet in
+                hits = lambda: sum(int(line.split()[1]) for line in gamma.succeed("clan-source-filter hits").splitlines() if len(line.split()) == 2 and "/" in line and ":" in line)
+                before = hits()
+                code, out = fetch(web["alpha"]["name"], opened["gamma"]["v6"], path="/cgi-bin/host")
+                check(code != 0 and hits() > before, "the pod on alpha does not reach the opened pod on gamma on IPv6: gamma's filter counted it", f"{out[-80:]}, {before} to {hits()}")
+                before = hits()
+                code, out = alpha.execute(f"nc -z -w 3 {pub6['gamma']} 10250 2>&1")
+                check(code != 0 and hits() > before, "the node alpha does not reach gamma's kubelet on IPv6: gamma's filter counted it", f"{before} to {hits()}")
+                code, out = client.execute(f"curl -sS -m 5 {url(opened['gamma']['v6'], '/cgi-bin/host')} 2>&1")
+                check(code == 0 and out.strip() == opened["gamma"]["name"], "control: the internet reaches that same pod on IPv6", out.strip()[-120:])
             print("NATIVE_HCLOUD_PODS_OK")
 
-        with subtest("without the provider's route a node's IPv4 pods are cut off: the provider drops their packets, and IPv6 goes on"):
+        with subtest("without the provider's route a node's IPv4 pods are cut off: the provider drops their packets"):
             provider_unroute("gamma", blocks["gamma"][0])
             provider_forget()
             with soft_checks("no route") as check:
@@ -856,10 +871,7 @@ in {
                 check(code != 0, "the pod on alpha does not reach the pod on gamma on IPv4", out[-120:])
                 counters, sources = provider_drops()
                 check(counters.get("spoof_priv", 0) > 0 and web["gamma"]["v4"] in sources, "the provider dropped and counted the source of gamma's pod", f"{counters} {sorted(sources)}")
-                # the controls: IPv6 does not use the route, and the
-                # nodes that kept their route still talk on IPv4
-                code, out = fetch(web["gamma"]["name"], web["alpha"]["v6"], tries=3)
-                check(code == 0 and seen_address(out) == web["gamma"]["v6"], "control: the pod on gamma still reaches the pod on alpha on IPv6", out[-120:])
+                # the control: the nodes that kept their route still talk
                 code, out = fetch(web["alpha"]["name"], web["beta"]["v4"], tries=3)
                 check(code == 0 and seen_address(out) == web["alpha"]["v4"], "control: the pod on alpha still reaches the pod on beta on IPv4", out[-120:])
             provider_route("gamma", blocks["gamma"][0])
@@ -868,13 +880,18 @@ in {
             provider_forget()
             print("NATIVE_HCLOUD_ROUTE_OK")
 
-        with subtest("a dual-stack Service answers a pod on every node on both families, through backends on other nodes"):
+        with subtest("a Service answers a pod on every node through backends on other nodes, and the API refuses an IPv6 one (D232)"):
             service = json.loads(alpha.succeed(f"{KUBECTL} get service web -o json"))["spec"]
             cluster_ips = service["clusterIPs"]
             empty_ips = json.loads(alpha.succeed(f"{KUBECTL} get service empty -o json"))["spec"]["clusterIPs"]
             names = {pod["name"]: node for node, pod in web.items()}
             with soft_checks("service") as check:
-                check(len(cluster_ips) == 2 and len({":" in ip for ip in cluster_ips}) == 2, "the Service holds one address per family", f"{cluster_ips}")
+                check(len(cluster_ips) == 1 and ":" not in cluster_ips[0], "the Service holds one IPv4 address", f"{cluster_ips}")
+                dual = {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "dual", "namespace": "default"}, "spec": {"selector": {"app": "web"}, "ports": [{"port": 8080}]}}
+                for what, families, taken in [("a dual-stack Service", {"ipFamilyPolicy": "RequireDualStack"}, False), ("a Service that prefers both families", {"ipFamilyPolicy": "PreferDualStack"}, False), ("an IPv6 Service", {"ipFamilies": ["IPv6"]}, False), ("a normal Service", {}, True)]:
+                    body = json.dumps({**dual, "spec": {**dual["spec"], **families}})
+                    code, out = alpha.execute(f"echo '{body}' | {KUBECTL} apply --dry-run=server -f - 2>&1")
+                    check((code == 0) == taken and (taken or "on IPv4 only" in out), f"control: the API takes {what}" if taken else f"the API refuses {what}", out.strip()[-200:])
                 for source in sorted(web):
                     for ip in cluster_ips:
                         family = "v6" if ":" in ip else "v4"
@@ -894,7 +911,7 @@ in {
                     code, out = fetch(web[source]["name"], empty_ips[0])
                     check(code != 0, f"control: the Service without endpoints does not answer the pod on {source}", out[-80:])
                 code, out = alpha.execute(f"{KUBECTL} exec {web['beta']['name']} -- nslookup web.default.svc.cluster.local 2>&1")
-                check(code == 0 and all(ip in out for ip in cluster_ips), "cluster DNS names both addresses of the Service", out.strip()[-200:])
+                check(code == 0 and all(ip in out for ip in cluster_ips), "cluster DNS names the Service's address", out.strip()[-200:])
             print("NATIVE_HCLOUD_SERVICE_OK")
 
         with subtest("toward the internet a pod leaves behind its node's public IPv4 address and with its own IPv6 address, and the answer returns"):
@@ -1006,9 +1023,9 @@ in {
                 check(code == 0, f"a packet of {NODE_MTU} bytes passes from alpha to gamma with fragmentation forbidden", out.strip()[-160:])
                 code, out = alpha.execute(f"ping -4 -M do -c 2 -W 2 -s {NODE_MTU - 27} {priv4['gamma']} 2>&1")
                 check(code != 0 and "too long" in out, f"control: a packet of {NODE_MTU + 1} bytes is refused on alpha (message too long)", out.strip()[-160:])
-                # between two pods on two nodes, both families (48 bytes
-                # of IPv6 and ICMPv6 header)
-                for family, flag, header in [("v4", "-4", 28), ("v6", "-6", 48)]:
+                # between two pods on two nodes: IPv4 only, no IPv6
+                # crosses a node (D232)
+                for family, flag, header in [("v4", "-4", 28)]:
                     target = web["gamma"][family]
                     code, out = in_pod(alpha, web["alpha"]["v4"], f"ping {flag} -M do -c 2 -W 2 -s {POD_MTU - header} {target}")
                     check(code == 0, f"a packet of {POD_MTU} bytes passes from alpha's pod to gamma's pod with fragmentation forbidden ({family})", out.strip()[-160:])
@@ -1016,8 +1033,8 @@ in {
                     check(code != 0 and "too long" in out, f"control: a packet of {POD_MTU + 1} bytes is refused in alpha's pod (message too long) ({family})", out.strip()[-160:])
                     # nothing on the way cuts a packet: while a full-size
                     # one travels, the provider's card sees no fragment
-                    card = "eth2" if family == "v4" else "eth1"
-                    fragments = "(ip[6:2] & 0x3fff != 0)" if family == "v4" else "(ip6[6] == 44)"
+                    card = "eth2"
+                    fragments = "(ip[6:2] & 0x3fff != 0)"
                     seen = capture(provider, card, fragments, lambda: in_pod(alpha, web["alpha"]["v4"], f"ping {flag} -M do -c 2 -W 2 -s {POD_MTU - header} {target}"), wait=8)
                     check(seen == "", f"the provider's {card} sees no fragment of a full-size pod packet ({family})", seen[-200:])
                     # a body larger than any packet crosses in full-size segments

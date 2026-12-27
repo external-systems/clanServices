@@ -179,6 +179,11 @@ What it means for a cluster:
   ranges, and leaves behind its node's public address elsewhere.
 - A pod's public IPv6 address is reachable from the internet only when
   the pod is opened for the outside (the label `clan.lol/outside: allow`).
+- **Inside an `hcloud` site everything speaks IPv4**, on the private
+  card. IPv6 is for the internet: no node and no pod reaches another
+  node, or a pod there, by its public IPv6 address. A Service is IPv4;
+  an IPv6 or dual-stack one is refused, but a LoadBalancer in a public
+  pool (`edge`).
 - The pods' MTU is 16 under the private card's (1434 for 1450), on
   both families.
 - The cluster's IPv6 pod range (`network.podCIDRv6`) holds no pod in
@@ -281,7 +286,7 @@ cluster is the one switch.
 - **Forged senders.** A filter runs first on the link where a forged
   sender can arrive. On an `hcloud` site that is the public card: it
   drops every sender that claims the private network, an IPv4 pod
-  address, the node's own /64 or one of the node's own addresses. On a
+  address or any node's /64. On a
   `lan` site it is the LAN card, and it drops a sender that claims one
   of the node's own addresses.
 - **Pods.** A pod answers the cluster only, also on its public IPv6

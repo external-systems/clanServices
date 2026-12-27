@@ -691,7 +691,12 @@
             addr = memberAddr m.machineName;
           in {
             name = m.machineName;
-            inherit (addr) ipv4 ipv6;
+            inherit (addr) ipv4;
+            # D232: on an `hcloud` site no node reaches another on IPv6
+            ipv6 =
+              if nodeWritesBlocks
+              then null
+              else addr.ipv6;
             backup = isServer && m.machineName != machine.name;
           }
         )
@@ -891,9 +896,11 @@
       #   - `lan`: the node link. The other members' addresses and the
       #     pod ranges are at home there and pass (a forged one is the
       #     stated limit, D170).
-      #   - `hcloud`: the public link. The other nodes' /64 (their
-      #     address and their pods) are at home there. The node link is
-      #     the provider's to check.
+      #   - `hcloud`: the public link. Nodes and pods speak to each other
+      #     on the node link only, by IPv4, so no sender there is a node
+      #     or a pod: every node's /64 is dropped, and with it the
+      #     internet that forges one (D232). The node link is the
+      #     provider's to check.
       siteFilter = let
         others = lib.filter (m: m.machineName != machine.name) roleMembers;
         otherFacts = lib.filter (facts: facts != null) (map (m: allTransportFacts.${m.machineName}) others);
@@ -913,8 +920,8 @@
         else if nodeWritesBlocks
         then {
           links = publicLinks;
-          deny = lib.optional ((ownTransport.site.prefix6 or null) != null) ownTransport.site.prefix6 ++ remoteSources;
-          allow = lib.genAttrs publicLinks (_: lib.filter (prefix: prefix != null) (map (facts: facts.site.prefix6 or null) otherFacts));
+          deny = lib.filter (prefix: prefix != null) (map (facts: facts.site.prefix6 or null) ([ownTransport] ++ otherFacts)) ++ remoteSources;
+          allow = {};
         }
         else {
           links = [nodeLink];
@@ -1019,7 +1026,7 @@
         inherit manifestLabels offLimits;
         # a node is no outsider: Cilium matches it by its identity, never
         # by an address (specs/ingress.md §11, hole 9)
-        ingressEntries = builtins.filter (entry: !(allMembers ? ${entry.machine})) (kube.ingress.gateEntries ingresses);
+        ingressEntries = builtins.filter (entry: !(allMembers ? ${entry.machine})) (kube.ingress.gateEntries {publicIPv6 = nodeWritesBlocks;} ingresses);
         # D132: the pods of the linked sites' clusters (the mesh peers)
         # reach a pod as the cluster's own do; their machines do not
         adminSources = adminSources ++ siteRemote.pods;

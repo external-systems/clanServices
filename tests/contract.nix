@@ -56,7 +56,8 @@
       "D178" = ["NS01" "NS02" "NS03" "NS04" "NS05" "NS06" "NS07" "NS08" "NS09" "NS10"];
     };
     "lib/kube-cluster/tests/vm/native-hostile-hcloud.nix" = {
-      "D178" = ["NH01" "NH02" "NH03" "NH04" "NH05" "NH06" "NH07" "NH08" "NH09" "NH10" "NH11" "NH12" "NH13" "NH14" "NH15"];
+      "D178" = ["NH01" "NH02" "NH03" "NH04" "NH05" "NH06" "NH07" "NH08" "NH09" "NH10" "NH11" "NH13" "NH14" "NH15"];
+      "D232" = ["NH12"];
     };
     "lib/kube-cluster/tests/vm/data-plane.nix" = {
       "DP-K28" = ["K100" "K101" "K102" "K103"];
@@ -165,6 +166,10 @@
       "D211" = ["IR02" "IR03" "IR04" "IR05" "IR06"];
       "D229" = ["IR08" "IR09"];
     };
+    "services/ingress/tests/vm/edge.nix" = {
+      "D232" = ["IB05" "IB06" "IB07"];
+      "D233" = ["IB01" "IB02" "IB03" "IB04" "IB08" "IB09" "IB10"];
+    };
     "services/ingress/tests/vm/mtls.nix" = {
       "D194" = ["IM01" "IM04" "IM08"];
       "D198" = ["IM05" "IM06" "IM07"];
@@ -175,6 +180,7 @@
       "D198" = ["IE24" "IE25" "IE29"];
       "D213" = ["IE20" "IE21" "IE22" "IE23"];
       "D214" = ["IE18" "IE19"];
+      "D232" = ["IE30"];
       "D193" = ["IE06" "IE07" "IE12"];
       "D206" = ["IE04"];
       "D208" = ["IE01" "IE02" "IE03" "IE11" "IE13" "IE14" "IE15" "IE16" "IE17"];

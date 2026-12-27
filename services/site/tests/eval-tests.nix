@@ -616,6 +616,23 @@ in {
     };
   };
 
+  # D232 holds on a border too: its public card is no Cilium device, and
+  # the filter still drops every node's /64 there.
+  test_hcloudEdgeUplinkFilter = {
+    expr = let
+      inherit (edgeAlpha.clanServices.guards) sourceFilter;
+    in {
+      link = lib.elem "eth1" sourceFilter.links;
+      denied = map (prefix: lib.elem prefix sourceFilter.deny) ["2001:db8:11::/64" "2001:db8:12::/64"];
+      atHome = sourceFilter.allow.eth1 or [];
+    };
+    expected = {
+      link = true;
+      denied = [true true];
+      atHome = [];
+    };
+  };
+
   # The border end of a tunnel is at home on it, although it lies in the
   # provider's network (10.0.0.0/8), a source the filter denies; and the
   # host policy names it for BGP and BFD (D173).
@@ -1633,7 +1650,7 @@ in {
 
   # The source filter on a site's own links. `hcloud`: the public link;
   # no sender there is the private network, an IPv4 pod or this node's
-  # own /64, and the other nodes' /64 are at home there. `lan`: the node
+  # own /64, nor any other node's (D232). `lan`: the node
   # link; the other members and the pods are at home there, this node's
   # own address is not. A fabric (the control) filters no fabric link.
   test_siteSourceFilter = {
@@ -1650,8 +1667,8 @@ in {
     expected = {
       cloud = {
         links = ["eth1"];
-        allow.eth1 = ["2001:db8:12::/64"];
-        deny = ["10.0.0.0/8" "10.0.0.11/32" "10.0.0.12/32" "10.1.0.0/16" "2001:db8:11:0:1::/80" "2001:db8:11::/64" "2001:db8:11::1/128" "2001:db8:12:0:1::/80" "2001:db8:12::1/128"];
+        allow = {};
+        deny = ["10.0.0.0/8" "10.0.0.11/32" "10.0.0.12/32" "10.1.0.0/16" "2001:db8:11:0:1::/80" "2001:db8:11::/64" "2001:db8:11::1/128" "2001:db8:12:0:1::/80" "2001:db8:12::/64" "2001:db8:12::1/128"];
       };
       lan = {
         links = ["eth1"];

@@ -95,7 +95,6 @@
     metadata = {inherit name namespace;};
     spec = {
       selector.app = name;
-      ipFamilyPolicy = "RequireDualStack";
       ports = [{port = 8080;}];
     };
   };
@@ -614,7 +613,11 @@ in {
         inside = {a: reach(gate, a) for a in labelled}
         refused = {a: reach(gate, a) for a in others}
         verdict("IE06 the entry machine reaches no pod of a namespace it does not serve", set(refused.values()) == {"000"} and len(refused) == 4, str(refused))
-        control("IE06 it reaches those of its own", set(inside.values()) == {"200"} and len(inside) == 4, str(inside))
+        control("IE06 it reaches those of its own on the private network", {c for a, c in inside.items() if ":" not in a} == {"200"} and len(inside) == 4, str(inside))
+        # D232: its IPv6 address arrives beside the internet, which can forge it
+        verdict("IE30 and none on its public IPv6 address, which the internet can forge", {c for a, c in inside.items() if ":" in a} == {"000"}, str(inside))
+        at_home = {a: [reach(node, a) for node in [alpha, beta]] for a in labelled if ":" in a}
+        control("IE30 the pods do answer on those addresses, to their own node", len(at_home) == 2 and all("200" in codes for codes in at_home.values()), str(at_home))
         world = {a: reach(client, a) for a in labelled}
         verdict("IE07 the label opens a pod to the entry machine, not to the internet", set(world.values()) == {"000"}, str(world))
         control("IE07 the internet reaches the site", site("app.k8s.test", G6)[0] == "200", "on IPv6, as the pods were asked")

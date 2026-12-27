@@ -41,7 +41,7 @@
     nodeIPv4,
     nodeIPv6,
     # One entry per server-role member:
-    #   { name, ipv4, ipv6, backup = bool }
+    #   { name, ipv4, ipv6, backup = bool }; ipv6 null: IPv4 only
     # (a server lists ITSELF normally and the remote servers as backups;
     # agents list every server plain).
     backends,
@@ -67,8 +67,8 @@
         b: let
           backup = lib.optionalString b.backup " backup";
         in
-          "    server ${b.name}-4 ${b.ipv4}:${toString port} source ${nodeIPv4}${backup}\n"
-          + "    server ${b.name}-6 [${b.ipv6}]:${toString port} source [${nodeIPv6}]${backup}"
+          "    server ${b.name}-4 ${b.ipv4}:${toString port} source ${nodeIPv4}${backup}"
+          + lib.optionalString (b.ipv6 != null) "\n    server ${b.name}-6 [${b.ipv6}]:${toString port} source [${nodeIPv6}]${backup}"
       )
       backends;
     checkArgs = "check check-ssl verify required verifyhost ${healthCheckSni} ca-file ${caCrtPath} crt ${clientPemPath} sni str(${healthCheckSni}) inter 5s fall 3 rise 2 fastinter 1s downinter 10s on-marked-down shutdown-sessions";
