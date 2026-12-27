@@ -322,7 +322,8 @@ in {
 
     systemd.services."${unitName}" = {
       description = "Apply the ${instanceName} kubenix bootstrap bundle (SSA, idempotent, prunes its own objects)";
-      wantedBy = ["multi-user.target"];
+      # and the server's: its first start may come long after the boot (D231)
+      wantedBy = ["multi-user.target" serverUnit];
       # After this node's own images are imported and tagged: the pods
       # of a new release do not start before its images are there
       # (R6-2). The unit exists on x86_64 with the default image set.
@@ -865,7 +866,7 @@ in {
 
     systemd.services."${unitName}" = {
       description = "Apply the ${instanceName} Hubble TLS secrets (clan vars material, idempotent)";
-      wantedBy = ["multi-user.target"];
+      wantedBy = ["multi-user.target" serverUnit];
       after = [serverUnit];
       before = [bootstrapUnit];
       requires = [serverUnit];
@@ -926,7 +927,7 @@ in {
 
     systemd.services."${unitName}" = {
       description = "Apply the ${instanceName} TopoLVM webhook certificate (clan vars material, idempotent)";
-      wantedBy = ["multi-user.target"];
+      wantedBy = ["multi-user.target" serverUnit];
       after = [serverUnit];
       before = [bootstrapUnit];
       requires = [serverUnit];
@@ -1156,7 +1157,7 @@ in {
 
     systemd.services."${unitName}" = {
       description = "Apply the ${instanceName} ClusterMesh apiserver TLS secrets (clan vars material, idempotent)";
-      wantedBy = ["multi-user.target"];
+      wantedBy = ["multi-user.target" serverUnit];
       after = [
         serverUnit
         bootstrapUnit
