@@ -273,6 +273,9 @@ roles.entry.machines.gate.settings = {
 
 - `sources` is checked in the firewall, on every port of the instance.
   A family without an entry is closed.
+- An instance is behind the CDN as a whole or not at all: there is no
+  exception per hostname. Give the names anyone may reach an instance of
+  their own, on another address. Both may serve the same cluster.
 - `clientAuth` asks for a certificate on every HTTPS site, the
   cluster's too. Use the zone's own certificate: with the CDN's shared
   one every customer of the CDN gets in.
@@ -325,6 +328,12 @@ spec:
 
 - **Deploy the cluster's servers first, then the entry machine.** The
   API server reads the instance's token at its start only.
+- Traefik reaches a pod on the address families of its Service. The
+  default, one family (IPv4), stays on the private network. On a site of
+  kind `hcloud` the pods' IPv6 addresses are on the public network, so a
+  dual-stack Service sends part of the requests there, and they time out
+  where a provider firewall does not admit the entry machines. Visitors
+  on IPv6 need no dual-stack Service: Traefik takes both families.
 - The entry machine reaches every pod of the named namespaces, and no
   other pod. The label on them, `clan.lol/ingress-<instance>=allow`,
   does it. The internet still reaches none.
@@ -357,6 +366,25 @@ spec:
   `gateway.annotations."cert-manager.io/cluster-issuer" = "<issuer>"`.
   It then makes the certificate of EVERY listener that ends TLS. A new
   certificate is served without a restart.
+- **A name whose DNS you do not control** (a tenant's own domain): order
+  its certificate over HTTP. Port 80 redirects everything to HTTPS but
+  `/.well-known/acme-challenge/`, which is left to the cluster's routes.
+  The solver of the ClusterIssuer attaches to the Gateway's listener
+  `http`:
+
+  ```yaml
+  solvers:
+    - http01:
+        gatewayHTTPRoute:
+          serviceType: ClusterIP # the default, NodePort, is refused here
+          parentRefs:
+            - {kind: Gateway, name: ingress-front, namespace: web, sectionName: http}
+  ```
+
+  The name must point at the instance first. No wildcard this way: that
+  needs DNS. Not with `clientAuth`: there port 80 only redirects. Nor
+  for the names an instance gets through `behind`: port 80 of a shared
+  address is the front's.
 - Who may write in the instance's namespaces can put a site of the entry
   machine out of service, with a certificate for its name. If you do not
   trust them that far, give the host sites an instance of their own.

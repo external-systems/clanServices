@@ -162,6 +162,7 @@
     "services/ingress/tests/vm/certs.nix" = {
       "D210" = ["IR01" "IR07"];
       "D211" = ["IR02" "IR03" "IR04" "IR05" "IR06"];
+      "D229" = ["IR08" "IR09"];
     };
     "services/ingress/tests/vm/mtls.nix" = {
       "D194" = ["IM01" "IM04" "IM08"];

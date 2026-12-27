@@ -1028,6 +1028,27 @@ in {
       share = true;
     };
   };
+  # Port 80 (D229): the issuer's path stays open where a cluster may order
+  # over HTTP, and nowhere else.
+  test_httpChallenge = let
+    open = instances: (mkEvaled instances).config.nixosConfigurations.gate.config.environment.etc ? "ingress/front/redirect.yaml";
+  in {
+    expr = {
+      cluster = open (clustered {});
+      hostOnly = open base;
+      behindCdn = open (clustered {
+        clientAuth = {
+          mode = "require";
+          ca = pem;
+        };
+      });
+    };
+    expected = {
+      cluster = true;
+      hostOnly = false;
+      behindCdn = false;
+    };
+  };
   test_clusterExport = {
     expr = let
       found = builtins.head (exported "ingress" (mkEvaled (clustered {})) "gate");
