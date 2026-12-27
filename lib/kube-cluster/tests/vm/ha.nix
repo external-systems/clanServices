@@ -360,6 +360,11 @@
       members = beta.succeed("kubectl get pods -n kube-system -o name | grep -c '^pod/etcd-' || true").strip()
       check(members == "3", "three etcd members", members)''}
             check(answer(beta, mesh_ips["alpha"]) == "data", "alpha's beacon says data again")
+            # the boot gave these up when the server was refused (D231)
+            for unit in ["bootstrap-apply", "hubble-secrets"]:
+                name = f"${distro}-${distro}-{unit}.service"
+                code, _ = alpha.execute(f"timeout 240 sh -c 'until systemctl is-active {name} >/dev/null; do sleep 3; done'")
+                check(code == 0, f"{name} ran after the late start", alpha.execute(f"systemctl show -P ActiveState {name}")[1].strip())
             code, _ = alpha.execute("systemctl restart ${serverUnit}.service")
             check(code == 0, "a restart with data and the drop-in works", f"rc={code}")
   '';
