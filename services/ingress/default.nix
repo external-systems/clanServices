@@ -597,6 +597,9 @@ in {
       atEntryPoint = lib.optional plugin "instance-bans" ++ lib.optional proxied "instance-headers" ++ lib.optionals hasCluster rated;
       mutual = settings.clientAuth.mode == "require";
       clientCa = toString settings.clientAuth.ca;
+      # cert-manager may answer an issuer on port 80 (D229). Behind a CDN
+      # no issuer reaches it.
+      httpChallenge = hasCluster && !mutual;
 
       # What this machine's instances behind this one serve: each is a
       # backend whose TLS is passed through (D215). One level only.
@@ -899,7 +902,7 @@ in {
           ++ lib.optional (byNetwork e && (met e).problem != null) "${where e} ${toString (met e).problem}")
         mine
         ++ map (name: "`${name}` is a middleware of the service itself: take another name")
-        (builtins.filter (name: middlewares ? ${name}) ["instance-rate" "instance-bans" "instance-headers" "dashboard-limit" "dashboard-sources" "acme-retry"])
+        (builtins.filter (name: middlewares ? ${name}) ["instance-rate" "instance-bans" "instance-headers" "instance-https" "dashboard-limit" "dashboard-sources" "acme-retry"])
         ++ map (name: "`${name}` is a middleware and a login: one name is one middleware")
         (lib.intersectLists (builtins.attrNames settings.middlewares) (builtins.attrNames logins))
         ++ lib.optionals dashboard.enable (
@@ -982,6 +985,7 @@ in {
               };
             };
         }
+        // lib.optionalAttrs httpChallenge {"redirect.yaml" = traefik.challengeOpen;}
         // lib.optionalAttrs (dashboardNames != []) {
           "dashboard.yaml" = traefik.dashboard {
             inherit (dashboard) hostname login sources;
@@ -1413,7 +1417,7 @@ in {
                     Group = "ingress";
                     UMask = "0027";
                     ExecStart = "${lib.getExe (traefikFor pkgs.stdenv.hostPlatform.system)} --configFile=${yaml "${unit}.yaml" (traefik.static {
-                      inherit ownPorts stateDir logDir;
+                      inherit ownPorts stateDir logDir httpChallenge;
                       inherit (settings) entryPoints acme;
                       inherit (settings.limits) timeouts;
                       metrics =

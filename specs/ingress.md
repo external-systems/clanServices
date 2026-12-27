@@ -769,11 +769,22 @@ Which ACME challenge, and does the entry machine need a DNS token
   tested.
 - Round 2: wildcard certificates from the Gateway annotation, for
   both instances' zones, were `Ready` and served. Still no ACME.
-- **Built** (`ingress-certs`, IR01 to IR07): `gateway.annotations`
+- **Built** (`ingress-certs`, IR01 to IR09): `gateway.annotations`
   carries the annotation. A wildcard by ACME over DNS, with the token
   from the clan var, and a Certificate written by hand for an
   IngressRoute are served outside the cluster. Both Secrets deleted:
   cert-manager makes them anew and Traefik serves them with no restart.
+- **Port 80 and ACME over HTTP** (D229; `ingress-certs`, IR08, IR09). A
+  tenant's own domain is ordered over HTTP: nobody here may write its
+  zone. The issuer asks on port 80 for a name that has no certificate
+  yet, so a redirect to HTTPS ends the order. An instance with a cluster
+  and without mutual TLS therefore redirects by a router of its own, for
+  every path but `/.well-known/acme-challenge/`. That router outranks
+  every priority a route of the cluster may ask for: an IngressRoute on
+  the entry point `web` is still redirected. cert-manager's solver needs
+  `serviceType: ClusterIP`: its default, NodePort, is refused by the
+  cluster (`clan-service-sources`). All other instances keep
+  the redirect of the entry point, which has no exception.
 - Traps:
   - With the annotation on a Gateway, cert-manager manages the
     certificate of every listener of it. A hand-made Certificate for
@@ -833,6 +844,14 @@ HTTP/1.1, 2 and 3:
   other text there, no Gateway without it, no `perPort` exception, no
   fallback, and no `tls.options` or passthrough on 443 (IM06). With
   the ConfigMap deleted the Gateway is closed, not open (IM07).
+
+**One mode per instance** (D230). There is no list of hostnames that are
+let in without a certificate. The open and the closed names would share
+an address and a port, so `sources` could not hold in the firewall,
+which sees no hostname. A Gateway asks for the client's certificate per
+port, never per hostname. And Traefik falls back to the default TLS
+options when two routes disagree about one name. Two instances, each on
+its own address, have none of this (§3.1).
 
 ### 6.5 Who makes which Kubernetes object
 

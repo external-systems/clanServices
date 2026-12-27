@@ -79,6 +79,8 @@ in {
     handedOver ? false,
     # another machine asks for its health (D219)
     askedFromElsewhere ? false,
+    # port 80 redirects by the router of `challengeOpen` (D229)
+    httpChallenge ? false,
   }: let
     believed = lib.optionalAttrs (proxies != []) {forwardedHeaders.trustedIPs = proxies;};
     # To many backends `X_Forwarded_For` and `X-Forwarded-For` are one
@@ -97,15 +99,16 @@ in {
             {
               inherit transport;
               address = ":${toString ownPorts.web}";
-              http = {
-                inherit aliasHeadersStrategy;
-                redirections.entryPoint = {
-                  # the public port, not the instance's own
-                  to = ":443";
-                  scheme = "https";
-                  permanent = true;
+              http =
+                {inherit aliasHeadersStrategy;}
+                // lib.optionalAttrs (!httpChallenge) {
+                  redirections.entryPoint = {
+                    # the public port, not the instance's own
+                    to = ":443";
+                    scheme = "https";
+                    permanent = true;
+                  };
                 };
-              };
             }
             // believed;
           websecure =
@@ -289,6 +292,27 @@ in {
           serversTransports.${id}.serverName = builtins.head endpoint.hostnames;
         };
     };
+
+  # Port 80 where the cluster's certificates may be ordered over HTTP: a
+  # new name has none yet, so the issuer cannot follow a redirect to
+  # HTTPS (D229). One path is left to the cluster's routes. The rule is
+  # the instance's and outranks every route of the cluster, so no route
+  # serves anything else in plain text.
+  challengeOpen.http = {
+    routers.instance-https = {
+      rule = "!PathPrefix(`/.well-known/acme-challenge/`)";
+      priority = 2 * hostPriority;
+      entryPoints = ["web"];
+      middlewares = ["instance-https@file"];
+      service = "noop@internal";
+    };
+    middlewares.instance-https.redirectScheme = {
+      scheme = "https";
+      # the public port, not the instance's own
+      port = "443";
+      permanent = true;
+    };
+  };
 
   # The dashboard: the sources, then a limit (each password costs a
   # bcrypt), then the login.

@@ -10,7 +10,8 @@
 #
 # The token is a clan var that only alpha gets. Two issuers: ACME over
 # DNS by the Gateway's annotation, and a private CA by a Certificate
-# written by hand.
+# written by hand. A third orders over HTTP, for a tenant's name whose
+# zone (shop.test) takes no record from anybody (D229).
 {
   certManager,
   certManagerImages,
@@ -77,7 +78,40 @@
         ];
       };
     })
+    (object "cert-manager.io/v1" "ClusterIssuer" null "acme-http" {
+      spec.acme = {
+        server = "https://acme.test:14000/dir";
+        caBundle = "ACME_CA";
+        privateKeySecretRef.name = "acme-http-account";
+        solvers = [
+          {
+            http01.gatewayHTTPRoute = {
+              parentRefs = [
+                {
+                  name = "ingress-front";
+                  namespace = "web";
+                  kind = "Gateway";
+                  sectionName = "http";
+                }
+              ];
+              # its default is NodePort, which the cluster refuses
+              serviceType = "ClusterIP";
+              podTemplate.spec.tolerations = [{operator = "Exists";}];
+            };
+          }
+        ];
+      };
+    })
   ];
+  toApp = {
+    kind = "Rule";
+    services = [
+      {
+        name = "app";
+        port = 8080;
+      }
+    ];
+  };
   workload = list [
     (object "apps/v1" "Deployment" "web" "app" {
       spec = {
@@ -152,6 +186,39 @@
           }
         ];
         tls.secretName = "hand-tls";
+      };
+    })
+    (object "cert-manager.io/v1" "Certificate" "web" "shop" {
+      spec = {
+        secretName = "shop-tls";
+        dnsNames = ["shop.test"];
+        issuerRef = {
+          kind = "ClusterIssuer";
+          name = "acme-http";
+        };
+      };
+    })
+    (object "traefik.io/v1alpha1" "IngressRoute" "web" "shop" {
+      spec = {
+        ingressClassName = "ingress-front";
+        entryPoints = ["websecure"];
+        routes = [(toApp // {match = "Host(`shop.test`)";})];
+        tls.secretName = "shop-tls";
+      };
+    })
+    # a site that would be served in plain text, at the highest priority
+    # a route may have
+    (object "traefik.io/v1alpha1" "IngressRoute" "web" "plain" {
+      spec = {
+        ingressClassName = "ingress-front";
+        entryPoints = ["web"];
+        routes = [
+          (toApp
+            // {
+              match = "Host(`plain.test`)";
+              priority = 999999999;
+            })
+        ];
       };
     })
   ];
@@ -254,6 +321,10 @@ in {
             file "/var/lib/zones/k8s.test.zone";
             allow-update { key "acme"; };
           };
+          zone "shop.test" {
+            type master;
+            file "/var/lib/zones/shop.test.zone";
+          };
         '';
       };
       systemd = {
@@ -266,6 +337,14 @@ in {
             ns IN A ${client4}
             * IN A ${public4.gate}
             * IN AAAA ${public6.gate}
+          ''}"
+          "C /var/lib/zones/shop.test.zone 0644 named named - ${pkgs.writeText "shop.test.zone" ''
+            $TTL 5
+            @ IN SOA ns.shop.test. admin.shop.test. ( 1 5 5 60 5 )
+            @ IN NS ns.shop.test.
+            @ IN A ${public4.gate}
+            @ IN AAAA ${public6.gate}
+            ns IN A ${client4}
           ''}"
         ];
         services = {
@@ -311,6 +390,12 @@ in {
         """The status of one request, the certificate checked against `roots`."""
         at = f"[{host}]" if ":" in host else host
         return client.execute(f"curl -s -o /dev/null --max-time 5 --cacert {roots} --resolve {name}:443:{at} -w '%{{http_code}}' https://{name}/")[1]
+
+
+    def plain(name, path, host=G4):
+        """The status and the redirect of one request on port 80."""
+        at = f"[{host}]" if ":" in host else host
+        return client.execute(f"curl -s -o /dev/null --max-time 5 --path-as-is --resolve {name}:80:{at} -w '%{{http_code}} %{{redirect_url}}' http://{name}{path}")[1].strip()
 
 
     def serial(name):
@@ -362,14 +447,14 @@ in {
         for tag, digest in json.loads(alpha.succeed("cat /etc/cert-manager-images.json")):
             alpha.wait_until_succeeds(f"k3s ctr -n k8s.io images tag --force {tag} {digest}", timeout=120)
         alpha.succeed(f"{KUBECTL} apply --server-side -f /etc/cert-manager.yaml >/dev/null")
-        patch = {"spec": {"template": {"spec": {"hostAliases": [{"ip": "${client4}", "hostnames": ["acme.test"]}]}}}}
+        patch = {"spec": {"template": {"spec": {"hostAliases": [{"ip": "${client4}", "hostnames": ["acme.test"]}, {"ip": G4, "hostnames": ["shop.test"]}]}}}}
         alpha.succeed(f"{KUBECTL} patch deployment -n cert-manager cert-manager --type=strategic -p '{json.dumps(patch)}'")
         arguments = [{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": value} for value in ["--dns01-recursive-nameservers-only", "--dns01-recursive-nameservers=${client4}:53"]]
         alpha.succeed(f"{KUBECTL} patch deployment -n cert-manager cert-manager --type=json -p '{json.dumps(arguments)}'")
         for name in ["cert-manager", "cert-manager-webhook", "cert-manager-cainjector"]:
             alpha.wait_until_succeeds(f"{KUBECTL} rollout status -n cert-manager deployment/{name} --timeout=5s", timeout=300)
         alpha.succeed(f"{KUBECTL} create secret tls -n cert-manager private-ca --cert /etc/files/ca.crt --key /etc/files/ca.key")
-        alpha.succeed("sed \"s/ACME_CA/$(base64 -w0 /etc/files/acme.crt)/\" /etc/issuers.json > /tmp/issuers.json")
+        alpha.succeed("sed \"s/ACME_CA/$(base64 -w0 /etc/files/acme.crt)/g\" /etc/issuers.json > /tmp/issuers.json")
         alpha.wait_until_succeeds(f"{KUBECTL} apply -f /tmp/issuers.json", timeout=120)
         alpha.succeed(f"{KUBECTL} apply -f /etc/workload.json")
         alpha.wait_until_succeeds(f"{KUBECTL} rollout status -n web deployment/app --timeout=5s", timeout=180)
@@ -387,6 +472,25 @@ in {
         wait_site("hand.free.test", "/etc/files/ca.crt")
         by_hand = site("hand.free.test", "/etc/files/ca.crt")
         fact("IR03 a Certificate written by hand, for an IngressRoute", by_hand == "200", by_hand)
+
+    with subtest("a name whose zone nobody here may write"):
+        try:
+            ready("shop")
+        except Exception:
+            explain()
+            print(client.execute(f"curl -si --max-time 5 --resolve shop.test:80:{G4} http://shop.test/.well-known/acme-challenge/x")[1])
+            raise
+        wait_site("shop.test", "/tmp/acme-root.pem")
+        shop = [site("shop.test", "/tmp/acme-root.pem", host) for host in [G4, G6]]
+        fact("IR08 a certificate by ACME over HTTP, for a name that had none", shop == ["200", "200"], str(shop))
+        asked = [
+            plain(name, path, host)
+            for host in [G4, G6]
+            for name, path in [("plain.test", "/"), ("plain.test", "/.well-known/acme-challenge/../../"), ("plain.test", "/.well-known/acme-challengers"), ("shop.test", "/"), ("nobody.test", "/")]
+        ]
+        verdict("IR09 port 80 redirects everything else, whatever a route asks for", all(a.startswith("301 https://") and ":" not in a[12:] for a in asked), str(asked))
+        open80 = [plain("plain.test", "/.well-known/acme-challenge/x", host) for host in [G4, G6]]
+        control("IR09 that route is live: the issuer's path reaches it", all(a.startswith("200") for a in open80), str(open80))
 
     with subtest("who may do what"):
         update = "printf 'server 127.0.0.1\\nzone k8s.test\\nupdate add _acme-challenge.k8s.test 5 TXT stranger\\nsend\\n' | nsupdate 2>&1"
