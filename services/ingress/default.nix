@@ -486,6 +486,17 @@ in {
           example = ["198.51.100.0/24"];
           description = "Addresses and networks that are never banned. The entry machines' own and `trustedProxies` are always in it.";
         };
+        neverFor = mkOption {
+          type = types.attrsOf (types.listOf types.str);
+          default = {};
+          example = {"app.example.com" = ["198.51.100.0/24"];};
+          description = "By hostname: addresses and networks whose requests to that site never count towards a ban. A ban itself has no hostname: who earns one on another site is dropped on all of them. `never` is for every site.";
+        };
+        location.enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Alerts name the country and the network (AS) of the address, from DB-IP's free database in the closure (about 130 MB; it is as old as the pinned nixpkgs). No address is sent anywhere, and no ban depends on it.";
+        };
       };
       limits = {
         rate = mkOption {
@@ -1777,6 +1788,8 @@ in {
         ++ map (s: {
           enable = true;
           inherit (s) localApi never;
+          neverFor = {};
+          location.enable = false;
         }) (settingsIn "reader" name);
       crowdsecOf = name:
         enginesOf name
@@ -1784,7 +1797,19 @@ in {
           enable = true;
           inherit (s) localApi;
           never = [];
+          neverFor = {};
+          location.enable = false;
         }) (settingsIn "bouncer" name);
+      # an address as CrowdSec and nftables write it; a network as it is
+      plain = a:
+        if lib.hasInfix "/" a
+        then a
+        else let
+          c = canonical a;
+        in
+          if c == null
+          then a
+          else c;
       hasEngine = name: lib.any (c: c.enable) (enginesOf name);
       readers = having "reader" machine.name;
       readerOf = i: i.roles.reader.machines.${machine.name}.settings;
@@ -1904,15 +1929,11 @@ in {
               apiAddress = transportAddress exports api;
               clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
               logs = lib.optionals (lib.any (i: (settingsOf i).crowdsec.enable) (builtins.attrValues entries)) (builtins.attrNames entries);
-              never = lib.unique (map (a:
-                if lib.hasInfix "/" a
-                then a
-                else let
-                  c = canonical a;
-                in
-                  if c == null
-                  then a
-                  else c) (
+              location = lib.any (c: c.location.enable) (crowdsecOf machine.name);
+              neverFor = lib.mapAttrs (_: lists: lib.unique (map plain (lib.concatLists lists))) (
+                lib.zipAttrs (map (c: c.neverFor) (lib.concatMap crowdsecOf crowdsecMachines))
+              );
+              never = lib.unique (map plain (
                 lib.concatMap (transportAddresses exports) (lib.unique (crowdsecMachines ++ [api]))
                 # a cluster's servers speak to its proxies from these too
                 ++ builtins.filter (a: a != null) (lib.concatMap (name: map (nodeAddress exports name) [false true]) crowdsecMachines)

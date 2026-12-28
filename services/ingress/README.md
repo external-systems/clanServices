@@ -411,6 +411,12 @@ pinned in external-systems/pkgs; nothing is fetched at run time.
 - `crowdsec.localApi = "<machine>"` shares bans between entry machines.
 - `crowdsec.never` lists addresses that are never banned: put your own
   office or VPN there.
+- `crowdsec.neverFor."<hostname>"` does the same for one site: what these
+  addresses ask of it never counts towards a ban. A ban itself is for the
+  whole machine, so a scan of another site still shuts them out of all.
+- `crowdsec.location.enable = true` puts the country and the network into
+  every alert, from DB-IP's free database ([DB-IP](https://db-ip.com),
+  CC BY 4.0) in the closure.
 - An IPv6 client is counted and banned as its /64.
 
 | Task | Command, on any entry machine, as root |
