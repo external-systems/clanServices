@@ -16,6 +16,8 @@ of the whole cluster. rke2 is a later step.
 |---|---|---|
 | `entry` | the ones that take public traffic | runs Traefik, redirects the instance's public addresses and ports to it, gets its certificates |
 | `backend` | the ones with services no clan service exports | names their endpoints, and opens their ports for the entry machines only, also a container's published port |
+| `reader` | one outside a cluster | its CrowdSec reads the access logs of proxies in the cluster |
+| `bouncer` | the servers of that cluster | drops who is banned; no engine |
 
 ## Example
 
@@ -440,6 +442,39 @@ pinned in external-systems/pkgs; nothing is fetched at run time.
 
 A ban for a range of IPv4 addresses does not work: the firewall bouncer
 takes its first address only.
+
+### Envoy in a cluster
+
+One machine outside the cluster reads the proxy's log through the
+Kubernetes API; the cluster's servers only drop.
+
+```nix
+inventory.instances.guard = {
+  module = { name = "ingress"; input = "clanServices"; };
+  roles.reader.machines.monitor.settings = {
+    cluster = "prod";                       # the k3s or rke2 instance
+    proxies.web = {
+      namespace = "envoy-gateway-system";
+      selector = "app.kubernetes.io/component=proxy";
+    };
+  };
+  roles.bouncer = {
+    settings.localApi = "monitor";
+    machines = { server-0 = { }; server-1 = { }; server-2 = { }; };
+  };
+};
+```
+
+- The reader must be a `host` of the cluster's `site`. It may be an
+  entry machine of another instance too: the engine is shared.
+- A new gateway with the label needs no deploy. A new namespace does, on
+  the reader and the cluster's servers.
+- Keep other pods out of that namespace: who writes a log there can have
+  anybody banned.
+- The first deploy changes the API servers' options: they restart, so
+  deploy one server at a time, the servers before the reader.
+- The bans work where the public link is not one of Cilium's devices, as
+  on an `hcloud` site. Behind a CDN they do nothing.
 
 ## On the machine
 

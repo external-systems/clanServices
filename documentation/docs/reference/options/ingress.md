@@ -4,7 +4,7 @@
 
 The public front door on entry machines, for host services with or without a cluster. In development: host services only
 
-Roles: `backend`, `entry`.
+Roles: `backend`, `bouncer`, `entry`, `reader`.
 
 ## Role `backend` { #role-backend }
 
@@ -26,6 +26,12 @@ Roles: `backend`, `entry`.
 | `endpoints.<name>.tag` | null or string | `null` | A tag an `ingress` instance carries, instead of its name. |
 | `endpoints.<name>.tls` | one of "terminate", "passthrough" | `"terminate"` | `passthrough`: the service holds its own certificate and is found by its hostname in the TLS handshake. |
 | `sources` | list of string | `[ ]` | Addresses the entry machines come from beside those of the `site` or the fabric, as on a tailnet. |
+
+## Role `bouncer` { #role-bouncer }
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `localApi` | string | **required** | The machine with the Local API: any other machine with a role in this instance. While it is away the bans here stay, and no new one arrives. |
 
 ## Role `entry` { #role-entry }
 
@@ -102,3 +108,16 @@ Roles: `backend`, `entry`.
 | `standby` | boolean | `false` | This machine is a cold standby (D217): nothing of the instance runs here until `ingress-<instance>-serve.service` starts, which also takes the instance's written `addresses`. CrowdSec's bans are kept all the time (D225). `floating-ip` starts and stops it. |
 | `tags` | list of string | `[ ]` | Names a backend may ask for instead of the instance's name. |
 | `trustedProxies` | list of string | `[ ]` | The proxies in front of the instance, written as in `sources`, whose `X-Forwarded-For` and `X-Forwarded-Proto` are believed: the client is the last address in it, for the access log, bans, `limits.rate` and `dashboard.sources`. One proxy in a row, which appends the client's address, as a CDN does. Every other forwarded header is dropped. Empty: nobody's. |
+
+## Role `reader` { #role-reader }
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `apiPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `17992` | The port on loopback of the way to the cluster's API servers. Two instances with this role on one machine need two. |
+| `cluster` | string | **required** | The kube instance the proxies run in. Its servers give this machine an identity that reads pods and their logs in the namespaces of `proxies`, and nothing else. |
+| `localApi` | null or string | `null` | As `crowdsec.localApi` of an entry machine. Null: this machine's own, which others may name. |
+| `never` | list of string | `[ ]` | Addresses and networks that are never banned. The addresses of every machine with a role that bans or is banned from are always in it. |
+| `proxies` | attribute set of (submodule) | `{ }` | The proxies to read, by name. |
+| `proxies.<name>.format` | one of "envoy", "traefik" | `"envoy"` | The access log: `envoy` is Envoy Gateway's own JSON, `traefik` Traefik's JSON or common format. |
+| `proxies.<name>.namespace` | string | **required** | The namespace of the proxy's pods. Whoever may run a pod with the labels there can have anybody banned: keep it the proxy's own. |
+| `proxies.<name>.selector` | string matching the pattern .+ | **required** | The label selector of the pods. A new gateway with these labels is read without a deploy. |

@@ -101,6 +101,8 @@ Non-goals:
 | --- | --- | --- |
 | `entry` | runs the instance's Traefik and takes its public traffic | `ingress` |
 | `backend` | runs host services that no clan service opens for an instance (D218). It reads its own machine's `ingress_backend` exports and renders the machine's side (§7.3) | nothing |
+| `reader` | is outside a cluster and reads the access logs of proxies in it (§9.1) | `ingress_logs` |
+| `bouncer` | drops who is banned and runs no engine (§9.1) | nothing |
 
 - 0 to n instances per clan, per cluster and per machine (D183).
 - An instance reads one cluster (`cluster`), or none. With none it
@@ -1347,6 +1349,43 @@ Behind a CDN the packet's source is the CDN (D194, Q5):
   IPv6 /64 is for all of it (IX11).
 - `trustedProxies` are never banned (IX09).
 
+### 9.1 A proxy in a cluster (D249, D253)
+
+A cluster whose proxy is a pod (Envoy Gateway) has no entry machine and
+no log file. Two roles, of one instance:
+
+| Role | Where | What runs |
+| --- | --- | --- |
+| `reader` | one machine outside the cluster, a `host` of its `site` | the engine and, unless `localApi` names another machine, the Local API. It follows the logs of the pods named by namespace and label, through the Kubernetes API |
+| `bouncer` | every server of the cluster | the firewall bouncer and its table. No engine |
+
+- **The way to the API:** the reader exports `ingress_logs` (its cluster
+  and namespaces). The kube service opens the API port to the reader's
+  address, adds a token line for the user `clan-logs-<instance>`, and
+  binds it to pods and their logs in those namespaces. Nothing else: no
+  Secret, no other namespace (IY08, IY09). The API servers are behind a
+  HAProxy on loopback, as for an entry machine (§6.3).
+- **The parser:** `clan/envoy-logs` reads the JSON that Envoy Gateway
+  writes by default. The client is `downstream_remote_address`, never
+  `x-forwarded-for`, which the client may write itself (IY06).
+- **A bouncer machine has a key and no login:** it reads decisions and
+  can raise none (IY11). A server that is broken into bans nobody.
+- **What a namespace is worth:** whoever may run a pod with the right
+  labels there can write log lines, so can have anybody banned. The
+  namespace must be the proxy's own.
+- **Lost lines:** the logs are followed, never read back. What a proxy
+  writes while the API is away is not judged (IY14 shows that reading
+  goes on by itself).
+- **Needs a public link that is no Cilium device.** The bans are in
+  nftables' prerouting. On a link Cilium owns, a packet for a load
+  balancer address is redirected before it. On an `hcloud` site the
+  public link is not Cilium's: on real servers a rule at the bans' place
+  stopped every request to Envoy, and only while it was there (6 of 6
+  answered before, 0 of 6 with it, 6 of 6 after; 2026-12-27). On a `lan`
+  site this is not shown.
+- Behind a CDN the packet's source is the CDN, and these bans do
+  nothing: D250.
+
 ## 10. What it reads, exports and asks of others
 
 ### 10.1 Exports
@@ -1355,6 +1394,7 @@ Behind a CDN the packet's source is the CDN (D194, Q5):
 | --- | --- | --- |
 | `ingress` (new, version 1) | entry machine in instance | `instance`, `cluster`, `scope`, `tags`, `addresses` (as declared), `private` (the machine's addresses on the site link, for backends' firewalls and trusted proxies), `hostnames`, `dns` (zones, names, the proxied flag and the targets, §5.4), `gatewayClass`, `ingressClass`, `gateway` (what §6.5 renders), `floating` (what moves as one unit, §5.3), `health` (each instance's endpoint, for the mover), `metrics` (the scrape target) |
 | `ingress_backend` (new, version 1) | a machine, declared by any service | §7.1 |
+| `ingress_logs` (version 1) | a `reader` in instance | §9.1: `instance`, `cluster`, `namespaces` |
 
 With a `cluster`, `ingress` reads `kube_cluster` (name, members and which are servers,
 `apiPort`),
@@ -1380,7 +1420,7 @@ cluster, as the `floating_ip` export is read today
 | CRDs | Gateway API (standard channel) and Traefik's, pinned artifacts of external-systems/pkgs, in the bundle. Only when an `ingress` instance names the cluster; a cluster without one stays as it is (D199, Q12) |
 | The GatewayClass and the Gateway | One of each per instance, in the bundle; the Gateway unless `gateway.enable` is false (§6.5). Routes are never rendered |
 | Two kinds of Secret | Only when asked (§6.5) |
-| A firewall row | The API port on the servers for the entry machines that are no member, by address (`specs/kube.md` §11.1) |
+| A firewall row | The API port on the servers for the entry machines that are no member and for the `reader` machines (§9.1), by address (`specs/kube.md` §11.1) |
 | The pod gate | A pod admits an instance's entry machines when it, or its namespace, is labelled `clan.lol/ingress-<instance>=allow`, never by `clan.lol/outside=allow` (D193, Q4). Today a machine that is no node is `world`, and `clan.lol/outside=allow` would open the pod to everyone, on an `hcloud` site to the internet at its public IPv6 address. **Built**: one deny per entry machine, whose pods are those without a label of any instance on it; the rule for everybody outside leaves the machine out (`ingress-entry`, IE06 and IE07). A machine with several IPv6 addresses sends from any of them, so the gate knows all of netif's and of its instances' (`ingress-clusters`, IK16) |
 | Admission | A Gateway or an IngressRoute of an instance's class only in the instance's namespaces. A Gateway of an instance with `clientAuth.mode = "require"` only with `spec.tls.frontend` (D198, Q10) |
 
