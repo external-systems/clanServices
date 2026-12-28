@@ -33,6 +33,11 @@
   bouncer,
   # addresses and networks that are never banned
   never,
+  # { <hostname> = [addresses and networks]; }: what they ask of that site
+  # never counts towards a ban
+  neverFor ? {},
+  # alerts name the country and the network of an address
+  location ? false,
   rulesFor,
   # [{machine, instance}]: the Traefiks whose plugin reads the Local API
   # here, and this machine's own; and the name of a plugin's key
@@ -77,15 +82,52 @@
       credential = "${p.machine}-${p.instance}-plugin-key";
     }) (lib.optionals here (builtins.filter (p: lib.elem p.machine clients) plugins));
 
+  whitelistOf = reason: list: {
+    inherit reason;
+    ip = builtins.filter (a: !(lib.hasInfix "/" a)) list;
+    cidr = builtins.filter (lib.hasInfix "/") list;
+  };
   whitelist = yaml "00-never.yaml" {
     name = "clan/never";
     description = "Addresses that are never banned";
     filter = "true";
-    whitelist = {
-      reason = "never banned here";
-      ip = builtins.filter (a: !(lib.hasInfix "/" a)) never;
-      cidr = builtins.filter (lib.hasInfix "/") never;
-    };
+    whitelist = whitelistOf "never banned here" never;
+  };
+  # Before `clientNet`, which makes an IPv6 address its /64.
+  siteWhitelists = lib.mapAttrsToList (hostname: list:
+    yaml "01-never-${hostname}.yaml" {
+      name = "clan/never-${hostname}";
+      description = "Addresses that are never banned for what they ask of ${hostname}";
+      filter = "Lower(evt.Meta.target_fqdn) == '${lib.toLower hostname}'";
+      whitelist = whitelistOf "never banned for ${hostname}" list;
+    }) (lib.filterAttrs (_: list: list != []) neverFor);
+  # The hub's `geoip-enrich`, without its download.
+  geoip = yaml "geoip-enrich.yaml" {
+    name = "clan/geoip-enrich";
+    description = "The country and the network of an address";
+    filter = "evt.Meta.source_ip not in ['', nil]";
+    statics = [
+      {
+        method = "GeoIpCity";
+        expression = "evt.Meta.source_ip";
+      }
+      {
+        meta = "IsoCode";
+        expression = "evt.Enriched.IsoCode";
+      }
+      {
+        method = "GeoIpASN";
+        expression = "evt.Meta.source_ip";
+      }
+      {
+        meta = "ASNNumber";
+        expression = "evt.Enriched.ASNNumber";
+      }
+      {
+        meta = "ASNOrg";
+        expression = "evt.Enriched.ASNOrg";
+      }
+    ];
   };
   # An IPv6 client has a whole /64: it is counted, and banned, as that.
   # The decision names the network's first address, because the firewall
@@ -106,6 +148,7 @@
     mkdir -p $out/{notifications,plugins,parsers/s02-enrich}
     cp -r --no-preserve=mode ${rules}/config/. $out/
     cp ${whitelist} $out/parsers/s02-enrich/00-never.yaml
+    ${lib.concatMapStringsSep "\n    " (file: "cp ${file} $out/parsers/s02-enrich/${file.name}") (siteWhitelists ++ lib.optional location geoip)}
     cp ${clientNet} $out/parsers/s02-enrich/zz-client-net.yaml
     cp ${yaml "envoy-logs.yaml" (import ./envoy-logs.nix)} $out/parsers/s01-parse/envoy-logs.yaml
   '';
@@ -358,6 +401,11 @@ in {
           # the engine writes into this directory too
           find ${state}/data -maxdepth 1 -type l -delete
           ln -sfn ${rules}/data/* ${state}/data/
+        ''
+        # the names the engine opens
+        + lib.optionalString location ''
+          ln -sfn ${pkgs.dbip-city-lite}/share/dbip/dbip-city-lite.mmdb ${state}/data/GeoLite2-City.mmdb
+          ln -sfn ${pkgs.dbip-asn-lite}/share/dbip/dbip-asn-lite.mmdb ${state}/data/GeoLite2-ASN.mmdb
         ''
         + ''
           printf '{"url":"%s","login":"%s","password":"%s"}\n' '${url}' '${machine}' "$(cat "$CREDENTIALS_DIRECTORY/${machine}-engine-password")" > /run/${user}/credentials.yaml

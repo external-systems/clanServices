@@ -26,6 +26,9 @@
     rotated = "192.168.1.55";
     byHand = "192.168.1.56";
     after = "192.168.1.57";
+    site = "192.168.1.58";
+    # a public address the location database knows
+    located = "8.8.8.8";
     # two addresses of one /64, and one of the next
     six = "2001:db8:50::1";
     sixAgain = "2001:db8:50::beef";
@@ -98,6 +101,8 @@ in {
                 crowdsec = {
                   localApi = "api";
                   never = [from.never];
+                  neverFor.${host} = [from.site];
+                  location.enable = true;
                 };
               };
               machines.${name} = {};
@@ -204,6 +209,7 @@ in {
         client.wait_until_succeeds(f"curl -sf --max-time 5 {at(target)} https://${host}/get", timeout=90)
     for machine in [one, two]:
         machine.succeed("ip -6 route replace 2001:db8:50::/63 dev eth1")
+        machine.succeed("ip route replace ${from.located}/32 dev eth1")
     api.wait_until_succeeds("test $(ingress-cscli bouncers list -o json | grep -c '\"last_pull\": \"2') = 2", timeout=60)
 
     with subtest("a scan is seen, and banned on both machines"):
@@ -249,6 +255,24 @@ in {
         scan(NEVER, ONE)
         time.sleep(12)
         fact("IC08 an address of `never` is not banned", not banned(one, NEVER) and status(NEVER, ONE) == "200", "served after two scans")
+
+    with subtest("an address that one site never counts"):
+        scan(SITE, ONE)
+        scan(SITE, ONE)
+        time.sleep(12)
+        fact("IC17 its scans of that site do not ban it", not banned(one, SITE) and status(SITE, ONE) == "200", "served after two scans")
+        # the same address, asking for a site the list does not name
+        scan(SITE, ONE, "-H 'Host: other.site.test'")
+        took = wait_ban(one, SITE)
+        fact("IC18 a scan of another site does", took is not None, f"after {took} s")
+
+    with subtest("where an address is"):
+        scan(LOCATED, ONE)
+        took = wait_ban(one, LOCATED)
+        alert = one.succeed(f"ingress-cscli alerts list --ip {LOCATED} -o json")
+        fact("IC19 the alert names the country and the network", took is not None and '"cn":"US"' in alert.replace(" ", "") and "google" in alert.lower(), alert[:400])
+        errors = one.execute("journalctl -u ingress-crowdsec -o cat | grep -i mmdb")[1].strip()
+        fact("IC20 the engine opens its location database", errors == "", errors[:200] or "no complaint")
 
     with subtest("who may talk to the Local API"):
         outside = client.execute(f"curl -s --max-time 4 -o /dev/null http://{API}:17990/v1/decisions")[0]
