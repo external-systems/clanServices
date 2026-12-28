@@ -28,7 +28,7 @@ D212). Status words: `planned`, `built`, `proven`
 | `uploadSeconds` | `1800` | How long one upload may take; the instance's `limits.timeouts.read` must allow it |
 | `apks.directory` | `null` | A directory served at `/apks/`, with no listing |
 | `apks.port` | `8091` | The port of its file server |
-| `version`, `images` | 0.6.4 | The release, by digest. The seed's SQL is pinned in the service |
+| `version`, `images` | 0.6.5 | The release, by digest. The seed's SQL is pinned in the service |
 | `javaOptions` | `""` | Extra JVM options |
 
 ## 3. The entry
