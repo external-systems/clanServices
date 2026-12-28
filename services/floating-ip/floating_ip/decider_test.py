@@ -27,6 +27,7 @@ CFG = {
     "verify_every": 300, "kube_credentials": {},
     "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
     "local_health": [], "serve_grace": 60, "primary": None,
+    "leaving": "/nonexistent", "metrics": "/nonexistent",
 }
 PRIMARY = {
     "name": "gate", "target": "101", "health": [["primary"]],
@@ -70,6 +71,8 @@ class World:
         self.primary_up = True
         self.front_up = True
         self.votes = {}
+        self.shuts_down = False
+        self.reported = None
         # when this candidate first wrote itself as the holder
         self.taken_at = None
 
@@ -85,6 +88,12 @@ class World:
         if self.during_health:
             self.during_health()
         return (True, "ok") if self.ok else (False, "no path")
+
+    def leaving(self):
+        return self.shuts_down
+
+    def report(self, healthy, holding):
+        self.reported = (healthy, holding)
 
     def read_lease(self):
         if not self.lock_up:
@@ -191,6 +200,59 @@ def case_take_and_move():
     world.run(d, 6)
     ok = world.lock["data"]["holderIdentity"] == "me" and json.loads(world.points["203.0.113.10"])["target"] == "102" and d.anchor.state == "held"
     result("take-and-move", ok, f"holder {world.lock['data'].get('holderIdentity')} points {world.points}")
+
+
+def case_moves_together():
+    """D238: the moves of one instance run at the same time: each waits
+    here until the other has begun."""
+    world, d = make()
+    both = threading.Barrier(2, timeout=5)
+    real, met = world.provider, []
+
+    def provider(*args):
+        if args[0] == "move":
+            try:
+                both.wait()
+                met.append(args[1])
+            except threading.BrokenBarrierError:
+                pass
+        return real(*args)
+
+    world.provider = provider
+    world.run(d, 6)
+    result("addresses-move-at-the-same-time", len(met) == 2 and d.anchor.state == "held", f"{met}, state {d.anchor.state}")
+
+
+def case_leaving():
+    """D247: a machine that shuts down gives the lock up at its next tick
+    and takes nothing; an unhealthy one waits `release_after`."""
+    got = {}
+    for name in ("shuts_down", "ok"):
+        world, d = make()
+        world.run(d, 6)
+        setattr(world, name, name == "shuts_down")
+        world.run(d, 1)
+        got[name] = (world.lock["data"]["holderIdentity"], d.anchor.state)
+        if name == "shuts_down":
+            world.run(d, 20)
+            again = world.lock["data"]["holderIdentity"]
+    result("a-shutdown-releases-at-once", got["shuts_down"] == ("", "yielding") and again == "", f"{got['shuts_down']}, 40 s later {again!r}")
+    result("control-an-unhealthy-holder-waits", got["ok"] == ("me", "held"), f"{got['ok']}")
+
+
+def case_all_bad():
+    """D247: when no candidate is healthy the address stays, and the
+    metrics say that nobody holds the lock."""
+    world, d = make()
+    world.run(d, 6)
+    well, moves = world.reported, world.count("move")
+    world.ok = False
+    world.run(d, 60)
+    stays = world.count("move") == moves and d.anchor.state == "yielding" and all(json.loads(p)["target"] == "102" for p in world.points.values())
+    result("all-bad-stays-and-is-reported", stays and well == (True, True) and world.reported == (False, False), f"moves {moves}, anchor {d.anchor.state}, reported {well} then {world.reported}")
+    world.ok = True
+    world.run(d, 6)
+    result("control-well-again-takes-the-lock", world.reported == (True, True) and world.count("move") == moves, f"reported {world.reported}")
 
 
 def case_reassert():
@@ -794,6 +856,9 @@ def main():
         case_primary_failed_return,
         case_parse,
         case_take_and_move,
+        case_moves_together,
+        case_leaving,
+        case_all_bad,
         case_reassert,
         case_reassert_control,
         case_partial_move,

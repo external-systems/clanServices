@@ -19,6 +19,7 @@ config.json:
                         "client-key": "kube-key", "certificate-authority": "kube-ca"},
    "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
    "local_health": [["http://127.0.0.1:18090/ping"]], "serve_grace": 60,
+   "leaving": "/run/floating-ip-web-leaving", "metrics": "/run/floating-ip-web/metrics.prom",
    "primary": {"name": "gate", "target": "103", "health": [["http://10.0.0.21:18090/ping"]],
                "votes": {"beta": "floating-ip-web-vote-beta"}, "quorum": 2,
                "down_after": 6, "return_auto": true, "return_after": 600}}
@@ -83,6 +84,12 @@ Rules:
 - Debounce: a holder releases only after it has been unhealthy for
   `release_after` seconds; a candidate takes the Lease only after being
   healthy for `healthy_for` seconds.
+- A machine that shuts down (the file `leaving`, written by the unit that
+  keeps the shutdown waiting) releases at once and takes nothing: that
+  is no flap (D247).
+- After every tick the decider writes `metrics`: whether this candidate
+  is healthy and whether it holds the lock. Nobody holding it is an
+  alert: every candidate looks bad and the address stays (D247).
 - The incumbent first: the holder records where the provider points
   (`placedOn` in the lock). A lease that EXPIRED (not
   released) goes at once to a candidate that read it all along; a
@@ -103,6 +110,7 @@ Rules:
   answers.
 """
 
+import concurrent.futures
 import datetime
 import http.client
 import ipaddress
@@ -314,6 +322,20 @@ class System:
         if ecmp and self.entry_paths() == 0:
             return False, "no backend announces the entry to this border"
         return True, "ok"
+
+    def leaving(self):
+        """Whether this machine shuts down."""
+        return os.path.exists(self.cfg["leaving"])
+
+    def report(self, healthy, holding):
+        """The state for the alert rules (monitoring's probe reads it)."""
+        path, label = self.cfg["metrics"], f'{{floating_ip="{self.cfg["instance"]}"}}'
+        try:
+            with open(f"{path}.tmp", "w", encoding="utf-8") as handle:
+                handle.write(f"clan_floating_ip_healthy{label} {int(healthy)}\nclan_floating_ip_holder{label} {int(holding)}\n")
+            os.replace(f"{path}.tmp", path)
+        except OSError as error:
+            self.log(f"cannot write {path}: {error}")
 
     def answers(self, urls):
         """Whether one of the health addresses says 200."""
@@ -583,6 +605,24 @@ class Decider:
             return None, "", f"over this candidate's budget of {budget.limit} {args[0]} calls an hour"
         return self.sys.provider(*args)
 
+    def each(self, action, addresses, *args):
+        """The same call for every address at once, each answer as it
+        comes: a move takes a provider seconds, and one after another they
+        would add up (D238). The budget is taken here, in one thread."""
+        budget = self.moves if action == "move" else self.reads
+        allowed = []
+        for addr in addresses:
+            if budget.take(self.sys.clock()):
+                allowed.append(addr)
+            else:
+                yield addr, (None, "", f"over this candidate's budget of {budget.limit} {action} calls an hour")
+        if not allowed:
+            return
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(allowed)) as pool:
+            calls = {pool.submit(self.sys.provider, action, addr, *args): addr for addr in allowed}
+            for call in concurrent.futures.as_completed(calls):
+                yield calls[call], call.result()
+
     def recheck_later(self):
         """One more read of the provider after its timeout: a move that
         was still running (an older holder's, or our own that timed out)
@@ -646,6 +686,7 @@ class Decider:
             self.decide()
         finally:
             self.anchor.reassert()
+            self.sys.report(self.good_since is not None, self.holding)
 
     def fenced(self, t, error):
         """The lock cannot be read: self-fence, and ask the provider
@@ -678,6 +719,9 @@ class Decider:
             ok, why = self.sys.healthy()
         except (OSError, ValueError) as error:
             ok, why = False, f"health check failed: {error}"
+        leaving = self.sys.leaving()
+        if leaving:
+            ok, why = False, "this machine shuts down"
         if ok and self.serves_badly(t):
             ok, why = False, "this machine serves and its own health address does not answer"
         if self.primary:
@@ -711,7 +755,7 @@ class Decider:
         expired = renew is None or age > self.duration
         placed = spec.get("placedOn")
         if holder == self.me:
-            if not ok and t - self.bad_since >= self.release_after:
+            if not ok and (leaving or t - self.bad_since >= self.release_after):
                 good, err = self.sys.write_lease(lease, "")
                 self.holding = False
                 self.here = set()
@@ -786,70 +830,83 @@ class Decider:
             return
         if self.here and self.anchor.state == "yielding":
             self.anchor.hold("the holder again")
-        for addr in self.cfg["addresses"]:
-            if since(self.verified.get(addr), self.sys.clock()) < self.verify_every:
-                continue
-            code, out, err = self.provider("holder", addr)
-            good, current = parse_target(out) if code == 0 else (False, f"rc {code} {err}")
-            if not good:
-                self.fail(f"provider holder {addr}: {current}")
-                return
+        points, problem = self.pointing()
+        moving = []
+        for addr, current in points.items():
             if current == self.target:
                 self.verified[addr] = self.sys.clock()
-                self.backoff = 0
                 self.here.add(addr)
                 self.anchor.hold("the provider points here")
-                continue
-            self.here.discard(addr)
+            else:
+                self.here.discard(addr)
+                moving.append(addr)
+        if moving:
             if since(self.last_renew, self.sys.clock()) > self.renew_deadline:
                 return
             if not self.here:
                 # ready before the first packet arrives, without drawing
                 # replies away from the old holder (DP-F24)
                 self.anchor.stage("about to move the address here")
-            code, _, err = self.provider("move", addr, self.target)
-            self.recheck_later()
-            if code == 0:
+            for addr, (code, _, err) in self.each("move", moving, self.target):
+                if code != 0:
+                    problem = f"provider move {addr}: rc {code} {err}"
+                    continue
                 self.verified[addr] = self.sys.clock()
-                self.backoff = 0
                 self.here.add(addr)
                 self.anchor.hold("the provider confirmed the move")
-                self.log(f"moved {addr}: {current} -> {self.target}")
-                continue
-            self.fail(f"provider move {addr}: rc {code} {err}")
+                self.log(f"moved {addr}: {points[addr]} -> {self.target}")
+            self.recheck_later()
             # another address of the instance still points here: its
             # replies need the anchor
             if not self.here:
                 self.anchor.release("the move failed and no address of the instance points here")
-            return
+        self.settle(problem)
+
+    def pointing(self):
+        """Where the provider points each address that is due for a look:
+        ({address: target}, the last problem or None)."""
+        due = [addr for addr in self.cfg["addresses"] if since(self.verified.get(addr), self.sys.clock()) >= self.verify_every]
+        points, problem = {}, None
+        for addr, (code, out, err) in self.each("holder", due):
+            good, current = parse_target(out) if code == 0 else (False, f"rc {code} {err}")
+            if good:
+                points[addr] = current
+            else:
+                problem = f"provider holder {addr}: {current}"
+        return {addr: points[addr] for addr in due if addr in points}, problem
+
+    def settle(self, problem):
+        if problem:
+            self.fail(problem)
+        else:
+            self.backoff = 0
 
     def place_primary(self):
         """The holder: make the provider point at the primary, then rest."""
         target = self.primary.cfg["target"]
-        for addr in self.cfg["addresses"]:
-            if since(self.verified.get(addr), self.sys.clock()) < self.verify_every:
-                continue
+        points, problem = self.pointing()
+        for addr, current in points.items():
             self.verified.pop(addr, None)
-            code, out, err = self.provider("holder", addr)
-            good, current = parse_target(out) if code == 0 else (False, f"rc {code} {err}")
-            if not good:
-                self.fail(f"provider holder {addr}: {current}")
-                return
             if current == self.target:
                 self.here.add(addr)
-            if current != target:
-                if since(self.last_renew, self.sys.clock()) > self.renew_deadline:
-                    return
-                code, _, err = self.provider("move", addr, target)
-                self.recheck_later()
-                if code != 0:
-                    self.fail(f"provider move {addr}: rc {code} {err}")
-                    return
-                self.log(f"moved {addr}: {current} -> {target} (the primary)")
-            self.verified[addr] = self.sys.clock()
-            self.backoff = 0
-            self.here.discard(addr)
-        self.anchor.release(f"the provider points at the primary {self.primary.cfg['name']}")
+        moving = [addr for addr, current in points.items() if current != target]
+        if moving and since(self.last_renew, self.sys.clock()) > self.renew_deadline:
+            return
+        for addr, (code, _, err) in self.each("move", moving, target):
+            if code != 0:
+                problem = f"provider move {addr}: rc {code} {err}"
+                continue
+            self.log(f"moved {addr}: {points[addr]} -> {target} (the primary)")
+            points[addr] = target
+        if moving:
+            self.recheck_later()
+        for addr, current in points.items():
+            if current == target:
+                self.verified[addr] = self.sys.clock()
+                self.here.discard(addr)
+        self.settle(problem)
+        if not problem:
+            self.anchor.release(f"the provider points at the primary {self.primary.cfg['name']}")
 
 
 def main():

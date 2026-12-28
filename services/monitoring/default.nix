@@ -308,6 +308,14 @@ in {
                   annotations.summary = "{{ $labels.instance }} reported CILIUM DRIFT: a Cilium safety key differs from the cluster's copy";
                 }
                 {
+                  # every candidate looks bad: the address stays (D247)
+                  alert = "FloatingIpNoHolder";
+                  expr = "sum by (floating_ip) (clan_floating_ip_holder) == 0";
+                  "for" = "1m";
+                  labels.severity = "critical";
+                  annotations.summary = "No machine is fit to hold the floating address of {{ $labels.floating_ip }}: it stays where it is and will not fail over";
+                }
+                {
                   alert = "ClanProbeStale";
                   expr = "time() - clan_probe_timestamp_seconds > 300";
                   labels.severity = "warning";
@@ -661,6 +669,16 @@ in {
         filterOn = guards.enable && (guards.rendered.filter.links != [] || guards.rendered.filter.guard.links != []);
         # `clan-source-filter check` reads the links only
         filterConfig = pkgs.writeText "monitoring-source-filter.json" (builtins.toJSON (guards.rendered.filter or {}));
+        # the deciders of this machine (`floating-ip`, D247): one that does
+        # not run counts as no holder
+        deciders = lib.filterAttrs (name: unit: lib.hasPrefix "floating-ip-" name && (unit.serviceConfig.RuntimeDirectory or null) == name) config.systemd.services;
+        floatingIp = metric: help: ''
+              echo "# HELP ${metric} ${help}"
+              echo "# TYPE ${metric} gauge"
+          ${lib.concatMapStringsSep "\n" (name: ''
+            grep '^${metric}{' /run/${name}/metrics.prom 2>/dev/null || echo '${metric}{floating_ip="${lib.removePrefix "floating-ip-" name}"} 0'
+          '') (builtins.attrNames deciders)}
+        '';
         # §9.7: the clan state the alert rules read, as node exporter
         # text. Each value is an observation of the machine, never a
         # change: the lockdown table, the source filter's own check and
@@ -695,6 +713,8 @@ in {
               echo "# HELP clan_cilium_drift_reports CILIUM DRIFT lines in the journal of the last 15 minutes."
               echo "# TYPE clan_cilium_drift_reports gauge"
               echo "clan_cilium_drift_reports $(journalctl --since=-15min -o cat --no-pager -q | grep -cF 'CILIUM DRIFT' || true)"
+              ${lib.optionalString (deciders != {}) (floatingIp "clan_floating_ip_healthy" "1 while this machine is fit to hold the floating address (DP-K22)."
+                + floatingIp "clan_floating_ip_holder" "1 while this machine holds the lock of the floating address (DP-K22).")}
             } > "$out.tmp"
             mv "$out.tmp" "$out"
           '';

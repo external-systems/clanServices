@@ -73,6 +73,19 @@ decides anything.
    A new holder clears the record when it takes the Lease and writes
    itself only after it verified or moved the provider (run Q7: a stale
    record caused an extra move; run Q9: 0 moves).
+4c. **A planned shutdown (D247):** the unit `floating-ip-<instance>-leave`
+   holds a delay inhibitor. When a shutdown begins it writes the file
+   `leaving`: the decider gives the lock up at its next tick, without
+   the debounce, and takes nothing. The shutdown goes on once the entry
+   is released here (the next holder has the address), and after 45 s in
+   any case. A drain alone took the 10 s of the debounce first, and
+   nothing kept the machine up until the move was done.
+4d. **Nobody is fit (D247):** every candidate looks bad, so nobody holds
+   the lock; the address stays and its last holder goes on announcing
+   the entry (yielding). Each decider writes `clan_floating_ip_healthy`
+   and `clan_floating_ip_holder`; `monitoring` raises
+   `FloatingIpNoHolder` when no machine holds the lock for a minute.
+   There is no preferred server: who holds the lock keeps it.
 5. **The provider is the truth:** read `holder` first, move only when it
    differs. An unhealthy holder never moves (it only keeps the Lease
    through `release_after`). An answer that is no `{"target": ...}`
@@ -238,6 +251,8 @@ Proofs:
 | F30, F31, F32 | Holder unhealthy and provider down: nothing moves; provider back: one move to the healthy candidate, one border holds the entry; the old holder takes nothing back |
 | F33 | The move of F30/F31 with the provider's switch delayed 20 s and its anti-spoofing on: the requests are counted before and after the switch; within 5 s of the switch every request is served again |
 | F40 | The holder dies: the other candidate serves the address after one move |
+| F50, F51, F52 | A planned shutdown of the holder: the address moves before the machine goes down, at most a few requests fail, and the machine takes nothing back when it is up again (D247) |
+| F60 | Every candidate looks bad: nothing moves, and each reports that it holds no lock (D247) |
 
 `checks.floating-ip-contract`: every command and failure case of both
 providers against the mock (24 cases; the provider's deadline is one,

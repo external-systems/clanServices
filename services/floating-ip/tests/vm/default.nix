@@ -523,6 +523,48 @@ in {
             fact("F32 the old holder, healthy again, takes nothing back", moves() == before + ["beta"] and lease() == ("beta", "beta") and holds() == ["beta"], f"moves {moves()}; lease {lease()}; held by {holds()}")
             print("FLOATING_IP_UNHEALTHY_OK")
 
+        with subtest("a planned reboot of the holder: the address moves before the machine goes down"):
+            # `systemctl`, not the driver's own: ctrl-alt-del asks no inhibitor
+            scan_before_stop(beta)
+            before = moves()
+            loop_start("reboot", 60)
+            time.sleep(5)
+            beta.succeed("systemd-run --on-active=1 --timer-property=AccuracySec=100ms systemctl poweroff")
+            took = seconds_until(alpha, f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip -o jsonpath='{{.data.placedOn}}' | grep -x alpha", limit=60)
+            beta.wait_for_shutdown()
+            beta.start()
+            beta.wait_for_unit("multi-user.target", timeout=600)
+            total, failed, longest = loop_result("reboot")
+            leave = beta.succeed(f"journalctl -b -1 -u {UNIT.replace('.service', '-leave.service')} -o cat --no-pager")
+            fact("F50 a planned reboot moves the address first: the shutdown waits for the move, not for the Lease to expire", took is not None and moves() == before + ["alpha"] and "the entry is released" in leave, f"placed on alpha {took} s after the call; moves {moves()}; {leave.splitlines()[-1:]}")
+            fact("F51 a planned reboot loses at most a few requests", total >= 60 and longest <= 5.0, f"{failed} of {total} failed, the longest gap {longest} s")
+            time.sleep(20)
+            fact("F52 no server is preferred: the rebooted one takes nothing back", moves() == before + ["alpha"] and lease() == ("alpha", "alpha"), f"moves {moves()}; lease {lease()}")
+            print("FLOATING_IP_REBOOT_OK")
+
+        with subtest("every candidate looks bad: the address stays and nobody holds the lock (what the alert reads)"):
+            before = moves()
+            state = lambda name: nodes[name].succeed("cat /run/floating-ip-web-ip/metrics.prom").split()
+            well = state("alpha")
+            for node in nodes.values():
+                node.succeed("systemctl stop frr.service")
+            time.sleep(30)
+            bad = {name: state(name) for name in nodes}
+            verdict("F60 every candidate looks bad: nothing moves, and each reports that it holds no lock", moves() == before and all(found[1::2] == ["0", "0"] for found in bad.values()), f"moves {moves()}; {bad}")
+            for node in nodes.values():
+                node.succeed("systemctl start frr.service")
+            took = seconds_until(alpha, f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip -o jsonpath='{{.data.holderIdentity}}' | grep .", limit=180)
+            control("F60 while it is well the holder reports the lock, and one takes it again afterwards", well[1::2] == ["1", "1"] and took is not None, f"{well}; again after {took} s; lease {lease()}")
+            print("FLOATING_IP_ALL_BAD_OK")
+
+        with subtest("the holder is beta again, for the crash"):
+            if lease()[0] != "beta":
+                alpha.succeed("systemctl stop frr.service")
+                seconds_until(alpha, f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip -o jsonpath='{{.data.placedOn}}' | grep -x beta", limit=120)
+                alpha.succeed("systemctl start frr.service")
+            alpha.wait_until_succeeds("vtysh -c 'show bgp vrf edge summary json' | jq -e '[.ipv4Unicast.peers[]] | all(.state == \"Established\")'", timeout=180)
+            assert placed_on("beta", 120) is not None, f"beta does not hold the address: {lease()} {holds()}"
+
         with subtest("the holder dies: the address moves to the other candidate"):
             before = moves()
             loop_start("crash", 90)
