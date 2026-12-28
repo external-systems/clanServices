@@ -14,7 +14,10 @@
 ## Progress
 
 - [x] The last version of the old design is merged (#158).
-- [ ] Probe G in VMs, then on real servers.
+- [x] Probe G in VMs: passes in native, VXLAN and Geneve mode, both families
+      (`specs/evidence/2026-12-28/tailnet-g.md`).
+- [ ] Probe G, the rest: routes from BGP, a sudden death of a node, an entry
+      on a cluster node, a working relay, then real servers with speed.
 - [ ] The other probes of "Steps", in that order.
 - [ ] Round 2 of the questions.
 - [ ] The new spec, the keep/change/delete list, the build order.

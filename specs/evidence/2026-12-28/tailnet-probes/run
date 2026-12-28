@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # run <probe.nix> [nix arguments]: boot a probe on this machine, print its findings
 set -u; n=$(basename "$1" .nix); a=${2:-}; l=$n$(echo "$a" | tr -dc a-z0-9)
-timeout "${T:-840}" nix build --impure --no-link -L --expr "(import ./$n.nix {pkgs = (builtins.getFlake \"nixpkgs\").legacyPackages.x86_64-linux; $a})" > "$l.log" 2>&1; echo "rc=$?"
+case $n in *cilium*) ORG='org = builtins.getFlake "github:external-systems/pkgs/c77de31bb36d7be37acf80333c465c3a548a6e30";' ;; esac
+timeout "${T:-840}" nix build --impure --no-link -L --expr "(import ./$n.nix {pkgs = (builtins.getFlake \"nixpkgs\").legacyPackages.x86_64-linux; ${ORG:-} $a})" > "$l.log" 2>&1; echo "rc=$?"
 grep -aoE "(FINDING|====) .*" "$l.log" | grep -v "print("
 grep -avE "tailscaled\[|bootstrapDNS|virtiofsd|qemu-system|dbus-broker" "$l.log" | grep -aE "Error|error:|!!!" | tail -12 | cut -c1-300

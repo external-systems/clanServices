@@ -30,9 +30,47 @@ backends. No Kubernetes and no Cilium yet: this is the network part alone.
 - One GRE device in `external` mode serves every peer: the peer's tailnet
   address is in the route, so a new worker needs no new device.
 
+## With real Cilium
+
+Probe: `tailnet-probes/g-cilium.nix`. The three backends are a k3s cluster
+with Cilium 1.20.5, one pod each, behind a LoadBalancer Service with
+`externalTrafficPolicy: Local`. The two entries run no Kubernetes. Tailnet
+MTU 1360. Final code, four runs: VXLAN twice, Geneve and native once each.
+
+| | VXLAN | Geneve | native |
+|---|---|---|---|
+| Nodes Ready on their tailnet addresses, both families | yes | yes | yes |
+| Pod to pod on another node, own address kept, both families | yes | yes | yes |
+| Service: 60 of 60 per family, over three nodes, client's address kept | yes | yes | yes |
+| Forged senders at the provider | 0 | 0 | 0 |
+| A backend out and back in, 30 of 30 per family | yes | yes | yes |
+| Requests lost when the entry moves | 6, 6 | 6 | 5 |
+
+So G does not depend on the Cilium mode.
+
+Learned:
+
+- **The node IP works as planned**: joined first, then `node-ip` written to
+  `config.yaml.d/50-node-ip.yaml`, then k3s started. No flag.
+- **One multipoint GRE device per entry is enough**, with the worker's tailnet
+  address as next hop (IPv6: `::a.b.c.d`). It needs one permanent neighbour
+  entry per worker, or the entry sends to itself (`tailnet-probes/mgre.sh`).
+  A worker has one GRE device per entry.
+- **Native mode must give up the 24 bytes of GRE too.** Pods at 1360 behind a
+  1336 tunnel got stuck on large downloads; Cilium's MTU at 1336 fixed it.
+  Tunnel-mode pods are at 1310 already.
+- **Route table 200 is not ours.** Cilium deleted the IPv4 reply route there
+  within a second, on some nodes only. `lib/ip.nix` already reserves it; the
+  probe did not look.
+- **An idle worker answers after about 6 s.** The same wait explains the 5 or
+  6 requests lost in the move. Suspected cause, not shown: the lab has no
+  working DERP relay, so nothing carries packets while an idle direct path
+  wakes up. BGP or BFD sessions would keep the path awake.
+- Without `gre:*` in the policy nothing passes, in every mode.
+
 ## Not shown yet
 
-- Cilium in the path (a real Service, both modes), and the routes coming from
-  BGP instead of the test script.
+- The routes coming from BGP instead of the test script.
+- An entry on a cluster node: here the entries ran no Cilium.
 - A backend or entry that dies without notice. The move above was planned.
 - Speed: 0.24 Gbit/s in these nested VMs says nothing about real servers.
