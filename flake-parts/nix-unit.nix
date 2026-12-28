@@ -32,6 +32,11 @@
       # input path from the root), which the override of the target covers.
       ownInputs = node: lib.filterAttrs (_: isString) (lock.nodes.${node}.inputs or {});
       inherit (builtins) isString;
+      # `dir` (a flake in a subdirectory) belongs to the flake reference:
+      # fetchTree rejects it, so it goes back on the store path.
+      sourceOf = locked:
+        "${fetchTree (removeAttrs locked ["dir"])}"
+        + lib.optionalString (locked ? dir) "?dir=${locked.dir}";
       overridesOf = prefix: node:
         lib.concatLists (lib.mapAttrsToList (name: child: let
           path = prefix ++ [name];
@@ -39,12 +44,12 @@
           [
             {
               name = lib.concatStringsSep "/" path;
-              value = fetchTree lock.nodes.${child}.locked;
+              value = sourceOf lock.nodes.${child}.locked;
             }
           ]
           ++ overridesOf path child) (ownInputs node));
       overrides = overridesOf [] lock.root;
-      overrideArg = o: "--override-input ${lib.escapeShellArg o.name} ${lib.escapeShellArg "${o.value}"}";
+      overrideArg = o: "--override-input ${lib.escapeShellArg o.name} ${lib.escapeShellArg o.value}";
       system = pkgs.stdenv.hostPlatform.system;
       # One derivation per suite: nix-unit evaluates on one thread, so
       # separate derivations let Nix run the suites in parallel.
