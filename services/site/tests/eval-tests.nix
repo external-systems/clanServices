@@ -516,6 +516,9 @@
   linkedAlpha = configOf twoSites "alpha";
   linkedBeta = configOf twoSites "beta";
   # a fixture key: what the other site's gateways hold in public
+  # the nodes' link of an `hcloud` site (D259) and a node's key on it
+  nodeLink = instance: "sn-${builtins.substring 0 8 (builtins.hashString "sha256" instance)}";
+  nodeKeyOf = instance: name: lib.trim (builtins.readFile (../../k3s/tests/fixtures/vars/per-machine + "/${name}/site-node-${instance}-key/publickey/value"));
   keyOf = name: lib.trim (builtins.readFile (../../k3s/tests/fixtures/vars/shared + "/site-gateway-${name}-key/publickey/value"));
   bundleOf = config: instance: builtins.fromJSON config.clan.kubeClusters.${instance}.bundleJson;
   dataOf = objects: name: (lib.findFirst (o: o.kind == "ConfigMap" && o.metadata.name == name) null objects).data;
@@ -630,6 +633,21 @@ in {
       link = true;
       denied = [true true];
       atHome = [];
+    };
+  };
+
+  # D259: a border's own pods leave by the self link, but not toward the
+  # other nodes and their pods: those lie behind the nodes' link.
+  test_hcloudEdgeNodeLink = {
+    expr = let
+      rules = builtins.filter (rule: (rule.priority or 0) == 940) edgeAlpha.networking.ifstate.settings.routing.rules;
+    in {
+      others = lib.all (range: lib.any (rule: rule.to == range && rule.table == 254) rules) ["2001:db8:12::1/128" "2001:db8:12:0:1::/80"];
+      own = lib.any (rule: lib.hasPrefix "2001:db8:11:" rule.to) rules;
+    };
+    expected = {
+      others = true;
+      own = false;
     };
   };
 
@@ -749,6 +767,8 @@ in {
         kind = "lan";
         role = "node";
         prefix6 = null;
+        # the kernel's own link is `hcloud`'s only (D259)
+        nodeLink6 = null;
         # no gateway, no linked site (§5)
         gatewayLinks = [];
         remote = {
@@ -925,6 +945,7 @@ in {
           eth1.mtu = 1500;
           eth2.mtu = 1450;
           ${linkTo "home"}.mtu = 1420;
+          ${nodeLink "cloud"}.mtu = 1390;
         };
         gatewayLinks = [(linkTo "home")];
         remote = {
@@ -1119,7 +1140,7 @@ in {
       # 16 under the link's 1420
       mtu = {
         home = "1404";
-        cloud = "1404";
+        cloud = "1374";
       };
       masquerade = {
         home = true;
@@ -1289,6 +1310,7 @@ in {
       interfaces = {
         eth1.mtu = 1500;
         eth2.mtu = 1450;
+        ${nodeLink "home"}.mtu = 1390;
       };
       directRoutingDevice = "eth2";
       insideRanges = ["10.0.0.0/8"];
@@ -1297,6 +1319,12 @@ in {
         kind = "hcloud";
         role = "node";
         prefix6 = "2001:db8:11::/64";
+        # the link to the other nodes, for IPv6 (D259)
+        nodeLink6 = {
+          name = nodeLink "home";
+          port = 51819;
+          ranges = ["2001:db8:12::1/128" "2001:db8:12:0:1::/80"];
+        };
         # no gateway, no linked site (§5)
         gatewayLinks = [];
         remote = {
@@ -1320,6 +1348,49 @@ in {
       access = "member";
       kind = "hcloud";
       role = "host";
+    };
+  };
+
+  # D259: the link admits, and is routed, exactly the other nodes'
+  # addresses and IPv6 pod blocks; it dials the private address. A host
+  # of the site, a site's only node and a `lan` site have none.
+  test_hcloudNodeLink = {
+    expr = let
+      name = nodeLink "home";
+      link = cloudAlphaPlain.networking.ifstate.settings.interfaces.${name};
+      linksOf = config: builtins.filter (lib.hasPrefix "sn-") (builtins.attrNames config.networking.ifstate.settings.interfaces);
+      single = mkEvaled {
+        instances = {
+          net = cloudNetOf ["alpha"];
+          home = site {
+            nodes = ["alpha"];
+            settings = cloudSettings;
+          };
+        };
+      };
+    in {
+      inherit (link) link addresses;
+      inherit (link.wireguard) listen_port peers;
+      routes = builtins.filter (route: (route.dev or null) == name) cloudAlphaPlain.networking.ifstate.settings.routing.routes;
+      none = map linksOf [(configOf cloudPlain "mon") (configOf single "alpha") alpha];
+    };
+    expected = {
+      link = {
+        kind = "wireguard";
+        state = "up";
+        mtu = 1390;
+      };
+      addresses = ["2001:db8:11::1/128"];
+      listen_port = 51819;
+      peers.${nodeKeyOf "home" "beta"} = {
+        allowedips = ["2001:db8:12::1/128" "2001:db8:12:0:1::/80"];
+        endpoint = "10.0.0.12:51819";
+      };
+      routes = map (to: {
+        inherit to;
+        dev = nodeLink "home";
+      }) ["2001:db8:12::1/128" "2001:db8:12:0:1::/80"];
+      none = [[] [] []];
     };
   };
 
@@ -1558,8 +1629,8 @@ in {
       k8s-require-ipv6-pod-cidr = "true";
       devices = "eth1 eth2";
       direct-routing-device = "eth2";
-      # 16 under the private card's 1450 (DP-F16)
-      mtu = "1434";
+      # 16 under the nodes' link (DP-F16), 60 under the private card's 1450
+      mtu = "1374";
       nodeport-addresses = "10.0.0.11/32,2001:db8:11::1/128,10.0.0.12/32,2001:db8:12::1/128";
       podPool = false;
       bgp = [];
@@ -1625,8 +1696,8 @@ in {
 
   # --- §6: the guards of a site (step 4) ------------------------------
 
-  # In an `hcloud` site a family's true senders arrive on one card: the
-  # IPv4 rows name the node link, the IPv6 rows the public link. On a
+  # In an `hcloud` site a family's true senders arrive on one link: the
+  # IPv4 rows name the node link, the IPv6 rows the nodes' link. On a
   # `lan` site (the control) both families name the node link.
   test_hcloudMatrixLinks = {
     expr = let
@@ -1634,7 +1705,7 @@ in {
       onLinks = links: line: lib.hasPrefix ''iifname { ${lib.concatMapStringsSep ", " (name: ''"${name}"'') (links ++ ["lxc*" "cilium*"])} }'' line;
     in {
       v4 = lib.all (onLinks ["eth2"]) (rows cloudAlpha "ip");
-      v6 = lib.all (onLinks ["eth1"]) (rows cloudAlpha "ip6");
+      v6 = lib.all (onLinks [(nodeLink "home")]) (rows cloudAlpha "ip6");
       rows = rows cloudAlpha "ip" != [] && rows cloudAlpha "ip6" != [];
       lan = lib.all (onLinks ["eth1"]) (rows alpha "ip" ++ rows alpha "ip6");
     };
@@ -1712,8 +1783,8 @@ in {
       kind = "CiliumClusterwideNetworkPolicy";
       name = "clan-host-firewall";
       nodeSelector = {};
-      server = ["10250" "2379" "2380" "4240" "4244" "6443" "9443"];
-      agent = ["10250" "4240" "4244" "9443"];
+      server = ["10250" "2379" "2380" "4240" "4244" "51819" "6443" "9443"];
+      agent = ["10250" "4240" "4244" "51819" "9443"];
       same = true;
       echo = [8 128];
       api = ["host" "remote-node" "pods"];

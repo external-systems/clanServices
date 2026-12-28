@@ -110,6 +110,10 @@
   # TCP segment is the link less 40.
   linkMtu = 1420;
   podMtu = 1404;
+  # the cloud site's smallest link is its nodes' own for IPv6 (D259):
+  # the private card less 60
+  cloudPodMtu = 1374;
+  nodeLink = "sn-${builtins.substring 0 8 (builtins.hashString "sha256" "cloud")}";
   mss = 1380;
   port = 51820;
   hookPort = 8099;
@@ -1009,14 +1013,15 @@ in {
                     check(config[cluster].get("cluster-name") == name, f"the cluster {name} is its own cluster", str(config[cluster].get("cluster-name")))
                     check(config[cluster].get("routing-mode") == "native", f"{name} routes natively", str(config[cluster].get("routing-mode")))
                     # the link's MTU counts for the cluster's pods
-                    check(config[cluster].get("mtu") == "${toString podMtu}", f"{name}: the pod MTU is ${toString podMtu}, 16 under the link", str(config[cluster].get("mtu")))
+                    pod_mtu = {"west": "${toString cloudPodMtu}", "east": "${toString podMtu}"}[cluster]
+                    check(config[cluster].get("mtu") == pod_mtu, f"{name}: the pod MTU is {pod_mtu}, 16 under the cluster's smallest link", str(config[cluster].get("mtu")))
                     # a link is no Cilium device: the kernel forwards there
                     check(LINK[cluster] not in (config[cluster].get("devices") or "").split(), f"{name}: the link is no Cilium device", str(config[cluster].get("devices")))
                     names = sorted(item["metadata"]["name"] for item in json.loads(kubectl(cluster, "get nodes -o json"))["items"])
                     check(names == members[cluster], f"{name} holds exactly its own site's nodes", f"{names}")
             print("SITE_GATEWAY_SITES_OK")
 
-        with subtest("the link: one holder by the Lease, the provider's routes at it, one WireGuard link between the holder and the LAN gateway, none inside a site"):
+        with subtest("the link: one holder by the Lease, the provider's routes at it, one WireGuard link between the holder and the LAN gateway, none inside the LAN"):
             holder = settled_holder(WEST)
             standbys = [name for name in WEST if name != holder]
             print(f"FINDING the holder is {holder}; the provider routes {routed_to()}; its log:\n{provider.succeed('cat /run/route-hook.log')}")
@@ -1025,7 +1030,7 @@ in {
                 for name in WEST:
                     node = by_name[name]
                     links = sorted(link["ifname"] for link in json.loads(node.succeed("ip -d -j link show")) if link.get("linkinfo", {}).get("info_kind") == "wireguard")
-                    check(links == [LINK["west"]], f"{name} holds exactly one WireGuard link, to the other site", f"{links}")
+                    check(links == sorted([LINK["west"], "${nodeLink}"]), f"{name} holds exactly two WireGuard links: to the other site, and to its own site's nodes for IPv6 (D259)", f"{links}")
                     check(node.succeed(f"cat /sys/class/net/{LINK['west']}/mtu").strip() == "${toString linkMtu}", f"{name}: the link's MTU is ${toString linkMtu}")
                     peers = node.succeed(f"wg show {LINK['west']} allowed-ips").split("\t", 1)[1].split()
                     check(sorted(peers) == sorted([f"{address}/32" for address in lan4.values()] + [EAST_PODS]), f"{name}: the link admits the other site's nodes and pods, IPv4 only", f"{peers}")
@@ -1178,13 +1183,16 @@ in {
         with subtest("the MTU: a packet of the link's size passes, one byte more is refused with a message that names the size, a TCP connection from a larger link is clamped to ${toString mss}"):
             asker = standbys[0]
             with soft_checks("mtu") as check:
-                # pod to pod: the pod's MTU is ${toString podMtu}
-                full = ${toString podMtu} - 28
-                for node, source, target in [(by_name[asker], web["west"][asker]["v4"], web["east"]["zeta"]["v4"]), (zeta, web["east"]["zeta"]["v4"], web["west"][asker]["v4"])]:
+                # pod to pod: each cluster's pods have their own MTU. The
+                # answer has the size of the question, so what passes both
+                # ways whole is the smaller one
+                both = ${toString cloudPodMtu} - 28
+                for node, source, target, pod_mtu in [(by_name[asker], web["west"][asker]["v4"], web["east"]["zeta"]["v4"], ${toString cloudPodMtu}), (zeta, web["east"]["zeta"]["v4"], web["west"][asker]["v4"], ${toString podMtu})]:
+                    full = pod_mtu - 28
                     shown = in_pod(node, source, "ip -o link show dev eth0")[1]
-                    check(" mtu ${toString podMtu} " in shown, f"the pod on {node.name} has the MTU ${toString podMtu}", shown[:120])
-                    code, out = in_pod(node, source, f"ping -4 -c 2 -W 3 -M do -s {full} {target}")
-                    check(code == 0, f"a full-size packet ({full + 28} bytes) passes from the pod on {node.name} to the other site's pod", out[-200:])
+                    check(f" mtu {pod_mtu} " in shown, f"the pod on {node.name} has the MTU {pod_mtu}", shown[:120])
+                    code, out = in_pod(node, source, f"ping -4 -c 2 -W 3 -M do -s {both} {target}")
+                    check(code == 0, f"a packet of {both + 28} bytes passes from the pod on {node.name} to the other site's pod", out[-200:])
                     code, out = in_pod(node, source, f"ping -4 -c 2 -W 3 -M do -s {full + 1} {target}")
                     check(code != 0 and "essage too long" in out, f"one byte more is refused in the pod on {node.name}, with a message", out[-200:])
                 # node to node: the nodes' own links are larger than the link

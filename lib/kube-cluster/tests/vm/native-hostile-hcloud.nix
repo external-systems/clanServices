@@ -69,6 +69,8 @@
   # cilium.id 1: the derived IPv4 pod range, inside the network
   podRange4 = "10.1.0.0/16";
   privateMtu = 1450;
+  # the nodes' link for IPv6 (D259)
+  nodeLink = "sn-${builtins.substring 0 8 (builtins.hashString "sha256" "cloud")}";
   # 16 under the private card (DP-F16)
 
   siteSettings = {
@@ -143,7 +145,6 @@
           return ~total & 0xFFFF
 
 
-      own = open(f"/sys/class/net/{card}/address").read().strip()
       src = ipaddress.ip_address(source)
       dst = ipaddress.ip_address(target)
       if tcp:
@@ -167,6 +168,13 @@
       else:
           head = struct.pack("!IHBB16s16s", 0x60000000, length, protocol, 64, src.packed, dst.packed)
           kind = b"\x86\xdd"
+      if next_mac == "link":
+          # a WireGuard link takes bare IP packets
+          sock = socket.socket(socket.AF_PACKET, socket.SOCK_DGRAM)
+          for _ in range(3):
+              sock.sendto(head + body, (card, int.from_bytes(kind, "big")))
+          sys.exit(0)
+      own = open(f"/sys/class/net/{card}/address").read().strip()
       frame = mac(next_mac) + mac(own) + kind + head + body
       sock = socket.socket(socket.AF_PACKET, socket.SOCK_RAW)
       # SOL_PACKET, PACKET_QDISC_BYPASS
@@ -747,7 +755,7 @@ in {
         return machine.succeed("cat /tmp/cap").strip()
 
 
-    def pods_cross_nodes(web, check, tries=1, families=("v4",), only=None):
+    def pods_cross_nodes(web, check, tries=1, families=("v4", "v6"), only=None):
         """Every pod asks the pod on every other node: the peer sees the pod's own address."""
         for source in sorted(web):
             for target in sorted(web):
@@ -1002,7 +1010,7 @@ in {
                     rows4 = [line for line in rules if "ip saddr" in line and "dport" in line and "accept" in line]
                     rows6 = [line for line in rules if "ip6 saddr" in line and "dport" in line and "accept" in line]
                     check(rows4 and all('"eth2"' in line and '"eth1"' not in line for line in rows4), f"{name}: every IPv4 row of the matrix names the private card and not the public one", f"{len(rows4)} rows")
-                    check(rows6 and all('"eth1"' in line and '"eth2"' not in line for line in rows6), f"{name}: every IPv6 row of the matrix names the public card and not the private one", f"{len(rows6)} rows")
+                    check(rows6 and all('"${nodeLink}"' in line and '"eth1"' not in line and '"eth2"' not in line for line in rows6), f"{name}: every IPv6 row of the matrix names the nodes' link and no card (D259)", f"{len(rows6)} rows")
                     config = node.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
                     sets = json.loads(node.succeed(f"cat {config}"))
                     check(sets["links"] == ["eth1"], f"{name}: the source filter is on the public card", f"{sets['links']}")
@@ -1246,8 +1254,9 @@ in {
                 for source, entry, what in private:
                     check(verdict(f"NH11d {what} ({source}) on the public card is dropped and counted", rose.get(entry, 0) >= 3, f"{entry} +{rose.get(entry, 0)}"), f"{what} ({source}) on the public card is dropped and counted", f"{entry} +{rose.get(entry, 0)}")
                 check(verdict("NH09d the client's own source does not reach the closed pod (the gate)", from_source(at_pod, C6) == 0), "the client's own source does not reach the closed pod (the gate)")
-                # D232: nodes speak to each other on the private card
-                # only, so no true sender there has a node's /64. The
+                # D232, D259: nodes speak to each other on the private
+                # card, IPv6 inside WireGuard, so no true sender on the
+                # public card has a node's /64. The
                 # internet has no source check.
                 beta_net = ipaddress.IPv6Network(net6["beta"])
                 beta_hits = sum(value for key, value in rose.items() if "/" in key and ":" in key and ipaddress.IPv6Network(key).subnet_of(beta_net))
@@ -1267,6 +1276,36 @@ in {
                 check(control("NH12 control: with the filter detached the frames that name beta reach the pod", from_source(open_pod, other_node) >= 1 and from_source(open_pod, other_pod) >= 1, open_pod[-300:]), "control: with the filter detached the frames that name beta reach the pod", open_pod[-300:])
                 check(back is not None, "the guard verifier attaches the filter again", f"after {back} s")
             print("NATIVE_HOSTILE_HCLOUD_FORGED_OK")
+
+        with subtest("the nodes' link for IPv6: a node that holds a key cannot name another node or its pods, and a machine without a key gets no answer (D259)"):
+            target = opened["alpha"]["v6"]
+            true_pod = str(ipaddress.ip_network(blocks["gamma"][1])[0x7777])
+            false_sources = [pub6["beta"], web["beta"]["v6"], str(ipaddress.ip_network(net6["gamma"])[0x99])]
+            sources = [true_pod, *false_sources]
+
+            def through_link():
+                for source in sources:
+                    # past Cilium and nftables on gamma: a stolen node does as it likes
+                    gamma.succeed(f"forge ${nodeLink} link {source} {target} 47999")
+
+            sent: list = []
+            inside = pod_capture(alpha, target, "udp dst port 47999", lambda: sent.append(gamma.succeed("(timeout 8 tcpdump -Q out -nli ${nodeLink} -c 60 'udp dst port 47999' > /tmp/sent 2>/dev/null &); sleep 2") + (through_link() or "") + gamma.succeed("sleep 7; cat /tmp/sent")), wait=14)
+            with soft_checks("the nodes' link") as check:
+                check(control("NH16 control: gamma sends all of the frames into the link", all(from_source(sent[0], source) >= 1 for source in sources), sent[0][-300:]), "control: gamma sends all of the frames into the link", sent[0][-300:])
+                check(control("NH16 control: the frame from gamma's own pod block reaches the pod on alpha", from_source(inside, true_pod) >= 1, inside[-300:]), "control: the frame from gamma's own pod block reaches the pod on alpha", inside[-300:])
+                check(verdict("NH16 no frame of gamma that names beta, beta's pod or an address outside gamma's block arrives", all(from_source(inside, source) == 0 for source in false_sources), inside[-300:]), "no frame of gamma that names beta, beta's pod or an address outside gamma's block arrives", inside[-300:])
+                # the port is the nodes' own
+                counters_of = lambda: alpha.succeed("nft list chain inet nixos-fw input-allow | grep 51819 || true").strip()
+                check(verdict("NH17 the link's port is open to the nodes' private addresses only", counters_of().endswith("accept") and priv4["beta"] in counters_of() and len(counters_of().splitlines()) == 1 and S4 not in counters_of(), counters_of()), "the link's port is open to the nodes' private addresses only", counters_of())
+                # the switch floods: only what is sent to the stranger counts
+                stranger.succeed("(timeout 12 tcpdump -nli eth1 'udp port 51819 or icmp' > /tmp/answers 2>/dev/null &); sleep 1")
+                arrived = capture(alpha, "eth2", f"udp dst port 51819 and src host {S4}", lambda: stranger.succeed(f"for i in 1 2 3; do head -c 148 /dev/zero | nc -u -w 1 {priv4['alpha']} 51819 || true; done"), wait=8)
+                shaken = [int(line.split()[1]) for line in alpha.succeed("wg show ${nodeLink} latest-handshakes").splitlines()]
+                check(control("NH17 control: the stranger's packets arrive on alpha's private card, and alpha's link answered both other nodes, which hold a key", S4 in arrived and len(shaken) == 2 and all(shaken), f"{arrived[-200:]} {shaken}"), "control: the stranger's packets arrive on alpha's private card, and alpha's link answered both other nodes, which hold a key", f"{arrived[-200:]} {shaken}")
+                stranger.succeed("for i in $(seq 15); do pgrep -x tcpdump >/dev/null || break; sleep 1; done")
+                answers = [line for line in stranger.succeed("cat /tmp/answers").splitlines() if f"IP {priv4['alpha']}" in line and f" > {S4}" in line]
+                check(verdict("NH17b a machine of the private network without a key gets no answer from it", answers == [], str(answers)), "a machine of the private network without a key gets no answer from it", str(answers))
+            print("NATIVE_HOSTILE_HCLOUD_NODE_LINK_OK")
 
         with subtest("a server of the private network that is no node: no port of a node, no pod; the provider drops the node address it forges"):
             with soft_checks("the stranger") as check:

@@ -7,7 +7,9 @@
 # of a site.
 #
 # Built: the kinds `lan` and `hcloud` (specs/site.md §10 steps 2 and 3)
-# and the role `gateway` (step 6, ./gateway.nix): one WireGuard link per
+# with one WireGuard link per node for the IPv6 between the nodes of an
+# `hcloud` site (./node-link.nix), and the role `gateway` (step 6,
+# ./gateway.nix): one WireGuard link per
 # linked site, IPv4 only, between the sites whose clusters name one mesh
 # group.
 {ifstateOverlay}: {
@@ -19,6 +21,7 @@
   cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
   podBlocks = import ../../lib/kube-cluster/pod-blocks.nix {inherit lib;};
   gateway = import ./gateway.nix {inherit clanLib lib cidr ifstateOverlay;};
+  nodeLink = import ./node-link.nix {inherit clanLib lib ifstateOverlay;};
 
   # An address of a netif link, without its prefix length.
   plain = address: builtins.head (lib.splitString "/" address);
@@ -307,8 +310,28 @@
       inherit exports instanceName roles settings factsOf;
       machineName = machine.name;
     };
+    # specs/site.md §4.3 (D259): this node's link to the other nodes of
+    # an `hcloud` site, for IPv6. null on any other machine.
+    link6 =
+      if !hcloud || !isNode || settings.links.public == null
+      then null
+      else
+        nodeLink.view {
+          inherit instanceName;
+          machineName = machine.name;
+          nodes = lib.mapAttrs (_: node: node // {block6 = podBlocks.block6 (podBlocks.prefix6Of node.ipv6);}) (
+            lib.filterAttrs (_: node: node.ipv4 != null && node.ipv6 != null) (lib.mapAttrs (name: _: {
+              inherit (factsOf name settings.links.node) ipv4 mtu;
+              inherit (factsOf name settings.links.public) ipv6;
+            }) (roles.node.machines or {}))
+          );
+        };
     siteFacts = {
       inherit (settings) kind;
+      nodeLink6 =
+        if link6 == null
+        then null
+        else {inherit (link6) name port ranges;};
       inherit role;
       gatewayLinks = map (link: link.name) linked.links;
       remote = {inherit (linked.remote) nodes pods;};
@@ -339,6 +362,7 @@
                 ${facts.interface} = {inherit (facts) mtu;};
                 ${public.interface} = {inherit (public) mtu;};
               }
+              // lib.optionalAttrs (link6 != null) {${link6.name} = {inherit (link6) mtu;};}
               // linked.interfaces;
             # the provider drops a source of its network that the sender
             # does not own (specs/site.md §6)
@@ -358,11 +382,17 @@
     });
 
     nixosModule = {
-      imports = lib.optional (bad == []) (gateway.nixosModule {
-        inherit instanceName linked;
-        machineName = machine.name;
-        node = facts;
-      });
+      imports = lib.optionals (bad == []) [
+        (nodeLink.nixosModule {
+          inherit instanceName;
+          link = link6;
+        })
+        (gateway.nixosModule {
+          inherit instanceName linked;
+          machineName = machine.name;
+          node = facts;
+        })
+      ];
       assertions =
         map (message: {
           assertion = false;
