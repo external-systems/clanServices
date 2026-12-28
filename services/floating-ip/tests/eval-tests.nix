@@ -138,6 +138,19 @@ in {
     };
   };
 
+  # D247: a planned shutdown waits for the move; an instance without an
+  # entry has nothing to wait for.
+  test_leave = {
+    expr = {
+      inhibits = lib.hasInfix "--what=shutdown --mode=delay" base.b1.systemd.services.floating-ip-web-ip-leave.serviceConfig.ExecStart;
+      notOnBackend = base.n3.systemd.services ? floating-ip-web-ip-leave;
+    };
+    expected = {
+      inhibits = true;
+      notOnBackend = false;
+    };
+  };
+
   # R15d, R16, R17: what the decider is told: the uplink and its
   # gateway (health), the addresses (derived from the entry when not
   # set), the provider record with this candidate's share of the budget.

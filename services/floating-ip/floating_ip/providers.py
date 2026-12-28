@@ -143,12 +143,20 @@ class Hcloud:
         fip = self.find(address)
         if fip.get("server") is not None and str(fip["server"]) == str(target):
             return
-        status, payload = self.call("POST", f"/floating_ips/{fip['id']}/actions/assign", {"server": int(target)})
+        # The addresses of an instance move at the same time, to one
+        # server: the API may lock it for each in turn.
+        patience = time.monotonic() + LOCKED_FOR
+        while True:
+            status, payload = self.call("POST", f"/floating_ips/{fip['id']}/actions/assign", {"server": int(target)})
+            locked = status == 423 or payload.get("error", {}).get("code") in ("locked", "conflict")
+            if not locked or time.monotonic() >= patience or remaining() <= 2:
+                break
+            time.sleep(0.3)
         if status == 422 and payload.get("error", {}).get("code") == "floating_ip_assigned":
             if self.holder(address) == str(target):
                 return
             raise ProviderError(FAILED, f"assign refused: {payload}")
-        if status == 423 or payload.get("error", {}).get("code") in ("locked", "conflict"):
+        if locked:
             raise ProviderError(LATER, f"assign: {status} {payload}")
         if status != 201:
             raise ProviderError(FAILED, f"assign: {status} {payload}")
@@ -220,6 +228,9 @@ class Hrobot:
         if status not in (200, 404):
             raise ProviderError(FAILED, f"check: {status} {payload}")
 
+
+# how long a move waits for a lock of another one (seconds)
+LOCKED_FOR = 8
 
 PROVIDERS = {
     "hcloud": (Hcloud, "https://api.hetzner.cloud/v1"),

@@ -430,8 +430,40 @@ in {
         gateways =
           lib.optional (v4Prefixes != [] && ownEdge != [] && (builtins.head ownEdge).gateway4 != null) (builtins.head ownEdge).gateway4
           ++ lib.optional (v6Prefixes != [] && ownEdge != [] && (builtins.head ownEdge).gateway6 != null) (builtins.head ownEdge).gateway6;
+        # written while this machine shuts down (D247)
+        leaving = "/run/${unitName}-leaving";
+        # A planned reboot moves the address first (D247). The inhibitor
+        # keeps the shutdown waiting: the decider gives the lock up at
+        # once, and the entry is released here when the next holder has
+        # the address. Nobody takes it: the shutdown goes on after 45 s.
+        leave = pkgs.writeShellApplication {
+          name = "${unitName}-leave";
+          runtimeInputs = [pkgs.systemd pkgs.coreutils "/run/current-system/sw"];
+          text = ''
+            rm -f ${leaving}
+            echo armed
+            while read -r line; do
+              case "$line" in
+                *true*)
+                  touch ${leaving}
+                  for _ in $(seq 90); do
+                    if [ "$(edge-entry status ${settings.entry})" = "${settings.entry} released" ]; then
+                      echo "the entry is released: the shutdown goes on"
+                      exit 0
+                    fi
+                    sleep 0.5
+                  done
+                  echo "no other machine took the address in 45 s: the shutdown goes on" >&2
+                  exit 0
+                  ;;
+              esac
+            done < <(busctl monitor --system --json=short --match "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForShutdown'")
+          '';
+        };
         configFile = pkgs.writeText "floating-ip-${instanceName}.json" (builtins.toJSON {
           instance = instanceName;
+          inherit leaving;
+          metrics = "/run/${unitName}/metrics.prom";
           node = machine.name;
           addresses = moved;
           inherit gateways;
@@ -650,6 +682,15 @@ in {
             SystemCallErrorNumber = "EPERM";
           };
           unitConfig.StartLimitIntervalSec = 0;
+        };
+        systemd.services."${unitName}-leave" = lib.mkIf (settings.entry != null) {
+          description = "floating-ip ${instanceName}: move the address before a planned shutdown (a delay inhibitor, D247)";
+          wantedBy = ["multi-user.target"];
+          serviceConfig = {
+            ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=shutdown --mode=delay --who=${unitName} --why=move-the-address ${lib.getExe leave}";
+            Restart = "on-failure";
+            RestartSec = 5;
+          };
         };
         # The kubelet's certificate is copied at the decider's start: a
         # new one (k3s and rke2 renew it when they start) restarts it.

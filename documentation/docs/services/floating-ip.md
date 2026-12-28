@@ -43,6 +43,8 @@ account data, take it from the fleet's private values.
 | Lock | Only the holder of the lock `floating-ip-<instance>` moves the address. Two holders cannot exist. The lock is a ConfigMap with a Lease's fields: a node's own identity may not write a Lease |
 | Health | The node is Ready, it is not drained, the provider's gateway on the uplink answers, and a backend announces the entry to this border. A drain moves the address before the maintenance. On borders with the entry kind `local` (`edge`) no FRR runs for the entry: health is the node being Ready and the gateway answering, a drain (`bgp graceful-shutdown`) does not exist there, and whether the holder has a ready pod of the Service is not checked |
 | Debounce | A holder gives up after `releaseAfter` (10 s) of bad health; a candidate takes over after `healthyFor` (4 s) of good health |
+| Planned shutdown | The holder gives the address up at once and the shutdown waits until the next one has it, 45 s at most |
+| Nobody is fit | The address stays, and `monitoring` alerts (`FloatingIpNoHolder`). No server is preferred: nothing moves back by itself |
 | Fail static | The provider or the cluster does not answer: the address stays |
 | The provider is the truth | The holder reads where the address points and moves it only when that differs |
 | The entry follows | The border holds the entry (`edge-entry hold`, again every tick) while the provider points at it, and releases it when the lock says it points elsewhere. Before its own move it stages the entry (`edge-entry stage`: a longer AS path), so the old holder keeps the replies until the provider confirms. A failed move of one address keeps the entry while another address points here |
