@@ -157,7 +157,7 @@ fabric, but not the WAN to the fabric.
 - A kube node of a site (`specs/site.md` §6.1, D178) has no fabric
   link and filters the link where a forged sender arrives. `hcloud`:
   the public link; deny as above plus every node's /64 (D232: a node's IPv6
-  arrives on the nodes' WireGuard link, D259). `lan`: the node link, with
+  arrives on the nodes' WireGuard link, D260). `lan`: the node link, with
   the other members' addresses and the pod ranges in its allow set, so
   what is left there is the own-address rule: no link of a LAN has
   true senders.

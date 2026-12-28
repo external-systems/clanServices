@@ -310,7 +310,7 @@
       inherit exports instanceName roles settings factsOf;
       machineName = machine.name;
     };
-    # specs/site.md §4.3 (D259): this node's link to the other nodes of
+    # specs/site.md §4.3 (D260): this node's link to the other nodes of
     # an `hcloud` site, for IPv6. null on any other machine.
     link6 =
       if !hcloud || !isNode || settings.links.public == null

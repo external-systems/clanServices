@@ -457,7 +457,7 @@ in {
         verdict("IO08 the entry machine reaches none of its pods", set(shut.values()) == {"000"}, str(shut))
         reached = {a: reach(a) for a in pods("tenant")}
         # the entry machine is no node of the site: it has no part in
-        # the nodes' link for IPv6 (D232, D259)
+        # the nodes' link for IPv6 (D232, D260)
         control("IO08 it reaches those of the other, by IPv4 alone", all((status == "200") == (":" not in a) for a, status in reached.items()), str(reached))
 
     with subtest("what the admission rules refuse"):

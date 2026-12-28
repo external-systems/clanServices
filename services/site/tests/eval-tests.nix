@@ -516,7 +516,7 @@
   linkedAlpha = configOf twoSites "alpha";
   linkedBeta = configOf twoSites "beta";
   # a fixture key: what the other site's gateways hold in public
-  # the nodes' link of an `hcloud` site (D259) and a node's key on it
+  # the nodes' link of an `hcloud` site (D260) and a node's key on it
   nodeLink = instance: "sn-${builtins.substring 0 8 (builtins.hashString "sha256" instance)}";
   nodeKeyOf = instance: name: lib.trim (builtins.readFile (../../k3s/tests/fixtures/vars/per-machine + "/${name}/site-node-${instance}-key/publickey/value"));
   keyOf = name: lib.trim (builtins.readFile (../../k3s/tests/fixtures/vars/shared + "/site-gateway-${name}-key/publickey/value"));
@@ -636,7 +636,7 @@ in {
     };
   };
 
-  # D259: a border's own pods leave by the self link, but not toward the
+  # D260: a border's own pods leave by the self link, but not toward the
   # other nodes and their pods: those lie behind the nodes' link.
   test_hcloudEdgeNodeLink = {
     expr = let
@@ -767,7 +767,7 @@ in {
         kind = "lan";
         role = "node";
         prefix6 = null;
-        # the kernel's own link is `hcloud`'s only (D259)
+        # the kernel's own link is `hcloud`'s only (D260)
         nodeLink6 = null;
         # no gateway, no linked site (§5)
         gatewayLinks = [];
@@ -1319,7 +1319,7 @@ in {
         kind = "hcloud";
         role = "node";
         prefix6 = "2001:db8:11::/64";
-        # the link to the other nodes, for IPv6 (D259)
+        # the link to the other nodes, for IPv6 (D260)
         nodeLink6 = {
           name = nodeLink "home";
           port = 51819;
@@ -1351,7 +1351,7 @@ in {
     };
   };
 
-  # D259: the link admits, and is routed, exactly the other nodes'
+  # D260: the link admits, and is routed, exactly the other nodes'
   # addresses and IPv6 pod blocks; it dials the private address. A host
   # of the site, a site's only node and a `lan` site have none.
   test_hcloudNodeLink = {

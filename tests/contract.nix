@@ -58,7 +58,7 @@
     "lib/kube-cluster/tests/vm/native-hostile-hcloud.nix" = {
       "D178" = ["NH01" "NH02" "NH03" "NH04" "NH05" "NH06" "NH07" "NH08" "NH09" "NH10" "NH11" "NH13" "NH14" "NH15"];
       "D232" = ["NH12"];
-      "D259" = ["NH16" "NH17"];
+      "D260" = ["NH16" "NH17"];
     };
     "lib/kube-cluster/tests/vm/data-plane.nix" = {
       "DP-K28" = ["K100" "K101" "K102" "K103"];
@@ -141,10 +141,11 @@
       "D258" = ["IG33"];
     };
     "services/mdmesh/tests/vm/default.nix" = {
-      "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12"];
+      "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12" "MD13"];
     };
     "services/ingress/tests/vm/crowdsec.nix" = {
       "D187" = ["IC01" "IC02" "IC03" "IC04" "IC05" "IC06" "IC07" "IC08" "IC10" "IC12"];
+      "D259" = ["IC17" "IC18" "IC19" "IC20"];
       "D195" = ["IC09" "IC11" "IC13" "IC14" "IC15" "IC16"];
     };
     "services/ingress/tests/vm/cluster-logs.nix" = {

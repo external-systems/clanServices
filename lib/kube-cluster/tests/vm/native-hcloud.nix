@@ -26,7 +26,7 @@
 #     second write and a write to another Node; the unit refuses a Node
 #     that holds other blocks);
 #   - Cilium routes natively; the only link of a tunnel kind is the
-#     nodes' WireGuard link for IPv6 (D259), which is no Cilium device;
+#     nodes' WireGuard link for IPv6 (D260), which is no Cilium device;
 #     no node holds a route to another node's IPv4 block (the provider
 #     routes);
 #   - a pod reaches the pod on every other node with its own address: on
@@ -84,7 +84,7 @@
   # cilium.id 1: the derived IPv4 pod range, inside the network
   podRange4 = "10.1.0.0/16";
   privateMtu = 1450;
-  # the nodes' link for IPv6 (D259): the private card less 60, and pods
+  # the nodes' link for IPv6 (D260): the private card less 60, and pods
   # are 16 under it (DP-F16)
   nodeLink = "sn-${builtins.substring 0 8 (builtins.hashString "sha256" "cloud")}";
   nodeLinkPort = 51819;
@@ -720,7 +720,7 @@ in {
                         route = json.loads(node.succeed(f"ip -j route get {priv4[other]}"))[0]
                         check(route.get("gateway") == "${privateGateway}" and route.get("dev") == "eth2", f"{node.name} reaches {other}'s private address through the provider's gateway", f"{route}")
                         route = json.loads(node.succeed(f"ip -j -6 route get {pub6[other]}"))[0]
-                        check(route.get("dev") == "${nodeLink}" and route.get("prefsrc") == pub6[node.name], f"{node.name} reaches {other}'s public IPv6 address through the nodes' link, with its own as the source (D259)", f"{route}")
+                        check(route.get("dev") == "${nodeLink}" and route.get("prefsrc") == pub6[node.name], f"{node.name} reaches {other}'s public IPv6 address through the nodes' link, with its own as the source (D260)", f"{route}")
                         node.wait_until_succeeds(f"ping -6 -c 2 -W 2 {pub6[other]}", timeout=120)
                     # the public card is for the internet
                     node.wait_until_succeeds(f"ping -6 -c 2 -W 2 {C6}", timeout=120)
@@ -790,7 +790,7 @@ in {
                 check(pod_blocks() == wanted, "the blocks are unchanged after the refused writes")
             print("NATIVE_HCLOUD_POD_BLOCKS_OK")
 
-        with subtest("no fabric, no routing daemon, one link of a tunnel kind (D259): Cilium routes natively, the provider carries the IPv4 blocks"):
+        with subtest("no fabric, no routing daemon, one link of a tunnel kind (D260): Cilium routes natively, the provider carries the IPv4 blocks"):
             config = json.loads(alpha.succeed(f"{KUBECTL} get configmap -n kube-system cilium-config -o json"))["data"]
             with soft_checks("native routing") as check:
                 for key, expected in [("routing-mode", "native"), ("ipam", "kubernetes"), ("auto-direct-node-routes", "false"), ("devices", "eth1 eth2"), ("direct-routing-device", "eth2"), ("enable-ipv4-masquerade", "true"), ("enable-ipv6-masquerade", "false"), ("mtu", "${toString podMtu}")]:
@@ -824,7 +824,7 @@ in {
                 check(found == [("tvx0", "vxlan")], "control: the detector finds a vxlan link made on the client", f"{found}")
             print("NATIVE_HCLOUD_NO_TUNNEL_OK")
 
-        with subtest("a pod reaches the pod on every other node: on IPv4 through the provider's route, on IPv6 through the nodes' link (D259)"):
+        with subtest("a pod reaches the pod on every other node: on IPv4 through the provider's route, on IPv6 through the nodes' link (D260)"):
             alpha.succeed(f"{KUBECTL} apply -f /etc/native-hcloud/workload.json")
             web = wait_for_pods("web")
             opened = wait_for_pods("open")
@@ -898,7 +898,7 @@ in {
             provider_forget()
             print("NATIVE_HCLOUD_ROUTE_OK")
 
-        with subtest("a dual-stack Service answers a pod on every node, on both families, through backends on other nodes (D259)"):
+        with subtest("a dual-stack Service answers a pod on every node, on both families, through backends on other nodes (D260)"):
             service = json.loads(alpha.succeed(f"{KUBECTL} get service web -o json"))["spec"]
             cluster_ips = service["clusterIPs"]
             empty_ips = json.loads(alpha.succeed(f"{KUBECTL} get service empty -o json"))["spec"]["clusterIPs"]

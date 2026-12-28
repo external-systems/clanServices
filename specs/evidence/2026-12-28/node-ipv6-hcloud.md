@@ -1,4 +1,4 @@
-# IPv6 between nodes in WireGuard, on real Hetzner Cloud servers (D259)
+# IPv6 between nodes in WireGuard, on real Hetzner Cloud servers (D260)
 
 2026-12-28. A k3s cluster of three servers, each server, border and
 backend, on a site of kind `hcloud`; Cilium 1.20.5, native routing,

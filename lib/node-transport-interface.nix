@@ -92,7 +92,7 @@ in {
                 };
               });
               default = null;
-              description = "Kind `hcloud`: the WireGuard link that carries IPv6 between the nodes over the private network (specs/site.md §4.3, D259). No public link and no Cilium device. null on a `lan` site, on a host and on a site's only node.";
+              description = "Kind `hcloud`: the WireGuard link that carries IPv6 between the nodes over the private network (specs/site.md §4.3, D260). No public link and no Cilium device. null on a `lan` site, on a host and on a site's only node.";
             };
             gatewayLinks = lib.mkOption {
               type = t.listOf t.str;

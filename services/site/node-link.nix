@@ -1,4 +1,4 @@
-# IPv6 between the nodes of an `hcloud` site (specs/site.md §4.3, D259).
+# IPv6 between the nodes of an `hcloud` site (specs/site.md §4.3, D260).
 #
 # The provider's private network carries IPv4 only, and a node's IPv6
 # address and its pods' are public: on the public card the internet can

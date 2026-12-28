@@ -15,6 +15,8 @@ D212). Status words: `planned`, `built`, `proven`
   instance (`specs/ingress.md` §7.6) holds the hostname and the
   certificate.
 - One instance per machine: upstream's edge expects fixed names.
+- The containers' bridge, `mdmesh0`, is claimed in the ownership registry
+  (`specs/netif.md` N6): netif never removes it.
 - Off on purpose: the one-click updates (they need the container
   engine's socket), Cloudflare Tunnel, SMTP.
 
@@ -75,6 +77,7 @@ entry on another machine, with podman:
 | MD09 | An upload that takes longer than Traefik's default 60 s |
 | MD10 | A device's wake socket, quiet for over a minute, still delivers |
 | MD11, MD12 | A restart keeps the data; `mdmesh-reset` starts over |
+| MD13 | A netif apply keeps the containers' bridge (control: without the claim it would go) |
 
 Not proven: docker as the container backend, a real device, a socket
 quiet for an hour.

@@ -430,7 +430,7 @@
       pods = siteFactsOf (site: site.remote.pods or []);
     };
     # The links the kernel forwards on, never a Cilium device: a
-    # gateway's to other sites, and the nodes' for IPv6 (D259).
+    # gateway's to other sites, and the nodes' for IPv6 (D260).
     siteKernelLinks = siteFactsOf (site: (site.gatewayLinks or []) ++ lib.optional ((site.nodeLink6 or null) != null) site.nodeLink6.name);
     siteInsideRanges = lib.optionals nodeWritesBlocks (
       lib.unique (lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts))
@@ -744,7 +744,7 @@
                 v6 = nonNull [endpoint.address.ipv6];
               };
             }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints)
-            # D259: the other nodes dial this node's link for IPv6, on
+            # D260: the other nodes dial this node's link for IPv6, on
             # its private address: the link's own packets are IPv4
             ++ lib.optional (ownNodeLink6 != null) {
               name = "node-ipv6";
@@ -799,7 +799,7 @@
       # specs/site.md §6: in an `hcloud` site a family's true senders
       # arrive on one link only. IPv4 members and pods are true on the
       # node link (the provider's source check), IPv6 ones on the nodes'
-      # WireGuard link (their key, D259). A member or a pod as a source
+      # WireGuard link (their key, D260). A member or a pod as a source
       # on the public card is no member. null: every transport link for
       # both families (a fabric, a `lan` site).
       nodeLink =
@@ -924,7 +924,7 @@
       #     stated limit, D170).
       #   - `hcloud`: the public link. Nodes and pods speak to each other
       #     on the node link by IPv4 and on the nodes' WireGuard link by
-      #     IPv6 (D259), so no sender on the public card is a node or a
+      #     IPv6 (D260), so no sender on the public card is a node or a
       #     pod: every node's /64 is dropped, and with it the internet
       #     that forges one (D232). The node link is the provider's to
       #     check; a sender on the WireGuard link is proven by its key.
@@ -1002,7 +1002,7 @@
           # (specs/edge-ecmp.md §4 item 1, D173).
           # Not a gateway's link to another site either: the kernel
           # forwards there, judged by the site's own table
-          # (specs/site.md §5), nor the nodes' link for IPv6 (D259).
+          # (specs/site.md §5), nor the nodes' link for IPv6 (D260).
           # Their MTU still counts (`mtu` below).
           interfaces = lib.unique (
             lib.subtractLists (edgeUplinks ++ siteKernelLinks) (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))

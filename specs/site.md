@@ -225,7 +225,7 @@ Addresses and MTU are netif's; pod ranges are the cluster's.
 - The provider id and the kubelet's external mode come with the
   cluster's provider (D154), not with the site.
 
-### 4.3 IPv6 between the nodes of an `hcloud` site (D259)
+### 4.3 IPv6 between the nodes of an `hcloud` site (D260)
 
 The provider's private network carries IPv4 only. A node's IPv6 address
 and its pods' are public, and on the public card the internet can claim
@@ -360,7 +360,7 @@ Stated limits:
 
 - Nodes and pods of an `hcloud` site speak to each other on
   `links.node` by IPv4, and by IPv6 on the nodes' WireGuard link over
-  it (§4.3, D259). On `links.public` nobody is a node or a pod (D232).
+  it (§4.3, D260). On `links.public` nobody is a node or a pod (D232).
   So:
   - pods, dual-stack Services and the cluster's own public addresses
     work on both families from every node;
@@ -498,7 +498,7 @@ Stated limits:
 - An ICMP error about a long-lived UDP flow gets the verdict of a new
   sender: Cilium makes the entry that ties the two when the flow
   starts, and does not renew it with the flow. Seen on an `edge`
-  tunnel (2026-12-28, also without D259): the "port unreachable" of a
+  tunnel (2026-12-28, also without D260): the "port unreachable" of a
   border whose BFD daemon restarts. BFD finds the peer down by its own
   timer, so nothing depends on that packet.
 - From `audit` to `enforce`: read the audit verdicts of a full cycle of
@@ -511,7 +511,7 @@ Stated limits:
 | --- | --- |
 | An outsider's scan finds no port of a node, both families | Proven for both kinds: a machine of the LAN (`lan`); the internet on both families and a machine of the private network (`hcloud`) |
 | An outsider reaches no pod and no ClusterIP through a node | Proven: with a route (`lan`), at the pods' public addresses and from the private network (`hcloud`). A ClusterIP from the internet is not applicable: no route leads there |
-| Forged member and pod sources on a Cilium device reach no pod (DP-S1) | `hcloud`: proven: the private network, IPv4 pods and every node's /64 (D232); on the nodes' link a node can name only itself and its own pods (D259). `lan`: NOT held, the limit of a LAN (D170) |
+| Forged member and pod sources on a Cilium device reach no pod (DP-S1) | `hcloud`: proven: the private network, IPv4 pods and every node's /64 (D232); on the nodes' link a node can name only itself and its own pods (D260). `lan`: NOT held, the limit of a LAN (D170) |
 | A forged source equal to the node's own address reaches no pod (R2) | Proven for both kinds, with the control |
 | The source filter detached is back within seconds (DP-S5) | The same code (the verifier); the `lan` suite sees it come back in its control. Not timed again |
 | A pod reaches the API and nothing else of a node; no data without a credential | The same matrix and the same code; the site suites prove the allowed half (a pod at the API, at Hubble's port) and not the refused half again |
@@ -578,7 +578,7 @@ site's.
 | --- | --- | --- |
 | `site` (nix-unit) | the exports of both kinds, the checks of §7 that are `built`, the rule of a node's own blocks, a cluster's rendered bundle and distro flags on a site of each kind. `built` | nothing |
 | `k3s-native-lan` | `proven`. Three nodes and a machine that is no node on one dual-stack LAN: every node Ready on its LAN addresses; no tunnel link, no FRR, native routing; one block per family per node from the allocator and direct node routes to them; pods across nodes on both families with their own address, the packet on the LAN with the pod addresses in its outer header; a dual-stack Service through backends on other nodes; a pod behind its node toward a machine that is no node, both families; that machine kept off pods and off the nodes' Kubernetes ports; an IfState reapply keeps the pod routes; a node's reboot keeps its blocks. Each with a control | the probe of 2026-12-19 (`specs/evidence/2026-12-19/native-probe.md`) |
-| `k3s-native-hcloud` | `proven`. Three servers against a stand-in provider (a routed private network without IPv6 and with MTU 1450, a source check by sender, a routed /64 per node, a client on the internet): every node Ready on its private IPv4 and public IPv6 address with exactly the two blocks the rule gives, written by itself; no other tunnel link, no FRR, no IPv4 route between nodes; pods across nodes on IPv4 through the provider's route (dropped and counted without it) and on IPv6 inside the nodes' WireGuard link (D259), with no such packet on a card; a dual-stack Service on both families; a pod behind its node's public IPv4 address and with its own IPv6 address toward the internet; a pod's public address closed to the internet unless the pod is opened; forged sources dropped by the provider on both cards; the MTU; an IfState reapply; a node's reboot. Each with a control. Not in it: a late node, the guards under attack (step 4) | the probe of 2026-12-23 |
+| `k3s-native-hcloud` | `proven`. Three servers against a stand-in provider (a routed private network without IPv6 and with MTU 1450, a source check by sender, a routed /64 per node, a client on the internet): every node Ready on its private IPv4 and public IPv6 address with exactly the two blocks the rule gives, written by itself; no other tunnel link, no FRR, no IPv4 route between nodes; pods across nodes on IPv4 through the provider's route (dropped and counted without it) and on IPv6 inside the nodes' WireGuard link (D260), with no such packet on a card; a dual-stack Service on both families; a pod behind its node's public IPv4 address and with its own IPv6 address toward the internet; a pod's public address closed to the internet unless the pod is opened; forged sources dropped by the provider on both cards; the MTU; an IfState reapply; a node's reboot. Each with a control. Not in it: a late node, the guards under attack (step 4) | the probe of 2026-12-23 |
 | `k3s-native-hostile-lan` | `proven`. A server, an agent and a machine of the same LAN that is no member and forges addresses: the source filter first on the node link and the host policy in audit mode on every node, with no audit verdict for the cluster's own flows; no port of a node open to that machine on either family (a port opened on purpose is found) and an audit verdict for what nftables drops; with a route to them no pod and no ClusterIP (an opened pod answers; the destination guard counts); a NodePort Service refused; a frame with a node's own address dropped and counted (it reaches the pod without the filter). The limits of §6.1 are asserted as they are | `k3s-native-lan`, `k3s-hostile` |
 | `k3s-native-hostile-hcloud` | `proven` against the stand-in provider. Three servers, a client on the internet and a server of the private network that is no node: the rendered guards; no port of the matrix open on a public address, IPv4 or IPv6; the host policy in `audit` (a wrong policy logs audit verdicts and drops nothing), in `enforce` (the cluster's flows work; a port open in nftables is dropped by Cilium) and across an agent restart; the pod gate at the pods' public addresses, default closed; forged sources on the public card dropped and counted by the filter, by entry; the machine of the private network kept off node ports and pods | `k3s-native-hcloud`, `k3s-hostile` |
 | `k3s-native-edge` | `proven` against the stand-in provider. Three servers that are each k3s server, edge border and edge backend (D150), a floating address per family moved by `floating-ip`, a client on the internet. The entry spread over the three servers on both families with the client's own address; the entry follows the ready pods; pod egress; the D173 port closure on the public link; the gate policy; the host policy in `audit` and `enforce` with BGP and BFD up; a drain move, a backend's death and the holder's death with the loss measured (`specs/edge-ecmp.md` §12). Each with a control | `k3s-native-hcloud`, `k3s-edge`, `floating-ip` |
@@ -675,7 +675,7 @@ Not proven by the probe of 2026-12-23
 | The checks of §7 marked `built` | `built` | nix-unit `site` |
 | Kind `hcloud`, the roles `node` and `host`: the export from both netif links | `proven` (`node`, k3s); `built` (`host`) | `k3s-native-hcloud` (`K3S_NATIVE_HCLOUD_OK`); `test_hcloudExportNode`, `test_hcloudExportHost` |
 | A node writes its own two pod blocks; no allocator (D148, D170, D177) | `proven` (k3s, static nodes) | `k3s-native-hcloud` (`NATIVE_HCLOUD_POD_BLOCKS_OK`, `NATIVE_HCLOUD_REBOOT_OK`); `test_podBlockRule`, `test_hcloudPodBlocksUnit`, `test_hcloudKubeDistroConfig` |
-| Pods across nodes in an `hcloud` site: IPv4 by the provider's route per node, no direct node routes; IPv6 in the nodes' WireGuard link (D259) | `proven` against the stand-in | `k3s-native-hcloud` (`NATIVE_HCLOUD_PODS_OK`, `NATIVE_HCLOUD_ROUTE_OK`, `NATIVE_HCLOUD_SERVICE_OK`); `test_hcloudKubeCilium` |
+| Pods across nodes in an `hcloud` site: IPv4 by the provider's route per node, no direct node routes; IPv6 in the nodes' WireGuard link (D260) | `proven` against the stand-in | `k3s-native-hcloud` (`NATIVE_HCLOUD_PODS_OK`, `NATIVE_HCLOUD_ROUTE_OK`, `NATIVE_HCLOUD_SERVICE_OK`); `test_hcloudKubeCilium` |
 | Pod egress of an `hcloud` site: IPv4 behind the node's public address, IPv6 with the pod's own | `proven` against the stand-in | `k3s-native-hcloud` (`NATIVE_HCLOUD_EGRESS_OK`); `test_hcloudKubeMasquerade` |
 | A pod's public IPv6 address is closed to the internet unless the pod is opened (D132, the cluster's guard policy) | `proven` against the stand-in, one client | `k3s-native-hcloud` (`NATIVE_HCLOUD_OUTSIDE_OK`); under attack `k3s-native-hostile-hcloud` (`NATIVE_HOSTILE_HCLOUD_GATE_OK`) |
 | Sender truth of an `hcloud` site (§6) | `proven` for the stand-in's check only: the provider's own check is a field cycle's | `k3s-native-hcloud` (`NATIVE_HCLOUD_SENDER_TRUTH_OK`) |

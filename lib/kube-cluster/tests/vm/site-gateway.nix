@@ -110,7 +110,7 @@
   # TCP segment is the link less 40.
   linkMtu = 1420;
   podMtu = 1404;
-  # the cloud site's smallest link is its nodes' own for IPv6 (D259):
+  # the cloud site's smallest link is its nodes' own for IPv6 (D260):
   # the private card less 60
   cloudPodMtu = 1374;
   nodeLink = "sn-${builtins.substring 0 8 (builtins.hashString "sha256" "cloud")}";
@@ -1030,7 +1030,7 @@ in {
                 for name in WEST:
                     node = by_name[name]
                     links = sorted(link["ifname"] for link in json.loads(node.succeed("ip -d -j link show")) if link.get("linkinfo", {}).get("info_kind") == "wireguard")
-                    check(links == sorted([LINK["west"], "${nodeLink}"]), f"{name} holds exactly two WireGuard links: to the other site, and to its own site's nodes for IPv6 (D259)", f"{links}")
+                    check(links == sorted([LINK["west"], "${nodeLink}"]), f"{name} holds exactly two WireGuard links: to the other site, and to its own site's nodes for IPv6 (D260)", f"{links}")
                     check(node.succeed(f"cat /sys/class/net/{LINK['west']}/mtu").strip() == "${toString linkMtu}", f"{name}: the link's MTU is ${toString linkMtu}")
                     peers = node.succeed(f"wg show {LINK['west']} allowed-ips").split("\t", 1)[1].split()
                     check(sorted(peers) == sorted([f"{address}/32" for address in lan4.values()] + [EAST_PODS]), f"{name}: the link admits the other site's nodes and pods, IPv4 only", f"{peers}")

@@ -1301,7 +1301,7 @@ in {
                 assert_ifstate_noop(node)
             print("${marker}_EGRESS_OK")
 
-        with subtest("a pod reaches the cluster's own public addresses, both families, through a pod of another server too (D259)"):
+        with subtest("a pod reaches the cluster's own public addresses, both families, through a pod of another server too (D260)"):
             names = {pod["name"]: node for node, pod in web.items()}
             with soft_checks("own public addresses") as check:
                 for source in sorted(web):

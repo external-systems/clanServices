@@ -535,7 +535,7 @@
       ++ lib.concatMap (cluster: builtins.filter (value: value != null) [cluster.podCIDRv4 cluster.podCIDRv6 cluster.serviceCIDRv4 cluster.serviceCIDRv6]) clusters
       ++ fabricOrigins
       # the other nodes of this machine's own `hcloud` site and their IPv6
-      # pods (D259): they lie behind the nodes' link, never the uplink
+      # pods (D260): they lie behind the nodes' link, never the uplink
       ++ ownNodeRanges6
       ++ tunnelRanges
       ++ anchorRanges

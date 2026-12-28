@@ -69,7 +69,7 @@
   # cilium.id 1: the derived IPv4 pod range, inside the network
   podRange4 = "10.1.0.0/16";
   privateMtu = 1450;
-  # the nodes' link for IPv6 (D259)
+  # the nodes' link for IPv6 (D260)
   nodeLink = "sn-${builtins.substring 0 8 (builtins.hashString "sha256" "cloud")}";
   # 16 under the private card (DP-F16)
 
@@ -1010,7 +1010,7 @@ in {
                     rows4 = [line for line in rules if "ip saddr" in line and "dport" in line and "accept" in line]
                     rows6 = [line for line in rules if "ip6 saddr" in line and "dport" in line and "accept" in line]
                     check(rows4 and all('"eth2"' in line and '"eth1"' not in line for line in rows4), f"{name}: every IPv4 row of the matrix names the private card and not the public one", f"{len(rows4)} rows")
-                    check(rows6 and all('"${nodeLink}"' in line and '"eth1"' not in line and '"eth2"' not in line for line in rows6), f"{name}: every IPv6 row of the matrix names the nodes' link and no card (D259)", f"{len(rows6)} rows")
+                    check(rows6 and all('"${nodeLink}"' in line and '"eth1"' not in line and '"eth2"' not in line for line in rows6), f"{name}: every IPv6 row of the matrix names the nodes' link and no card (D260)", f"{len(rows6)} rows")
                     config = node.succeed("systemctl cat clan-source-filter.service | grep -o '/nix/store/[^ ]*clan-source-filter.json' | head -n1").strip()
                     sets = json.loads(node.succeed(f"cat {config}"))
                     check(sets["links"] == ["eth1"], f"{name}: the source filter is on the public card", f"{sets['links']}")
@@ -1254,7 +1254,7 @@ in {
                 for source, entry, what in private:
                     check(verdict(f"NH11d {what} ({source}) on the public card is dropped and counted", rose.get(entry, 0) >= 3, f"{entry} +{rose.get(entry, 0)}"), f"{what} ({source}) on the public card is dropped and counted", f"{entry} +{rose.get(entry, 0)}")
                 check(verdict("NH09d the client's own source does not reach the closed pod (the gate)", from_source(at_pod, C6) == 0), "the client's own source does not reach the closed pod (the gate)")
-                # D232, D259: nodes speak to each other on the private
+                # D232, D260: nodes speak to each other on the private
                 # card, IPv6 inside WireGuard, so no true sender on the
                 # public card has a node's /64. The
                 # internet has no source check.
@@ -1277,7 +1277,7 @@ in {
                 check(back is not None, "the guard verifier attaches the filter again", f"after {back} s")
             print("NATIVE_HOSTILE_HCLOUD_FORGED_OK")
 
-        with subtest("the nodes' link for IPv6: a node that holds a key cannot name another node or its pods, and a machine without a key gets no answer (D259)"):
+        with subtest("the nodes' link for IPv6: a node that holds a key cannot name another node or its pods, and a machine without a key gets no answer (D260)"):
             target = opened["alpha"]["v6"]
             true_pod = str(ipaddress.ip_network(blocks["gamma"][1])[0x7777])
             false_sources = [pub6["beta"], web["beta"]["v6"], str(ipaddress.ip_network(net6["gamma"])[0x99])]

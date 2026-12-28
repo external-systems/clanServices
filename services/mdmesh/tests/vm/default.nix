@@ -252,6 +252,18 @@ in {
         client.wait_until_succeeds("grep commands /tmp/wake", timeout=15)
         fact("MD10 a wake socket quiet for over a minute still delivers", early == "", client.succeed("cat /tmp/wake").strip())
 
+    with subtest("netif leaves the containers' bridge alone"):
+        # the same configuration without the claim
+        server.succeed("grep -v mdmesh0 /etc/ifstate/ifstate.yaml > /tmp/unclaimed.yaml")
+        bare = server.execute("netif-preview /tmp/unclaimed.yaml")[1]
+        control("MD13 without the claim an apply would remove the bridge", "mdmesh0" in bare, bare.strip()[-200:])
+        index = server.succeed("cat /sys/class/net/mdmesh0/ifindex")
+        code, preview = server.execute("netif-preview")
+        server.succeed("systemctl restart ifstate.service && systemctl start netif-drift.service")
+        same = server.execute("cat /sys/class/net/mdmesh0/ifindex")[1] == index
+        served = client.execute(f"curl -sf --max-time 10 {SITE}/healthz")[1].strip()
+        verdict("MD13 an apply keeps the bridge, and the site answers", code == 0 and same and served == "ok", f"{preview.strip()[-200:]}; same link: {same}; {served}")
+
     with subtest("a restart keeps the data, a reset does not"):
         server.succeed("systemctl restart podman-mdmesh-server.service")
         server.wait_until_succeeds("journalctl -u mdmesh-seed.service | grep 'database already seeded' >/dev/null", timeout=240)
