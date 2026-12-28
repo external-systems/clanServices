@@ -739,12 +739,22 @@ in {
             print("EDGE_SMALL_HOP_OK")
 
         with subtest("DP-F24: a staged entry draws no replies; the entry moves to another border with few failed requests"):
+            # Cilium looks the reply's route up without ports, so one backend
+            # sends all replies to one client by one border: with a single
+            # client two backends miss the wrong border in 1 run of 4
+            clients = [f"198.51.100.{n}" for n in range(100, 116)]
+            provider.succeed(" && ".join(f"ip addr add {client}/32 dev lo" for client in clients))
+
             def reply_round():
-                """30 requests: (the provider's drops of replies from the
-                wrong border, the requests that failed)."""
+                """Four requests from each of 16 clients, the clients side by
+                side: (the provider's drops of replies from the wrong border,
+                the requests that failed)."""
                 before = drops(provider, "inet spoof", "spoofed entry")
-                served = by_node(requests(URL4, 30, C4))
-                return drops(provider, "inet spoof", "spoofed entry") - before, served.get("FAILED", 0)
+                codes = provider.succeed(
+                    f"for c in {' '.join(clients)}; do (for i in 1 2 3 4; do curl -s -m 3 -o /dev/null -w '%{{http_code}}\\n' --interface $c {URL4}/hostname || true; done) & done; wait"
+                ).split()
+                assert len(codes) == 64, f"{len(codes)} answers for 64 requests: {codes}"
+                return drops(provider, "inet spoof", "spoofed entry") - before, sum(code != "200" for code in codes)
 
             # the new holder stages the entry while the provider still
             # routes it to alpha: beta learns it, with the longer path

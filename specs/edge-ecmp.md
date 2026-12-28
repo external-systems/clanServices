@@ -178,7 +178,11 @@ the old holder withdraws: every backend's entry table follows (run E4:
 stage, two borders announce the anchor for the whole switch and the
 backends' ECMP sends about half of the replies to the border the
 provider does not route the entry to (90 to 110 s on Robot; review
-2026-12-08 C1).
+2026-12-08 C1). The choice is per client and backend, not per
+connection: Cilium's route lookup carries no ports (`bpf/lib/fib.h`,
+1.20), so one client may lose everything while another loses nothing
+(on three real servers, 2026-12-27: of 12 clients with 24 connections
+each, 2 lost all, 3 none, 7 some). E14 therefore asks from 16 clients.
 
 ## 6. Safety rules that stay
 
