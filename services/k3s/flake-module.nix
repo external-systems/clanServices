@@ -172,6 +172,23 @@ in rec {
             };
         };
     };
+    # The same with `spread = "local-first"` (D251).
+    k3s-native-edge-local-first = {
+      imports = [(import ./tests/vm/native-edge-local-first.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) netif site edge floating-ip;};
+          exportInterfaces =
+            clan.exportInterfaces
+            // {
+              netif = ../netif/netif-interface.nix;
+              edge = ../edge/edge-interface.nix;
+              floating_ip = ../floating-ip/floating-ip-interface.nix;
+              site_gateway = ../../lib/site-gateway-interface.nix;
+            };
+        };
+    };
     # Two clusters on two sites, linked by their gateways (specs/site.md
     # §5, §9, §10 step 6): an `hcloud` site whose holder is named by a
     # Lease, a `lan` site with one gateway, one WireGuard link, IPv4.

@@ -131,6 +131,14 @@ proposed, each held as a prototype):
     the self link are non-fabric Cilium devices. The round-2 prototype
     reads an Ethernet header; a WireGuard link has none. The filter must
     read the source address relative to the network header (run G9).
+16. **Which backend (D251):** `spread` on the border role. `even`, the
+    default: equal paths. `local-first`: the routes of the border's own
+    self link get local preference 200, so its own ready pod takes every
+    connection, over no tunnel. With no ready pod its route is gone and
+    the other backends share. A drain sets the preference to 0. No
+    weight: it would outlive a drain. The price: connections move when
+    the holder's pod goes and when it comes back, and TLS and the
+    proxy's work stay on one server. Suite `k3s-native-edge-local-first`.
 
 ## 5. The return path (proven: runs E9 to E18; Cilium source and PR 26638)
 
@@ -170,7 +178,11 @@ the old holder withdraws: every backend's entry table follows (run E4:
 stage, two borders announce the anchor for the whole switch and the
 backends' ECMP sends about half of the replies to the border the
 provider does not route the entry to (90 to 110 s on Robot; review
-2026-12-08 C1).
+2026-12-08 C1). The choice is per client and backend, not per
+connection: Cilium's route lookup carries no ports (`bpf/lib/fib.h`,
+1.20), so one client may lose everything while another loses nothing
+(on three real servers, 2026-12-27: of 12 clients with 24 connections
+each, 2 lost all, 3 none, 7 some). E14 therefore asks from 16 clients.
 
 ## 6. Safety rules that stay
 
