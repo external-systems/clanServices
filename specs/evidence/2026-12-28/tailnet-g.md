@@ -46,7 +46,9 @@ MTU 1360. Final code, four runs: VXLAN twice, Geneve and native once each.
 | A backend out and back in, 30 of 30 per family | yes | yes | yes |
 | Requests lost when the entry moves | 6, 6 | 6 | 5 |
 
-So G does not depend on the Cilium mode.
+So the packet path of G does not depend on the Cilium mode. The spread is the
+kernel's ECMP over a nexthop group that the test script wrote by hand: no BGP
+ran in this probe.
 
 Learned:
 

@@ -18,9 +18,50 @@
       (`specs/evidence/2026-12-28/tailnet-g.md`).
 - [ ] Probe G, the rest: routes from BGP, a sudden death of a node, an entry
       on a cluster node, a working relay, then real servers with speed.
+- [ ] Native against tunnel mode on real servers: speed, CPU, load. The owner
+      decides Q5 from these numbers.
 - [ ] The other probes of "Steps", in that order.
 - [ ] Round 2 of the questions.
 - [ ] The new spec, the keep/change/delete list, the build order.
+
+## Where the last session stopped (2026-12-28)
+
+**Proven, in VMs only:** the packet path of G. The entry machine's kernel
+spreads connections over three next hops (ECMP) through one GRE device, and
+the pods see the client's address.
+
+**Not proven: the automatic part.** The probe's script wrote the three next
+hops by hand, in place of BGP. ECMP is the kernel's work; BGP only tells it
+which next hops exist. Still open:
+
+1. **BGP over the tailnet.** Cilium on each worker announces the Service
+   address to FRR on the entry, and FRR writes the route over `g0`. Questions:
+   - FRR must accept workers it does not know by name (a listen range on the
+     tailnet range, with a password or the policy as the guard).
+   - The next hop must resolve over `g0`, not over `tailscale0`. IPv4: the
+     worker's tailnet address. IPv6: `::a.b.c.d`, which a route-map would have
+     to set.
+   - If FRR cannot do that, a small program reads its routes and writes the
+     nexthop group.
+2. **The neighbour entry.** The entry machine needs, per worker and family,
+   `ip neigh replace <tailnet address> lladdr <tailnet IPv4> dev g0 nud
+   permanent`, or it sends the tunnel packets to itself. The probe sets it by
+   hand. In the design a small service must add it when a worker joins and
+   remove it when it leaves, so no deploy is needed.
+3. **A node that dies without notice** (BFD), and an elastic worker that joins
+   and leaves while traffic flows.
+4. **An entry on a cluster node.** The probe's entries ran no Cilium.
+5. **A working DERP relay in the lab.** An idle worker needed about 6 s to
+   answer, and a move of the entry lost 5 or 6 requests. The missing relay is
+   the suspect, not shown.
+6. Then the real servers, with speed and CPU, native against tunnel.
+
+**How to run the probes:** `specs/evidence/2026-12-28/tailnet-probes/`, copied
+to a machine with KVM and about 16 GiB free for each run (three or four ran at
+once on 36 threads and 125 GiB):
+`./run g-cilium.nix 'mode = "vxlan"; run = 1;'`, about 5 minutes. `mode` is
+`native`, `vxlan` or `geneve`; `stopEarly = true;` ends after the Service test.
+Findings are printed, the full log is beside the script.
 
 **Verdict: worth doing.** Elastic nodes, remote workers and multi-cloud get much simpler. Two things do not go away: ECMP from a border to many nodes does not work over the tailnet by itself, and same-site traffic gets slower. No service code is written in this plan.
 
@@ -126,8 +167,8 @@
 ✅ **Decided: yes** (2026-12-28). New nodes may wait. Running nodes must keep working and must survive a reboot. If the reboot probe fails, we come back to this before building.
 
 ❓ **Q5 - Cilium mode and pod addresses:** build tunnel mode with `multi-pool` IPAM only, and native mode only if the tests show a big gain?
-✅ **Decided: yes** (2026-12-28). Tunnel mode is the leading choice. Native is measured beside it, in VMs and on the Hetzner servers, and built only if it earns its place.
-➡️ Still open, my proposal for "a big gain": native gives at least 30% more pod-to-pod speed, or needs at least 30% less CPU for the same traffic. Below that we do not build it.
+⏸ **Undecided** (2026-12-28). The owner wants to see the results of the native against tunnel test first. Tunnel mode leads, because it is the more flexible one. Until then no mode is dropped, and the probes run both.
+- A limit of 30% (more speed, or less CPU) was proposed for building native mode. The owner has not accepted it: show the numbers, then ask.
 
 ❓ **Q6 - Headscale version:** build on 0.30 beta directly?
 ✅ **Decided: yes** (2026-12-28). Build on 0.30 beta directly. The live server moves after the VM tests pass. No machine uses it yet, so it may start with an empty database: no backup, no restore. Backups start once cluster nodes join, because their IPs live in that database.
