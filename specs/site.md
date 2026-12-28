@@ -253,6 +253,11 @@ in WireGuard over the private network.
 - An `edge` border (entry kind `ecmp`) sends its own pods' packets
   into the edge VRF; toward what lies behind the link they stay on the
   main table (the rules at 940, `specs/edge-ecmp.md`).
+- Measured on real servers (2026-12-28,
+  `specs/evidence/2026-12-28/node-ipv6-hcloud.md`): everything works, and
+  IPv6 between two nodes reaches about 0.9 Gbit/s where IPv4 has 5 to 8.
+  The provider hands a server about 145 thousand packets a second and
+  merges TCP only. No host setting helps by more than 10%.
 - IPv4 stays on the private network with no tunnel, and so do the API
   servers' own connections (HAProxy, etcd).
 
