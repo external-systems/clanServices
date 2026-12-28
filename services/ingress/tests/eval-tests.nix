@@ -350,34 +350,6 @@
         }
         // settings) ["gate"];
     };
-  # `gate` serves, `back` is its cold standby, `api` a third machine
-  standing = settings: machines:
-    base
-    // {
-      app = server "gate" {address = "192.0.2.10";};
-      front = {
-        service = "ingress";
-        roles = {
-          backend.machines = lib.genAttrs ["gate" "api"] (_: {});
-          entry = {
-            settings =
-              {
-                tags = ["public"];
-                addresses.ipv4 = ["198.51.100.7"];
-                certificates.default = "var";
-              }
-              // settings;
-            machines =
-              {
-                gate = {};
-                back.settings.standby = true;
-              }
-              // machines;
-          };
-        };
-      };
-      net = kube ["gate" "back" "api"] false;
-    };
   # `inner` has no address: `front` hands its names on
   behind = outer: inner:
     base
@@ -1124,10 +1096,7 @@ in {
           };
         reservedPorts = [18000 18443];
       };
-      providers = {
-        crd = true;
-        ingress = false;
-      };
+      providers.crd = true;
       # what is the machine's own, not the listener's name
       sites = {
         hostnames = ["app.example.com"];
@@ -1154,10 +1123,6 @@ in {
       namespaces = [];
     };
     gateway.listeners = {};
-  });
-  test_wholeClusterIngress = fires "would need every Secret" (clustered {
-    scope = whole;
-    providers.ingress.enable = true;
   });
   # The cluster's side: no right to Secrets outside the named namespaces,
   # and which admission policies leave a namespace out (§6.6)
@@ -1490,7 +1455,6 @@ in {
   test_statusAddressIp6 = fires "is no hostname" (clustered {gateway.statusAddress = "2001:db8::a";});
   test_statusAddressWithoutCluster = fires "`gateway.statusAddress` is set without a `cluster`" (base // {front = front {gateway.statusAddress = "front.example.com";} ["gate"];});
   test_dnsTokenWithoutCluster = fires "`dnsTokenSecret` is set without a `cluster`" (base // {front = front {dnsTokenSecret = {};} ["gate"];});
-  test_clusterIngressWithoutCluster = fires "`providers.ingress.enable` is set without a `cluster`" (base // {front = front {providers.ingress.enable = true;} ["gate"];});
   test_clusterHostUnderPassthrough = fires "which passes TLS through" (clustered {
     gateway.listeners.all = {
       hostname = "*.example.com";
@@ -1507,49 +1471,8 @@ in {
         lib.recursiveUpdate (kube ["back" "gate"] true) {roles.server.settings.pools.public.blocks = ["198.51.100.0/28"];};
     });
 
-  # --- cold standbys (D217, D220, D225)
-  test_standby = {
-    expr = let
-      instances = standing {
-        crowdsec = {
-          enable = true;
-          localApi = "api";
-        };
-      } {};
-      machines = (mkEvaled instances).config.nixosConfigurations;
-      cold = machines.back.config;
-      warm = machines.gate.config;
-      starts = config: name: config.systemd.services.${name}.wantedBy;
-    in {
-      problems = messages instances "back" ++ messages instances "gate";
-      cold = map (starts cold) ["ingress-front" "ingress-crowdsec" "ingress-bouncer"];
-      warm = map (starts warm) ["ingress-front" "ingress-crowdsec" "ingress-bouncer"];
-      tables = map (config: config.networking.nftables.tables ? ingress-front) [cold warm];
-      serve = [(cold.systemd.services ? ingress-front-serve) (warm.systemd.services ? ingress-front-serve)];
-      takes = lib.hasInfix "ip addr replace 198.51.100.7/32 dev lo" cold.systemd.services.ingress-front-serve.script;
-    };
-    expected = {
-      problems = [];
-      cold = [["ingress-front-serve.service"] [] ["multi-user.target"]];
-      warm = [["multi-user.target"] ["multi-user.target"] ["multi-user.target"]];
-      tables = [false true];
-      serve = [true false];
-      takes = true;
-    };
-  };
-  test_standbyAcme = firesOn "back" "could never renew a certificate" (standing {
-    certificates.default = "acme";
-    acme = {
-      email = "admin@example.com";
-      challenge = "dns";
-      dnsProvider = "example";
-    };
-  } {});
-  test_standbyNode = firesOn "back" "`standby` needs written `addresses`" (standing {addresses.ipv4 = ["node"];} {});
-  test_standbyLocalApi = firesOn "back" "Local API on this machine, which rests with it" (standing {crowdsec.enable = true;} {});
-  test_standbyAll = firesOn "back" "none serves" (standing {} {gate.settings.standby = true;});
-  # D220: any second entry machine, not only one DNS lists
-  test_tlsAlpnTwoEntries = fires "may reach one that did not order" (base // {front = front {addresses.ipv4 = ["198.51.100.7"];} ["gate" "back"];});
+  # one machine per instance (D256)
+  test_twoEntries = fires "one machine serves an instance" (base // {front = front {addresses.ipv4 = ["198.51.100.7"];} ["gate" "back"];});
   test_sshSources = fires "`hostFirewall.sshSources`: 'office'" (base // {front = front {hostFirewall.sshSources = ["office"];} ["gate"];});
   test_hostFirewall = {
     expr = let

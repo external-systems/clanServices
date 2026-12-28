@@ -97,10 +97,6 @@
       "DP-K22" = ["F01" "F02" "F03" "F04" "F10" "F20" "F21" "F30" "F31" "F32" "F40" "F50" "F51" "F52" "F60"];
       "DP-F24" = ["F33"];
     };
-    "services/floating-ip/tests/vm/ingress.nix" = {
-      "D216" = ["FI01"];
-      "D219" = ["FI02" "FI03" "FI04" "FI05" "FI06" "FI07" "FI08" "FI09"];
-    };
     "services/attic/tests/vm/default.nix" = {
       "D121" = ["AT01" "AT02" "AT03" "AT04" "AT10"];
       "D122" = ["AT05" "AT06" "AT07" "AT08" "AT09" "AT15"];
@@ -130,11 +126,6 @@
       "D226" = ["WM01" "WM02" "WM03" "WM04" "WM05" "WM07"];
       "D227" = ["WM08"];
     };
-    "services/ingress/tests/vm/standby.nix" = {
-      "D217" = ["IS01" "IS02" "IS03" "IS05" "IS06" "IS07" "IS12" "IS13" "IS14"];
-      "D225" = ["IS04"];
-      "D228" = ["IS08" "IS09" "IS10" "IS11"];
-    };
     "services/ingress/tests/vm/networks.nix" = {
       "D218" = ["IW03"];
       "D223" = ["IW01" "IW02" "IW04" "IW05"];
@@ -145,6 +136,7 @@
       "D211" = ["IG01" "IG02" "IG03" "IG04" "IG29"];
       "D212" = ["IG11"];
       "D213" = ["IG12" "IG13"];
+      "D228" = ["IG30" "IG31" "IG32"];
     };
     "services/mdmesh/tests/vm/default.nix" = {
       "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12"];
@@ -172,7 +164,7 @@
     };
     "services/ingress/tests/vm/edge.nix" = {
       "D232" = ["IB05" "IB06" "IB07"];
-      "D233" = ["IB01" "IB02" "IB03" "IB04" "IB08" "IB09" "IB10"];
+      "D256" = ["IB01" "IB02" "IB03" "IB04" "IB09" "IB10"];
     };
     "services/ingress/tests/vm/mtls.nix" = {
       "D194" = ["IM01" "IM04" "IM08"];
@@ -182,7 +174,8 @@
     "services/ingress/tests/vm/entry.nix" = {
       "D186" = ["IE08" "IE09" "IE10"];
       "D198" = ["IE24" "IE25" "IE29"];
-      "D213" = ["IE20" "IE21" "IE22" "IE23"];
+      "D213" = ["IE20" "IE21" "IE23"];
+      "D257" = ["IE22"];
       "D214" = ["IE18" "IE19"];
       "D232" = ["IE30"];
       "D193" = ["IE06" "IE07" "IE12"];

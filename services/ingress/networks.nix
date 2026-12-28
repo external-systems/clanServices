@@ -176,19 +176,30 @@ in {
       nftables = {
         enable = lib.mkDefault true;
         # Before any port mapping: Docker forwards a published port past
-        # the input rules, for everybody.
-        tables."ingress-${name}-backend" = {
+        # the input rules, for everybody. One table for all instances: two
+        # may front one port from two machines (D256), so nothing is
+        # dropped before every accept was asked.
+        tables.ingress-backends = {
           family = "inet";
-          content = ''
-            chain entries-only {
-              type filter hook prerouting priority mangle; policy accept;
-              iifname "lo" accept
-              ct direction reply accept
-              fib daddr type != local accept
-              ${lib.concatStringsSep "\n  " rows}
-              ${lib.concatStringsSep "\n  " (lib.unique (map (e: "${port e} counter drop") opened))}
-            }
-          '';
+          content = lib.mkMerge [
+            ''
+              # ${name}
+              chain entries-only {
+                type filter hook prerouting priority mangle; policy accept;
+                iifname "lo" accept
+                ct direction reply accept
+                fib daddr type != local accept
+                ${lib.concatStringsSep "\n  " rows}
+              }
+            ''
+            (lib.mkAfter ''
+              # ${name}
+              chain entries-only {
+                type filter hook prerouting priority mangle; policy accept;
+                ${lib.concatStringsSep "\n  " (lib.unique (map (e: "${port e} counter drop") opened))}
+              }
+            '')
+          ];
         };
       };
     };

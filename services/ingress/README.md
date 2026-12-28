@@ -6,8 +6,8 @@ design: `specs/ingress.md` (D182 to D228).
 
 **In development.** Host services work, with no cluster (step 3 of the
 build plan, `specs/ingress.md` §15), also several instances on one
-machine, CrowdSec, TCP and UDP, and the Gateway API,
-IngressRoute and Ingress objects of one k3s cluster, by namespace or
+machine, CrowdSec, TCP and UDP, and the Gateway API
+and IngressRoute objects of one k3s cluster, by namespace or
 of the whole cluster. rke2 is a later step.
 
 ## Roles
@@ -51,35 +51,12 @@ Traefik is not on the containers' network: a container publishes its
 port on loopback, or, on another machine, on the address its `site` or
 fabric gives it.
 
-## Cold standbys
+## One machine per instance
 
-A second machine for the same addresses, which runs nothing of the
-instance until it gets them. A cluster server can be one.
-
-```nix
-roles.entry = {
-  settings = {
-    addresses.ipv4 = ["203.0.113.50"];
-    certificates.default = "var";
-    # not on a standby: it rests too
-    crowdsec = { enable = true; localApi = "monitor"; };
-  };
-  machines = {
-    gate = {};
-    server-1.settings.standby = true;
-  };
-};
-```
-
-| Task | Command on the standby |
-|---|---|
-| Serve now | `systemctl start ingress-<instance>-serve` |
-| Rest again | `systemctl stop ingress-<instance>-serve` |
-
-- Moving the address at the provider is not part of it.
-- CrowdSec's bans are kept while it rests.
-- No certificate can come from `acme`: a standby could not renew it. Use
-  a clan var, or cert-manager in the cluster.
+One machine serves an instance. A second one is an evaluation error:
+give it an instance of its own. An address that must move when a server
+fails belongs to `edge` and `floating-ip`, in front of a proxy in the
+cluster.
 
 ## The host's firewall
 
@@ -162,7 +139,7 @@ then never answers on the machine's own.
 | Source | When |
 |---|---|
 | `acme` with `tls-alpn` (the default) | one entry machine, exact hostnames. No DNS token |
-| `acme` with `dns` | a wildcard, or several entry machines. The provider's variables are a prompted clan var |
+| `acme` with `dns` | a wildcard. The provider's variables are a prompted clan var |
 | `var` | a certificate you hold: a prompted clan var |
 
 `certificates.names` sets the source for one hostname or one wildcard.
@@ -347,8 +324,7 @@ spec:
   API or to a service of the entry machine.
 - **Traefik's own objects** (IngressRoute, Middleware, ...) work with
   `spec.ingressClassName: ingress-<instance>`. Turn them off with
-  `providers.crd.enable = false`. Kubernetes Ingress is off until
-  `providers.ingress.enable = true`.
+  `providers.crd.enable = false`. Kubernetes Ingress objects are not read.
 - **A middleware from Nix** (`middlewares.<name>`, a login too) is
   `<name>@file` in an IngressRoute. An HTTPRoute takes it through a
   Middleware object of its namespace with

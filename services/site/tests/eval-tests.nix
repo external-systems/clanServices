@@ -1061,8 +1061,6 @@ in {
       lease = {
         schemaVersion = 1;
         lease = "floating-ip-gw";
-        primary = null;
-        votes = {};
         candidates = ["beta" "gamma"];
         gateway = "cloud";
       };

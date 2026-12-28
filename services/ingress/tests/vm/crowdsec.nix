@@ -3,8 +3,8 @@
 #
 #   api     no entry machine: CrowdSec's Local API, and the backend of
 #           both (go-httpbin)
-#   one,    entry machines of the instance `front`, each with an engine
-#   two     and a firewall bouncer
+#   one,    the entry machines of the instances `one` and `two`, each with
+#   two     an engine and a firewall bouncer
 #   client  many clients: every address below is one
 #
 # No machine has a way to the internet: the rules are in the closure.
@@ -46,8 +46,8 @@ in {
   clan = {
     directory = ./.;
     test.useContainers = false;
-    machines = lib.genAttrs entries (_: {pkgs, ...}: {
-      clan.core.vars.generators."ingress-front-certificate-${host}" = {
+    machines = lib.genAttrs entries (name: {pkgs, ...}: {
+      clan.core.vars.generators."ingress-${name}-certificate-${host}" = {
         prompts = lib.mkForce {};
         script = lib.mkForce ''
           cp ${certs pkgs}/cert.pem "$out/certificate"
@@ -57,31 +57,34 @@ in {
     });
     inventory = {
       machines = lib.mapAttrs (_: _: {}) number;
-      instances = {
-        lan = {
-          module.name = "netif";
-          module.input = "self";
-          roles.default.machines = lib.genAttrs (["api"] ++ entries) (name: {
-            settings.links.lan = {
-              interface = "eth1";
-              static.ipv4 = ["${address.${name}}/24"];
-              static.ipv6 = ["${address6.${name}}/64"];
-              ra = false;
-            };
-          });
-        };
-        home = {
-          module.name = "site";
-          module.input = "self";
-          roles.host = {
-            settings = {
-              kind = "lan";
-              links.node = "lan";
-            };
-            machines = lib.genAttrs (["api"] ++ entries) (_: {});
+      instances =
+        {
+          lan = {
+            module.name = "netif";
+            module.input = "self";
+            roles.default.machines = lib.genAttrs (["api"] ++ entries) (name: {
+              settings.links.lan = {
+                interface = "eth1";
+                static.ipv4 = ["${address.${name}}/24"];
+                static.ipv6 = ["${address6.${name}}/64"];
+                ra = false;
+              };
+            });
           };
-        };
-        front = {
+          home = {
+            module.name = "site";
+            module.input = "self";
+            roles.host = {
+              settings = {
+                kind = "lan";
+                links.node = "lan";
+              };
+              machines = lib.genAttrs (["api"] ++ entries) (_: {});
+            };
+          };
+        }
+        # one instance per machine (D256), with the same site
+        // lib.genAttrs entries (name: {
           module.name = "ingress";
           module.input = "self";
           roles = {
@@ -97,7 +100,7 @@ in {
                   never = [from.never];
                 };
               };
-              machines = lib.genAttrs entries (_: {});
+              machines.${name} = {};
             };
             backend.machines.api.settings.endpoints = {
               app = {
@@ -111,8 +114,7 @@ in {
               };
             };
           };
-        };
-      };
+        });
     };
   };
 
@@ -196,7 +198,7 @@ in {
     start_all()
     api.wait_for_unit("ingress-crowdsec.service")
     for machine in [one, two]:
-        for unit in ["ingress-front", "ingress-crowdsec", "ingress-bans", "ingress-bouncer", "sshd"]:
+        for unit in [f"ingress-{machine.name}", "ingress-crowdsec", "ingress-bans", "ingress-bouncer", "sshd"]:
             machine.wait_for_unit(f"{unit}.service")
     for target in [ONE, TWO]:
         client.wait_until_succeeds(f"curl -sf --max-time 5 {at(target)} https://${host}/get", timeout=90)
@@ -274,7 +276,7 @@ in {
         fact("IC11 a ban made on one machine acts on the other, and so does lifting it", took is not None and left is not None and status(BYHAND, ONE) == "200", f"there after {took} s, gone after {left} s")
 
     with subtest("the log is rotated"):
-        one.succeed("mv /var/log/ingress/front/access.log /var/log/ingress/front/access.log.1 && systemctl kill --signal=USR1 --kill-whom=main ingress-front.service && sleep 3")
+        one.succeed("mv /var/log/ingress/one/access.log /var/log/ingress/one/access.log.1 && systemctl kill --signal=USR1 --kill-whom=main ingress-one.service && sleep 3")
         scan(ROTATED, ONE)
         took = wait_ban(one, ROTATED)
         fact("IC12 the engine reads the new log after a rotation", took is not None, f"after {took} s")
