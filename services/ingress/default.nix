@@ -152,11 +152,6 @@ in {
             else "IPv6"
           } addresses: `node` (the machine's own, on netif's link with the default route) or an address. Both families empty: every address of the machine, for the only instance on it.";
         });
-      standby = mkOption {
-        type = types.bool;
-        default = false;
-        description = "This machine is a cold standby (D217): nothing of the instance runs here until `ingress-<instance>-serve.service` starts, which also takes the instance's written `addresses`. CrowdSec's bans are kept all the time (D225). `floating-ip` starts and stops it.";
-      };
       hostFirewall.sshSources = mkOption {
         type = types.nullOr (types.listOf types.str);
         default = null;
@@ -210,7 +205,7 @@ in {
           type = types.listOf types.str;
           default = [];
           example = ["*.apps.example.com"];
-          description = "Hostnames handed on beside those of the listeners, the host sites and the dashboard: names only an IngressRoute, an Ingress or a Gateway of your own has.";
+          description = "Hostnames handed on beside those of the listeners, the host sites and the dashboard: names only an IngressRoute or a Gateway of your own has.";
         };
       };
       scope = {
@@ -231,11 +226,6 @@ in {
           type = types.bool;
           default = true;
           description = "With a `cluster`: Traefik's own objects of the namespaces, with the instance's class: IngressRoute, IngressRouteTCP, IngressRouteUDP, Middleware, TLSOption. Also what an HTTPRoute needs to use a middleware.";
-        };
-        ingress.enable = mkOption {
-          type = types.bool;
-          default = false;
-          description = "With a `cluster`: Kubernetes Ingress objects with the instance's class. The instance's token may then list the cluster's Nodes, which Traefik asks for together with the classes.";
         };
       };
       gateway = {
@@ -362,9 +352,9 @@ in {
               description = "The issuer's directory.";
             };
             challenge = mkOption {
-              type = types.enum ["tls-alpn" "dns"];
-              default = "tls-alpn";
-              description = "`tls-alpn`: the issuer checks port 443, no DNS token. `dns`: for a wildcard, or where DNS lists several machines (D211).";
+              type = types.nullOr (types.enum ["http" "tls-alpn" "dns"]);
+              default = null;
+              description = "Where the issuer checks. `http`: port 80, no DNS token; not with a `cluster`, whose cert-manager uses the same path. `tls-alpn`: port 443, no DNS token; a name that fails is ordered again and again until the issuer's limit (D258). `dns`: for a wildcard. Null: `tls-alpn` with a `cluster`, else `http`.";
             };
             dnsProvider = mkOption {
               type = types.nullOr types.str;
@@ -604,10 +594,6 @@ in {
         ipv6 = map (resolve true) settings.addresses.ipv6;
       };
       written = settings.addresses.ipv4 ++ settings.addresses.ipv6;
-      cold = settings.standby;
-      # the machines that move this one's addresses ask its health (D219)
-      askers = lib.unique (lib.concatMap (value: lib.optionals ((value.floating_ip.primary or null) == machine.name) (lib.concatMap (transportAddresses exports) value.floating_ip.candidates)) (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "floating-ip") exports)));
-      standbys = builtins.filter (name: roles.entry.machines.${name}.settings.standby) entries;
       # behind another instance it needs no address of its own
       inner = settings.behind.instance != null;
       wide = written == [] && !inner;
@@ -633,6 +619,18 @@ in {
       # cert-manager may answer an issuer on port 80 (D229). Behind a CDN
       # no issuer reaches it.
       httpChallenge = hasCluster && !mutual;
+      # Traefik answers its own check on that path ahead of every route, so
+      # beside a cluster it uses port 443 (D258)
+      challenge =
+        if settings.acme == null
+        then null
+        else if settings.acme.challenge != null
+        then settings.acme.challenge
+        else if hasCluster
+        then "tls-alpn"
+        else "http";
+      # the issuer has to reach the machine
+      checksHere = challenge == "http" || challenge == "tls-alpn";
 
       # What this machine's instances behind this one serve: each is a
       # backend whose TLS is passed through (D215). One level only.
@@ -792,7 +790,8 @@ in {
       kubernetesName = value: lib.hasInfix "@kubernetes" (builtins.toJSON value);
 
       problems =
-        map (_r: "`addresses`: \"node\", but netif gives machine '${machine.name}' no static address of that family on its link with the default route")
+        lib.optional (builtins.length entries > 1) "the instance has ${toString (builtins.length entries)} entry machines (${quoted entries}), and one machine serves an instance: give each its own instance; an address that moves between machines is `edge` with `floating-ip` (D256)"
+        ++ map (_r: "`addresses`: \"node\", but netif gives machine '${machine.name}' no static address of that family on its link with the default route")
         (builtins.filter (r: r.address == null) (resolved.ipv4 ++ resolved.ipv6))
         ++ map (a: "`addresses.ipv4`: '${a}' is not \"node\" and no IPv4 address")
         (builtins.filter (a: a != "node" && !ip.isIpv4 a) settings.addresses.ipv4)
@@ -809,14 +808,6 @@ in {
             )))
           settings.entryPoints)
         ++ map (l: "two entry points listen on ${l}") (duplicates (lib.concatMap listens (builtins.attrValues publicPorts)))
-        # --- standbys
-        ++ lib.optionals cold (
-          lib.optional (!lib.any (a: a != "node") written) "`standby` needs written `addresses`: they are what it takes over"
-          ++ lib.optional inner "`standby` is set, and '${settings.behind.instance}' in front of it serves: make that one the standby"
-          ++ lib.optional (settings.crowdsec.enable && lapi == machine.name) "`standby` with CrowdSec's Local API on this machine, which rests with it: name another machine in `crowdsec.localApi`"
-          ++ lib.optional (builtins.length standbys == builtins.length entries) "every entry machine of the instance is a `standby`: none serves"
-        )
-        ++ lib.optional (standbys != [] && ordered != []) "${quoted standbys} are cold standbys and could never renew a certificate from `acme` (${quoted ordered}): use the source \"var\", or cert-manager in the cluster (D220)"
         ++ map (s: "`hostFirewall.sshSources`: '${s}' is no address and no network") (lib.optionals (settings.hostFirewall.sshSources != null) (builtins.filter (s: isSet s || !isSource s) settings.hostFirewall.sshSources))
         # --- who may come in
         ++ map (s:
@@ -838,7 +829,7 @@ in {
         ++ lib.optionals inner (
           lib.optional (hostnames == [] && settings.behind.hostnames == []) "'${settings.behind.instance}' has no hostname to hand on: name them in `behind.hostnames`"
           ++ lib.optional settings.http3.enable "'${settings.behind.instance}' passes TCP on, and this instance would offer HTTP/3 at that one's address: set `http3.enable = false`"
-          ++ lib.optional (settings.acme != null && settings.acme.challenge == "tls-alpn" && ordered != []) "the issuer's check over port 443 may end at '${settings.behind.instance}': use `acme.challenge = \"dns\"`, or the source \"var\""
+          ++ lib.optional (checksHere && ordered != []) "the issuer's check may end at '${settings.behind.instance}': use `acme.challenge = \"dns\"`, or the source \"var\""
           ++ lib.optional (written == [] && settings.entryPoints != {}) "`entryPoints` need an address of the instance's own: '${settings.behind.instance}' hands on HTTPS only"
         )
         # --- the cluster
@@ -851,7 +842,6 @@ in {
           ++ lib.optional (settings.gateway.annotations != {}) "`gateway.annotations` is set without a `cluster`"
           ++ lib.optional (settings.gateway.statusAddress != null) "`gateway.statusAddress` is set without a `cluster`"
           ++ lib.optional (settings.dnsTokenSecret != null) "`dnsTokenSecret` is set without a `cluster`"
-          ++ lib.optional settings.providers.ingress.enable "`providers.ingress.enable` is set without a `cluster`"
         )
         ++ lib.optionals hasCluster (
           lib.optional (clusterFacts == null) "no kube service instance is named '${settings.cluster}' (`cluster`)"
@@ -864,9 +854,6 @@ in {
             then "no certificate"
             else "nothing"
           } of the cluster '${settings.cluster}'"
-          # Traefik's Ingress provider lists the Secrets of every
-          # namespace it watches (D222)
-          ++ lib.optional (wholeCluster && settings.providers.ingress.enable) "`providers.ingress.enable` with `scope.kind = \"cluster\"` would need every Secret of the cluster: use HTTPRoutes or IngressRoutes, or a second instance with the kind `namespaces`"
           ++ map (n: "`scope.namespaces` holds '${n}', which is the cluster's own: its Secrets are the cluster's keys") (builtins.filter (n: lib.hasPrefix "kube-" n) settings.scope.namespaces)
           ++ lib.optional (settings.scope.namespaces != [] && !lib.elem gatewayNamespace settings.scope.namespaces) "`gateway.namespace` '${gatewayNamespace}' is not in `scope.namespaces`"
           ++ lib.optional (!settings.gateway.enable && settings.gateway.listeners != {}) "`gateway.listeners` has no effect with `gateway.enable = false`"
@@ -890,13 +877,12 @@ in {
         # --- certificates
         ++ lib.optional (ordered != [] && settings.acme == null) "no certificate for ${quoted ordered}: set `acme`, or give the name the source \"var\" in `certificates`"
         ++ lib.optionals (settings.acme != null) (
-          lib.optional (settings.acme.challenge == "dns" && settings.acme.dnsProvider == null) "`acme.challenge = \"dns\"` needs `acme.dnsProvider`"
-          ++ lib.optionals (settings.acme.challenge == "tls-alpn" && ordered != []) (
-            lib.optional restricted "the issuer checks port 443 from addresses it does not publish, and `sources` keeps them out: use `acme.challenge = \"dns\"`, or the source \"var\""
-            ++ lib.optional (wildcards != []) "an issuer gives no wildcard certificate (${quoted wildcards}) over port 443: use `acme.challenge = \"dns\"`, or the source \"var\""
-            ++ lib.optional (builtins.length entries > 1) "the instance has ${toString (builtins.length entries)} entry machines, and the issuer's check over port 443 may reach one that did not order: use `acme.challenge = \"dns\"`, or the source \"var\""
+          lib.optional (challenge == "http" && hasCluster) "`acme.challenge = \"http\"` would take cert-manager's path on port 80 from the cluster '${toString settings.cluster}': leave it unset, or use \"dns\""
+          ++ lib.optional (challenge == "dns" && settings.acme.dnsProvider == null) "`acme.challenge = \"dns\"` needs `acme.dnsProvider`"
+          ++ lib.optionals (checksHere && ordered != []) (
+            lib.optional restricted "the issuer checks from addresses it does not publish, and `sources` keeps them out: use `acme.challenge = \"dns\"`, or the source \"var\""
+            ++ lib.optional (wildcards != []) "an issuer gives no wildcard certificate (${quoted wildcards}) over port 80 or 443: use `acme.challenge = \"dns\"`, or the source \"var\""
           )
-          ++ lib.optional (ordered != [] && builtins.length entries > 5) "more than five entry machines each order the same certificate, and Let's Encrypt gives five a week: use the source \"var\""
         )
         # --- backends
         ++ lib.concatMap (e:
@@ -1119,7 +1105,7 @@ in {
       exports = mkExports {
         ingress = {
           instance = instanceName;
-          inherit (settings) cluster tags standby;
+          inherit (settings) cluster tags;
           healthPort = ownPorts.ping;
           scope = settings.scope.kind;
           inherit (settings.scope) namespaces;
@@ -1140,10 +1126,7 @@ in {
             if hasCluster
             then settings.dnsTokenSecret
             else null;
-          providers = {
-            crd = hasCluster && settings.providers.crd.enable;
-            ingress = hasCluster && settings.providers.ingress.enable;
-          };
+          providers.crd = hasCluster && settings.providers.crd.enable;
           sites = {
             hostnames = lib.sort builtins.lessThan hostSites;
             inherit freeEntryPoints;
@@ -1183,7 +1166,7 @@ in {
         inherit (config.clan.core.vars) generators;
         # A middleware nobody uses, different every time.
         writeRetry = ''printf '{"http":{"middlewares":{"acme-retry":{"headers":{"customRequestHeaders":{"X-Unused":"%s"}}}}}}' "$(date +%s%N)" > /run/${unit}/retry.yaml'';
-        dnsToken = settings.acme != null && settings.acme.challenge == "dns";
+        dnsToken = challenge == "dns";
         pluginPackage = pluginFor pkgs.stdenv.hostPlatform.system;
         # A var that changes is read at the next start only.
         restarted.restartUnits = ["${unit}.service"];
@@ -1204,14 +1187,6 @@ in {
             ${lib.concatStringsSep "\n  " kept}
           }
         '';
-        standby = import ./standby.nix {
-          inherit lib pkgs unit table;
-          instance = instanceName;
-          addresses = lib.unique (lib.concatMap canonicalOf (builtins.filter (a: a != "node") written));
-          extra = lib.optional hasCluster "${unit}-api.service";
-          engine = settings.crowdsec.enable;
-        };
-        whenServing = value: lib.mkMerge ([value] ++ lib.optional cold standby.rests);
       in {
         assertions =
           map (problem: {
@@ -1312,8 +1287,7 @@ in {
         networking = {
           nftables = {
             enable = lib.mkDefault true;
-            # a standby loads it when it serves
-            tables.${unit} = lib.mkIf (!cold) {
+            tables.${unit} = {
               family = "inet";
               content = table;
             };
@@ -1324,10 +1298,6 @@ in {
                 lib.mapAttrsToList (name: _: ownPorts.${name}) (lib.filterAttrs (_: point: point.protocol == protocol) publicPorts)
                 ++ lib.optional (protocol == "udp" && settings.http3.enable) ownPorts.websecure))
             )
-            ++ lib.concatMap (family: let
-              list = builtins.filter (a: isV6 a == (family == "ip6")) askers;
-            in
-              lib.optional (list != []) "${family} saddr ${set list} tcp dport ${toString ownPorts.ping} accept") ["ip" "ip6"]
             ++ lib.optionals settings.metrics.enable (lib.concatMap (family: let
               list = builtins.filter (a: isV6 a == (family == "ip6")) settings.metrics.sources;
             in
@@ -1365,15 +1335,14 @@ in {
             };
           };
           services = lib.mkMerge [
-            (lib.mkIf cold standby.services)
             {
-              "${unit}-api" = lib.mkIf hasCluster (whenServing (apiFront {
+              "${unit}-api" = lib.mkIf hasCluster (apiFront {
                 inherit pkgs unit;
                 servers = apiServers;
                 port = ownPorts.api;
                 ca = pkgs.writeText "${unit}-cluster-ca.crt" clusterCa;
                 tokenPath = generators.${identity.generatorName instanceName}.files.token.path;
-              }));
+              });
 
               "${unit}-acme-retry" = lib.mkIf (ordered != []) {
                 description = "Order the missing certificates of ingress instance ${instanceName} again";
@@ -1419,7 +1388,7 @@ in {
                 '';
               };
 
-              ${unit} = whenServing {
+              ${unit} = {
                 description = "Traefik, ingress instance ${instanceName}";
                 wantedBy = ["multi-user.target"];
                 wants = ["network-online.target"];
@@ -1438,7 +1407,11 @@ in {
                     UMask = "0027";
                     ExecStart = "${lib.getExe (traefikFor pkgs.stdenv.hostPlatform.system)} --configFile=${yaml "${unit}.yaml" (traefik.static {
                       inherit ownPorts stateDir logDir httpChallenge;
-                      inherit (settings) entryPoints acme;
+                      inherit (settings) entryPoints;
+                      acme =
+                        if settings.acme == null
+                        then null
+                        else settings.acme // {inherit challenge;};
                       inherit (settings.limits) timeouts;
                       metrics =
                         if settings.metrics.enable
@@ -1449,7 +1422,6 @@ in {
                       configDir = "/etc/ingress/${instanceName}";
                       first = atEntryPoint;
                       handedOver = inner;
-                      askedFromElsewhere = askers != [];
                       inherit proxies;
                       plugin =
                         if plugin
@@ -1499,15 +1471,6 @@ in {
                             # admission rules refuse (§6.6). Unset is every
                             # namespace: which ones join is known at run time.
                             // lib.optionalAttrs (!wholeCluster) {crossProviderNamespaces = settings.scope.namespaces;};
-                        }
-                        // lib.optionalAttrs (hasCluster && settings.providers.ingress.enable) {
-                          kubernetesIngress =
-                            access
-                            // scope
-                            // {
-                              ingressClass = class;
-                              crossProviderNamespaces = settings.scope.namespaces;
-                            };
                         };
                     })}";
                     ExecReload = "${pkgs.coreutils}/bin/kill -HUP $MAINPID";
@@ -1762,7 +1725,7 @@ in {
           found);
       behindOf = i: (settingsOf i).behind.instance;
       wideOnes = builtins.attrNames (lib.filterAttrs (_: i: addressesOf i == [] && behindOf i == null) entries);
-      holdsFloating = lib.any (value: lib.elem machine.name (value.floating_ip.candidates or [] ++ [(value.floating_ip.primary or null)])) (builtins.attrValues (clanLib.selectExports (_: true) exports));
+      holdsFloating = lib.any (value: lib.elem machine.name (value.floating_ip.candidates or [])) (builtins.attrValues (clanLib.selectExports (_: true) exports));
       # An instance behind another one, and what only both together show:
       # the front's packets pass none of the inner one's own rules.
       behindProblems = lib.concatLists (lib.mapAttrsToList (name: i: let
@@ -1856,7 +1819,6 @@ in {
           in
             (i.roles.entry.machines or {}) ? ${name} && c.enable && c.remediation == "plugin")
           instances)));
-      coldOnes = builtins.attrNames (lib.filterAttrs (_: i: (settingsOf i).standby) entries);
       sshLists = builtins.filter (l: l != null) (map (i: (settingsOf i).hostFirewall.sshSources) (builtins.attrValues entries));
       strangers = builtins.attrNames (lib.filterAttrs (_: i:
           lib.any (named: named != null && !lib.any (role: (role.machines or {}) ? ${named}) (builtins.attrValues i.roles))
@@ -1871,8 +1833,7 @@ in {
       bouncerOnly = protected && !hasEngine machine.name;
     in {
       imports =
-        lib.optional (coldOnes != []) (import ./standby-helper.nix {instances = coldOnes;})
-        ++ lib.optional (entries != {}) ({config, ...}: {
+        lib.optional (entries != {}) ({config, ...}: {
           networking.nftables.tables.ingress-host = {
             family = "inet";
             content = import ./host-firewall.nix {
@@ -1943,8 +1904,6 @@ in {
               apiAddress = transportAddress exports api;
               clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
               logs = lib.optionals (lib.any (i: (settingsOf i).crowdsec.enable) (builtins.attrValues entries)) (builtins.attrNames entries);
-              # every instance here is a cold standby: so is the engine
-              restingFor = lib.optionals (readers == {} && lib.all (i: (settingsOf i).standby) (builtins.attrValues entries)) (builtins.attrNames entries);
               never = lib.unique (map (a:
                 if lib.hasInfix "/" a
                 then a

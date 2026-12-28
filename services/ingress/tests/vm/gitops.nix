@@ -456,7 +456,8 @@ in {
         shut = {a: reach(a) for a in pods("stranger")}
         verdict("IO08 the entry machine reaches none of its pods", set(shut.values()) == {"000"}, str(shut))
         reached = {a: reach(a) for a in pods("tenant")}
-        control("IO08 it reaches those of the other", set(reached.values()) == {"200"}, str(reached))
+        # the site is `hcloud`: no IPv6 between servers (D232)
+        control("IO08 it reaches those of the other, by IPv4 alone", all((status == "200") == (":" not in a) for a, status in reached.items()), str(reached))
 
     with subtest("what the admission rules refuse"):
         asked = json.loads(alpha.succeed("cat /etc/gitops/asked.json"))
@@ -482,10 +483,13 @@ in {
         fact("IO10 the label alone lets its routes and pods in", [site(n)[0] for n in ["stranger.new.test", "late.new.test"]] == ["200", "200"], str([site(n)[0] for n in ["stranger.new.test", "late.new.test"]]))
         alpha.succeed(f"{KUBECTL} label namespace stranger ${label}-")
         until("stranger.new.test", "404")
-        for _ in range(30):
-            if site("late.new.test")[0] != "200":
-                break
+        # Cilium gives the pod its new identity some time after the label
+        # went: 9 to more than 30 s measured, so the limit is 90 s
+        served = 0
+        while served < 90 and site("late.new.test")[0] == "200":
+            served += 1
             client.sleep(1)
+        print(f"INFO the pods stayed open for about {served} s")
         gone = {n: site(n)[0] for n in ["stranger.new.test", "late.new.test"]}
         verdict("IO11 without it nothing of the namespace is served", "200" not in gone.values(), str(gone))
         control("IO11 the others stay", site("app.new.test")[0] == "200" and field(site("host.site.test")[1], "Name") == "host", "app.new.test, host.site.test")

@@ -175,22 +175,6 @@ in rec {
       middlewares = traefik null [(must "!${path "object.spec" ["errors" "service" "name"] "''"}.contains('@')" foreignService)];
       tlsoptions = traefik null [(must "object.metadata.name != 'default'" "The instance's default TLS options are the entry machine's: name this one, and name it in the route.")];
       tlsstores = traefik null [(must "object.metadata.name != 'default'" "The instance's default certificates are the entry machine's.")];
-    }
-    // lib.optionalAttrs providers.ingress {
-      ingresses = {
-        group = "networking.k8s.io";
-        version = "v1";
-        when = ofClass;
-        rules =
-          [
-            (must "!('traefik.ingress.kubernetes.io/router.priority' in ${annotations}) || int(${annotations}['traefik.ingress.kubernetes.io/router.priority']) < ${toString hostPriority}" low)
-            (must "${list ["rules"]}.all(r, !has(r.host) || ${free "r.host"})" taken)
-            (must "!('traefik.ingress.kubernetes.io/router.tls.certresolver' in ${annotations})" "Certificates come from a Secret: a certificate resolver is the entry machine's account.")
-          ]
-          ++ whenMutual [
-            (must "!('traefik.ingress.kubernetes.io/router.tls.options' in ${annotations})" "${certain}: other TLS options would replace that.")
-          ];
-      };
     };
 
   # Names that mean something to other controllers of the cluster too, and

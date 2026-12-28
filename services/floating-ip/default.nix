@@ -57,7 +57,7 @@ in {
     categories = ["Network"];
     readme = builtins.readFile ./README.md;
     exports = {
-      inputs = ["edge" "ingress" "node_transport" "private_network" "kube_cluster"];
+      inputs = ["edge" "kube_cluster"];
       out = ["floating_ip"];
     };
   };
@@ -70,44 +70,6 @@ in {
           type = types.nullOr (types.strMatching "[A-Za-z0-9_-]+");
           default = null;
           description = "The `floating` entry of the machine's edge instance that this address is. Null: the instance moves no address, only a site's gateway (`gateway`).";
-        };
-        ingress = mkOption {
-          type = types.listOf types.str;
-          default = [];
-          example = ["front"];
-          description = ''
-            `ingress` instances whose written `addresses` this instance
-            moves, as one (D219). The role `primary` names their entry
-            machine; the candidates are their cold standbys (`standby`)
-            and nodes of a cluster. No `entry` then.
-          '';
-        };
-        primaryDownAfter = mkOption {
-          type = types.ints.between 2 600;
-          default = 6;
-          description = "Seconds a candidate must have seen the primary not answer before its vote says it is down. A restart of Traefik takes 2 to 4.";
-        };
-        quorum = mkOption {
-          type = types.nullOr types.ints.positive;
-          default = null;
-          description = "How many candidates must agree on what they see of the primary. Null: more than half.";
-        };
-        return = {
-          auto = mkOption {
-            type = types.bool;
-            default = true;
-            description = "The address goes back to the primary by itself. False: only on `floating-ip-<instance> primary`.";
-          };
-          after = mkOption {
-            type = types.ints.between 0 86400;
-            default = 600;
-            description = "Seconds the primary must have been well before that. Each return drops the connections that are open.";
-          };
-        };
-        serveGrace = mkOption {
-          type = types.ints.between 5 600;
-          default = 60;
-          description = "Seconds a standby has to answer after it began to serve. Then one that does not gives the address to the next.";
         };
         gateway = mkOption {
           type = types.nullOr types.str;
@@ -236,53 +198,6 @@ in {
           )
         );
       ownEdge = lib.optionals (settings.entry != null) (edgeOf machine.name);
-      # --- the fronts that move (D219)
-      primaries = builtins.attrNames (roles.primary.machines or {});
-      primary = lib.findFirst (_: true) null primaries;
-      moves = settings.ingress != [];
-      ingressOf = name: instance:
-        lib.findFirst (_: true) null (map (value: value.ingress) (builtins.filter (value: (value.ingress.instance or "") == instance) (
-          builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "ingress" && scope.machineName == name) exports)
-        )));
-      writtenOf = front: map (t: t.address) (builtins.filter (t: t.kind == "address") (front.dns.targets.ipv4 ++ front.dns.targets.ipv6));
-      primaryFronts = lib.optionals (primary != null) (builtins.filter (f: f != null) (map (ingressOf primary) settings.ingress));
-      frontAddresses = lib.unique (lib.concatMap writtenOf primaryFronts);
-      transport = name:
-        builtins.filter (a: a != null) (lib.concatMap (value: [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
-          (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports)));
-      ping = address: port: "http://${
-        if isV6 address
-        then "[${address}]"
-        else address
-      }:${toString port}/ping";
-      votes = lib.genAttrs candidates (name: "${lease}-vote-${name}");
-      quorum =
-        if settings.quorum != null
-        then settings.quorum
-        else builtins.length candidates / 2 + 1;
-      isNode = name: lib.any (value: (value.kube_cluster.members or {}) ? ${name}) (builtins.attrValues (clanLib.selectExports (_: true) exports));
-      frontProblems =
-        lib.optional (!moves && primaries != []) "the role `primary` is for an instance that moves the addresses of `ingress` instances: name them in `ingress`"
-        ++ lib.optionals moves (
-          lib.optional (builtins.length primaries != 1) "`ingress` needs exactly one machine in the role `primary`, and there are ${toString (builtins.length primaries)}"
-          ++ lib.optional (lib.elem primary candidates) "'${toString primary}' is `primary` and `candidate`: the primary is watched by others"
-          ++ lib.optional (settings.entry != null) "`entry` and `ingress` are both set: one instance moves one of them"
-          ++ lib.optional (!isNode machine.name) "'${machine.name}' is no node of a cluster: the lock is there (D216)"
-          ++ lib.optional (quorum > builtins.length candidates) "`quorum` is ${toString quorum}, and there are ${toString (builtins.length candidates)} candidates"
-          ++ lib.optional (primary != null && transport primary == []) "no address of '${primary}' is known: put it in a `site` with this machine"
-          ++ lib.concatMap (instance: let
-            mine = ingressOf machine.name instance;
-            its = ingressOf primary instance;
-          in
-            if primary == null
-            then []
-            else if its == null || its.standby
-            then ["'${primary}' is no serving entry machine of the ingress instance '${instance}'"]
-            else if mine == null || !mine.standby
-            then ["'${machine.name}' is no `standby` of the ingress instance '${instance}': it would answer nothing, or all the time"]
-            else lib.optional (writtenOf mine != writtenOf its) "the ingress instance '${instance}' has other `addresses` on '${machine.name}' than on '${primary}'")
-          settings.ingress
-        );
       entry =
         if ownEdge == []
         then null
@@ -316,14 +231,6 @@ in {
       addresses =
         if settings.addresses != null
         then settings.addresses
-        else if moves
-        then
-          # a provider knows an IPv6 floating address as its /64
-          builtins.filter (a: !(isV6 a)) frontAddresses
-          ++ lib.foldl' (kept: a:
-            if lib.any (other: cidr.overlap (net64 other) "${a}/128") kept
-            then kept
-            else kept ++ [a]) [] (builtins.filter isV6 frontAddresses)
         else map (prefix: cidr.v4ToString (cidr.parse prefix).start) v4Prefixes ++ map (prefix: cidr.v6ToString (cidr.parse prefix).start) onePer64;
       inEntry = address:
         if isV6 address
@@ -341,11 +248,6 @@ in {
           schemaVersion = 1;
           inherit lease candidates;
           inherit (settings) gateway;
-          votes = lib.optionalAttrs moves votes;
-          primary =
-            if moves
-            then primary
-            else null;
         };
       };
 
@@ -366,33 +268,7 @@ in {
         verifyReads = builtins.length moved * ((3600 + settings.verifyEvery - 1) / settings.verifyEvery);
         actions = action:
           lib.optional (settings.entry != null) ["edge-entry" action settings.entry]
-          ++ lib.optional (site != null) [site.hook action]
-          # a standby that is about to get the address starts at once: its
-          # first answer and the provider's move take about as long
-          ++ map (instance: [
-            "ingress-standby"
-            (
-              if action == "release"
-              then "rest"
-              else "serve"
-            )
-            instance
-          ])
-          settings.ingress;
-        # What an operator says to the holder, with the node's identity.
-        ctl = pkgs.writeShellApplication {
-          name = "floating-ip-${instanceName}";
-          runtimeInputs = [pkgs.kubectl pkgs.jq];
-          text = ''
-            export KUBECONFIG=${kubeFiles.kubeconfig}
-            lock() { kubectl -n kube-system get configmap ${lease} -o json; }
-            case "''${1:-status}" in
-              status) lock | jq '.data' ;;
-              standby | primary) lock | jq --arg to "$1" '.data.request = $to' | kubectl replace -f - > /dev/null; echo "asked for: $1" ;;
-              *) echo "floating-ip-${instanceName} [status|standby|primary]" >&2; exit 2 ;;
-            esac
-          '';
-        };
+          ++ lib.optional (site != null) [site.hook action];
         program = name: file:
           pkgs.writers.writePython3Bin name {
             flakeIgnore = ["E501" "E731" "W503"];
@@ -522,20 +398,6 @@ in {
           release_after = settings.releaseAfter;
           healthy_for = settings.healthyFor;
           takeover_grace = settings.takeoverGrace;
-          serve_grace = settings.serveGrace;
-          local_health = map (instance: [(ping "127.0.0.1" (ingressOf machine.name instance).healthPort)]) (lib.optionals (frontProblems == []) settings.ingress);
-          primary =
-            if !moves || frontProblems != []
-            then null
-            else {
-              name = primary;
-              inherit (roles.primary.machines.${primary}.settings) target;
-              health = map (front: map (a: ping a front.healthPort) (transport primary)) primaryFronts;
-              inherit votes quorum;
-              down_after = settings.primaryDownAfter;
-              return_auto = settings.return.auto;
-              return_after = settings.return.after;
-            };
           kube_credentials = kubeFlags;
         });
         credentialFiles =
@@ -546,69 +408,63 @@ in {
           builtins.filter (name: let
             other = roles.candidate.machines.${name}.settings;
           in
-            other.provider != settings.provider || other.entry != settings.entry || other.gateway != settings.gateway || other.ingress != settings.ingress || other.quorum != settings.quorum || other.return != settings.return || other.primaryDownAfter != settings.primaryDownAfter || other.addresses != settings.addresses || other.lease != settings.lease)
+            other.provider != settings.provider || other.entry != settings.entry || other.gateway != settings.gateway || other.addresses != settings.addresses || other.lease != settings.lease)
           candidates;
       in {
         imports = [../../lib/site-gateway-hook.nix];
 
-        assertions =
-          map (problem: {
-            assertion = false;
-            message = "floating-ip/${instanceName}: ${problem}";
-          })
-          frontProblems
-          ++ [
-            {
-              assertion = settings.entry != null || settings.gateway != null || moves;
-              message = "floating-ip/${instanceName}: '${machine.name}' names no 'entry', no 'gateway' and no 'ingress': the instance would move nothing";
-            }
-            {
-              assertion = settings.gateway == null || site != null;
-              message = "floating-ip/${instanceName}: 'gateway' names '${toString settings.gateway}', and '${machine.name}' is no gateway of a `site` instance of that name with kind `hcloud` that is linked to another site (specs/site.md §5): give the machine the site's role `gateway`, or remove 'gateway'";
-            }
-            {
-              # step 7 fills this with the cloud's own route API
-              assertion = settings.gateway == null || settings.provider.command != null;
-              message = "floating-ip/${instanceName}: 'gateway' is set with the built-in provider '${settings.provider.kind}', which moves addresses and no routes yet (specs/site.md §10 step 7). Name a 'provider.command' that answers `holder <range>` and `move <range> <target>` for a route of the site's network";
-            }
-            {
-              assertion = settings.entry == null || ownEdge != [];
-              message = "floating-ip/${instanceName}: '${machine.name}' is a candidate and no border of an edge instance. A floating address is an edge entry: the border spreads it (specs/edge-ecmp.md)";
-            }
-            {
-              assertion = ownEdge == [] || (entry != null && entry.kind == "floating" && lib.elem machine.name entry.candidates);
-              message = "floating-ip/${instanceName}: '${toString settings.entry}' is no 'floating' entry of the edge border '${machine.name}'";
-            }
-            {
-              assertion = differing == [];
-              message = "floating-ip/${instanceName}: the candidates ${lib.concatStringsSep ", " differing} differ from '${machine.name}' in 'provider', 'entry', 'gateway', 'ingress', 'quorum', 'return', 'primaryDownAfter', 'addresses' or 'lease'. Set them on the role: one instance has one provider and one address set";
-            }
-            {
-              assertion = settings.target != null || targetUrls ? ${kind};
-              message = "floating-ip/${instanceName}: 'target' is not set on '${machine.name}'. Only Hetzner Cloud tells a server its own id (its metadata service, provider kind 'hcloud'): set 'target' to the server's main IP for 'hrobot', or to the name a 'provider.command' expects";
-            }
-            {
-              assertion = settings.lease.renewDeadline < settings.lease.duration;
-              message = "floating-ip/${instanceName}: 'lease.renewDeadline' must be below 'lease.duration': a holder must stop acting before another may take over";
-            }
-            {
-              assertion = moved != [] || (settings.entry == null && site == null);
-              message = "floating-ip/${instanceName}: 'addresses' is empty";
-            }
-            {
-              # R16: the floating address is the entry the border steers
-              assertion = entry == null || outside == [];
-              message = "floating-ip/${instanceName}: ${lib.concatStringsSep ", " outside} lies outside the entry '${toString settings.entry}' (${lib.concatStringsSep ", " prefixes}): the provider would move an address no border steers. An IPv4 address lies in an entry prefix, an IPv6 address's /64 overlaps one";
-            }
-            {
-              assertion = kind != "hrobot" || timeout >= robotTimeout;
-              message = "floating-ip/${instanceName}: 'provider.timeout' is ${toString timeout} s; a Hetzner Robot switch takes up to 110 s (limit L11): set at least ${toString robotTimeout}";
-            }
-            {
-              assertion = verifyReads <= share "readsPerHour";
-              message = "floating-ip/${instanceName}: the holder's own reads (${toString verifyReads} an hour: ${toString (builtins.length moved)} address(es) every ${toString settings.verifyEvery} s) exceed a candidate's share of 'provider.readsPerHour' (${toString (share "readsPerHour")}): raise 'verifyEvery'";
-            }
-          ];
+        assertions = [
+          {
+            assertion = settings.entry != null || settings.gateway != null;
+            message = "floating-ip/${instanceName}: '${machine.name}' names no 'entry' and no 'gateway': the instance would move nothing";
+          }
+          {
+            assertion = settings.gateway == null || site != null;
+            message = "floating-ip/${instanceName}: 'gateway' names '${toString settings.gateway}', and '${machine.name}' is no gateway of a `site` instance of that name with kind `hcloud` that is linked to another site (specs/site.md §5): give the machine the site's role `gateway`, or remove 'gateway'";
+          }
+          {
+            # step 7 fills this with the cloud's own route API
+            assertion = settings.gateway == null || settings.provider.command != null;
+            message = "floating-ip/${instanceName}: 'gateway' is set with the built-in provider '${settings.provider.kind}', which moves addresses and no routes yet (specs/site.md §10 step 7). Name a 'provider.command' that answers `holder <range>` and `move <range> <target>` for a route of the site's network";
+          }
+          {
+            assertion = settings.entry == null || ownEdge != [];
+            message = "floating-ip/${instanceName}: '${machine.name}' is a candidate and no border of an edge instance. A floating address is an edge entry: the border spreads it (specs/edge-ecmp.md)";
+          }
+          {
+            assertion = ownEdge == [] || (entry != null && entry.kind == "floating" && lib.elem machine.name entry.candidates);
+            message = "floating-ip/${instanceName}: '${toString settings.entry}' is no 'floating' entry of the edge border '${machine.name}'";
+          }
+          {
+            assertion = differing == [];
+            message = "floating-ip/${instanceName}: the candidates ${lib.concatStringsSep ", " differing} differ from '${machine.name}' in 'provider', 'entry', 'gateway', 'addresses' or 'lease'. Set them on the role: one instance has one provider and one address set";
+          }
+          {
+            assertion = settings.target != null || targetUrls ? ${kind};
+            message = "floating-ip/${instanceName}: 'target' is not set on '${machine.name}'. Only Hetzner Cloud tells a server its own id (its metadata service, provider kind 'hcloud'): set 'target' to the server's main IP for 'hrobot', or to the name a 'provider.command' expects";
+          }
+          {
+            assertion = settings.lease.renewDeadline < settings.lease.duration;
+            message = "floating-ip/${instanceName}: 'lease.renewDeadline' must be below 'lease.duration': a holder must stop acting before another may take over";
+          }
+          {
+            assertion = moved != [] || (settings.entry == null && site == null);
+            message = "floating-ip/${instanceName}: 'addresses' is empty";
+          }
+          {
+            # R16: the floating address is the entry the border steers
+            assertion = entry == null || outside == [];
+            message = "floating-ip/${instanceName}: ${lib.concatStringsSep ", " outside} lies outside the entry '${toString settings.entry}' (${lib.concatStringsSep ", " prefixes}): the provider would move an address no border steers. An IPv4 address lies in an entry prefix, an IPv6 address's /64 overlaps one";
+          }
+          {
+            assertion = kind != "hrobot" || timeout >= robotTimeout;
+            message = "floating-ip/${instanceName}: 'provider.timeout' is ${toString timeout} s; a Hetzner Robot switch takes up to 110 s (limit L11): set at least ${toString robotTimeout}";
+          }
+          {
+            assertion = verifyReads <= share "readsPerHour";
+            message = "floating-ip/${instanceName}: the holder's own reads (${toString verifyReads} an hour: ${toString (builtins.length moved)} address(es) every ${toString settings.verifyEvery} s) exceed a candidate's share of 'provider.readsPerHour' (${toString (share "readsPerHour")}): raise 'verifyEvery'";
+          }
+        ];
 
         # The provider's credentials: asked for once, shared by the
         # candidates, never in the store or in an argument.
@@ -624,7 +480,7 @@ in {
           });
         };
 
-        environment.systemPackages = [builtIn] ++ lib.optional moves ctl;
+        environment.systemPackages = [builtIn];
 
         # R34: the decider and its provider run as a dynamic user that
         # holds the node's identity and the provider's credentials as
@@ -652,8 +508,7 @@ in {
             # vtysh: FRR's health and drain (no FRR runs for an entry
             # of the kind `local`)
             SupplementaryGroups =
-              lib.optional moves "ingress-standby"
-              ++ lib.optional (settings.entry != null && (ownEdge == [] || (builtins.head ownEdge).kind != "local")) "frrvty";
+              lib.optional (settings.entry != null && (ownEdge == [] || (builtins.head ownEdge).kind != "local")) "frrvty";
             RuntimeDirectory = unitName;
             AmbientCapabilities = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
             CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
@@ -709,14 +564,5 @@ in {
         };
       };
     };
-  };
-
-  roles.primary = {
-    description = "The entry machine outside the cluster that has the addresses of `ingress` while it is well. It holds no token and decides nothing: the candidates watch it";
-    interface.options.target = mkOption {
-      type = types.str;
-      description = "The provider's name for this machine (Hetzner Cloud: the server id). The candidates cannot ask for it as for their own (D103). Account data: from the fleet's private values.";
-    };
-    perInstance = _: {};
   };
 }

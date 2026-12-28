@@ -359,7 +359,7 @@
       interface = {lib, ...}: {
         options = {
           namespace = lib.mkOption {type = lib.types.str;};
-          ingress = lib.mkOption {
+          dnsToken = lib.mkOption {
             type = lib.types.bool;
             default = false;
           };
@@ -376,12 +376,9 @@
             instance = instanceName;
             cluster = "k3s";
             namespaces = [settings.namespace];
-            providers = {
-              crd = true;
-              inherit (settings) ingress;
-            };
+            providers.crd = true;
             dnsTokenSecret =
-              if settings.ingress
+              if settings.dnsToken
               then {
                 namespace = "cert-manager";
                 name = "dns";
@@ -2617,7 +2614,7 @@ in {
             };
           };
           front = entry "web" ["delta" "epsilon"];
-          side = lib.recursiveUpdate (entry "tenant" ["epsilon" "gamma"]) {roles.entry.settings.ingress = true;};
+          side = lib.recursiveUpdate (entry "tenant" ["epsilon" "gamma"]) {roles.entry.settings.dnsToken = true;};
         };
       })).config.nixosConfigurations;
     alpha = evaluated.alpha.config;
@@ -2648,7 +2645,7 @@ in {
         listeners = map (l: [l.name l.port l.protocol]) gateway.spec.listeners;
       };
       bindings = map (o: [o.metadata.namespace (builtins.head o.subjects).name]) (builtins.filter (o: o.kind == "RoleBinding" && lib.hasPrefix "clan-ingress-" o.metadata.name) objects);
-      # Nodes only for the instance that reads Ingress objects
+      # no instance reads Nodes or Ingress objects (D257)
       readsNodes = map (name: lib.any (r: lib.elem "nodes" r.resources) (find "ClusterRole" name).rules) ["clan-ingress-front" "clan-ingress-side"];
       ingressClasses = map (o: o.metadata.name) (builtins.filter (o: o.kind == "IngressClass") objects);
       # every kind an instance reads has its rule, bound to its namespaces
@@ -2681,10 +2678,10 @@ in {
         listeners = [["http" 18000 "HTTP"] ["own" 18443 "TLS"] ["wild" 18443 "HTTPS"]];
       };
       bindings = [["web" "clan-ingress-front"] ["tenant" "clan-ingress-side"]];
-      readsNodes = [false true];
-      ingressClasses = ["ingress-side"];
+      readsNodes = [false false];
+      ingressClasses = [];
       admission = {
-        kinds = ["gateways" "grpcroutes" "httproutes" "ingresses" "ingressroutes" "ingressroutetcps" "ingressrouteudps" "listenersets" "middlewares" "tlsoptions" "tlsroutes" "tlsstores" "traefikservices"];
+        kinds = ["gateways" "grpcroutes" "httproutes" "ingressroutes" "ingressroutetcps" "ingressrouteudps" "listenersets" "middlewares" "tlsoptions" "tlsroutes" "tlsstores" "traefikservices"];
         bound = [[["Deny"] {"clan.lol/ingress-front" = "allow";}]];
       };
       secretVars = [["ingress-side-cluster-dns"] [] []];

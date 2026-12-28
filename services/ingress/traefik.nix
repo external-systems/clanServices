@@ -77,8 +77,6 @@ in {
     # another instance here hands connections over, by loopback, and says
     # whose they are (D215)
     handedOver ? false,
-    # another machine asks for its health (D219)
-    askedFromElsewhere ? false,
     # port 80 redirects by the router of `challengeOpen` (D229)
     httpChallenge ? false,
   }: let
@@ -129,7 +127,7 @@ in {
             # from anybody else the PROXY header is read and not believed
             // lib.optionalAttrs handedOver {proxyProtocol.trustedIPs = ["127.0.0.1/32"];}
             // lib.optionalAttrs http3 {http3.advertisedPort = 443;};
-          ping.address = "${lib.optionalString (!askedFromElsewhere) "127.0.0.1"}:${toString ownPorts.ping}";
+          ping.address = "127.0.0.1:${toString ownPorts.ping}";
         }
         // lib.optionalAttrs (metrics != null) {
           metrics.address = "${lib.optionalString (!metrics.elsewhere) "127.0.0.1"}:${toString ownPorts.metrics}";
@@ -190,6 +188,8 @@ in {
         // (
           if acme.challenge == "dns"
           then {dnsChallenge.provider = acme.dnsProvider;}
+          else if acme.challenge == "http"
+          then {httpChallenge.entryPoint = "web";}
           else {tlsChallenge = {};}
         );
     };

@@ -5,7 +5,6 @@
 {lib}: let
   identity = import ../ingress-identity.nix;
   admission = import ./ingress-admission.nix {inherit lib;};
-  anyOf = provider: lib.any (i: i.providers.${provider});
   transportOf = clanLib: exports: machine:
     lib.concatMap (value: builtins.filter (a: a != null) [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
     (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machine) exports));
@@ -240,7 +239,7 @@ in rec {
   # CRD would take every route with it.
   manifests = orgLib: instances:
     [orgLib.gateway-api.manifest]
-    ++ lib.optional (anyOf "crd" instances) orgLib.traefik-crds.manifest;
+    ++ lib.optional (lib.any (i: i.providers.crd) instances) orgLib.traefik-crds.manifest;
 
   # GatewayClass and Gateway are custom resources although their group
   # ends in `k8s.io`.
@@ -337,32 +336,7 @@ in rec {
           apiGroups = ["traefik.io"];
           resources = traefikKinds;
           verbs = watch;
-        }
-        ++ lib.optionals providers.ingress [
-          {
-            apiGroups = ["networking.k8s.io"];
-            resources = ["ingresses"];
-            verbs = watch;
-          }
-          {
-            apiGroups = ["networking.k8s.io"];
-            resources = ["ingresses/status"];
-            verbs = ["update"];
-          }
-        ];
-      classes = lib.optionals providers.ingress [
-        {
-          apiGroups = ["networking.k8s.io"];
-          resources = ["ingressclasses"];
-          verbs = watch;
-        }
-        # Traefik looks up IngressClasses and Nodes together or not at all
-        {
-          apiGroups = [""];
-          resources = ["nodes"];
-          verbs = watch;
-        }
-      ];
+        };
     in
       # No cluster label on a namespace either: pruned, it would take
       # everything in it.
@@ -376,8 +350,7 @@ in rec {
       })
       instance.namespaces
       ++ [
-        (role name (classes
-          ++ lib.optionals wholeCluster reads
+        (role name (lib.optionals wholeCluster reads
           ++ [
             {
               apiGroups = [""];
@@ -428,15 +401,6 @@ in rec {
           spec.controllerName = "traefik.io/gateway-controller";
         }
       ]
-      ++ lib.optional providers.ingress {
-        apiVersion = "networking.k8s.io/v1";
-        kind = "IngressClass";
-        metadata = {
-          name = class;
-          inherit labels;
-        };
-        spec.controller = "traefik.io/ingress-controller";
-      }
       ++ admission.objects {inherit instance labels;}
       # In each namespace: a Gateway of its own names it there.
       ++ lib.optionals (instance.clientCa != "") (map (namespace: {

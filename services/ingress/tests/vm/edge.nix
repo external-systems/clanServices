@@ -1,11 +1,11 @@
 # ingress-edge: `ingress` and `edge` side by side on one cloud site, the
 # shape of a small production cluster (specs/ingress.md §12.2, D232,
-# D233).
+# D256).
 #
 #   gate                the entry machine of the instance `front`: HTTPS
 #                       of the cluster's sites on floating addresses
-#   alpha, beta, gamma  k3s servers; each is a cold standby of `front`,
-#                       and border and backend of `edge` (kind `ecmp`)
+#   alpha, beta, gamma  k3s servers; each is border and backend of `edge`
+#                       (kind `ecmp`)
 #   provider            a cloud: networks, and the routes of two floating
 #                       ranges, one per service
 #   client              somewhere on the internet
@@ -220,7 +220,7 @@ in {
                 secret = "wild-tls";
               };
             };
-            machines = {gate = {};} // lib.genAttrs servers (_: {settings.standby = true;});
+            machines.gate = {};
           };
         };
         edge = {
@@ -463,26 +463,19 @@ in {
                     code, body = in_pod(machine, web[name]["v4"], f"curl -sf --max-time 5 --cacert /etc/certs/wild.crt --resolve app.k8s.test:443:{at(address)} https://app.k8s.test/")
                     fact(f"IB07 a pod on {name} reaches the site at its public address ({address})", code == 0, body[-120:])
 
-        with subtest("the entry machine dies: a border serves front too"):
+        with subtest("the entry machine dies: edge does not notice"):
             loop_start("game", f"curl -sf --max-time 2 http://{V4}:8000/")
             gate.crash()
-            front_to("alpha")
-            alpha.succeed("systemctl start --no-block ingress-front-serve.service")
-            for address in [F4, F6]:
-                client.wait_until_succeeds(f"curl -sf --max-time 3 --cacert /etc/certs/wild.crt --resolve app.k8s.test:443:{at(address)} https://app.k8s.test/", timeout=60)
-                seen, good, failed = answers(site, address)
-                fact(f"IB08 the border that holds edge's range serves the site as well ({address})", set(seen) == {p["name"] for p in web.values()} and failed == 0, f"{dict(seen)}, {failed} failed")
+            time.sleep(15)
             total, failed = loop_stop("game")
             fact("IB09 the game went on through it", total > 20 and failed == 0, f"{failed} of {total} failed")
 
-        with subtest("edge's range moves away from it"):
+        with subtest("edge's range moves to another border"):
             edge_to("beta", "alpha")
             time.sleep(5)
             for address in [V4, V6]:
                 seen, _, failed = answers(game, address, 40)
                 fact(f"IB10 the game behind beta, from the pods of every server ({address})", set(seen) == {p["name"] for p in games.values()} and failed == 0, f"{dict(seen)}, {failed} failed")
-            for address in [F4, F6]:
-                fact(f"IB10 and the site behind alpha ({address})", answers(site, address, 12)[2] == 0, address)
 
     hostile_finish()
     print("INGRESS_EDGE_OK")

@@ -280,8 +280,6 @@
           ];
         };
       };
-      "an Ingress for a host site's name" = ingress "x" "host.site.test" {};
-      "an Ingress at the host sites' priority" = ingress "x" "x.k8s.test" {"traefik.ingress.kubernetes.io/router.priority" = "1000000000";};
     };
     taken = {
       "an IngressRoute" = ingressRoute "x" "Host(`x.k8s.test`) && PathPrefix(`/a`)" {priority = 999999999;} {};
@@ -296,7 +294,6 @@
       };
       "named TLS options" = traefikObject "TLSOption" "strict" {minVersion = "VersionTLS13";};
       "an HTTPRoute" = route "web" "x" "HTTPRoute" "wild" "x.k8s.test" "app";
-      "an Ingress" = ingress "x" "x.k8s.test" {"traefik.ingress.kubernetes.io/router.priority" = "5";};
     };
   };
   list = items:
@@ -320,7 +317,7 @@
     (service "web" "own")
     (route "web" "own" "TLSRoute" "own" "own.pass.test" "own")
     (route "web" "pasted" "HTTPRoute" "pasted" "app.pasted.test" "app")
-    # Traefik's own objects and an Ingress, with a middleware of the
+    # Traefik's own objects, and an Ingress nobody reads, with a middleware of the
     # instance (Nix) and one of the app's
     (traefikObject "Middleware" "own-mark" {headers.customRequestHeaders.X-Own = "app";})
     (traefikObject "Middleware" "stamped" {chain.middlewares = [{name = "stamp@file";}];})
@@ -436,7 +433,6 @@ in {
                 enable = true;
                 hostname = "dash.site.test";
               };
-              providers.ingress.enable = true;
               entryPoints.raw = {
                 port = 9000;
                 protocol = "tcp";
@@ -672,11 +668,11 @@ in {
         verdict("IE19 no route borrows a service of the entry machine", borrowed[0] in ["404", "500", "503"], borrowed[0])
         control("IE19 that service answers on its own name", site("host.site.test")[0] == "200", "200")
 
-    with subtest("Traefik's own objects, and an Ingress"):
+    with subtest("Traefik's own objects, and no Ingress"):
         crd, chained, ing = site("crd.k8s.test"), site("chained.k8s.test"), site("ing.k8s.test")
         fact("IE20 an IngressRoute with a middleware from Nix and one of the app's", (crd[0], field(crd[1], "X-Stamp"), field(crd[1], "X-Own")) == ("200", "nix", "app"), crd[0] + " " + field(crd[1], "X-Stamp") + " " + field(crd[1], "X-Own"))
         fact("IE21 an HTTPRoute with a middleware from Nix, through a chain object", (chained[0], field(chained[1], "X-Stamp")) == ("200", "nix"), chained[0] + " " + field(chained[1], "X-Stamp"))
-        fact("IE22 a Kubernetes Ingress", ing[0] == "200", ing[0])
+        fact("IE22 a Kubernetes Ingress is not read (D257)", ing[0] != "200", ing[0])
         raw = client.execute(f"curl -s --max-time 5 http://{G4}:9000/")[1]
         fact("IE23 an IngressRouteTCP on an entry point of its own", field(raw, "Hostname").startswith("app-"), field(raw, "Hostname"))
 
@@ -690,7 +686,7 @@ in {
 
         said = {what: ask(document) for what, document in asked["refused"].items()}
         passed = {what: answer for what, answer in said.items() if answer != "refused by a rule"}
-        verdict("IE24 no object of the cluster takes what is the entry machine's", passed == {} and len(said) == 21, f"{len(said) - len(passed)} of {len(said)} refused; {passed}")
+        verdict("IE24 no object of the cluster takes what is the entry machine's", passed == {} and len(said) == 19, f"{len(said) - len(passed)} of {len(said)} refused; {passed}")
         said = {what: ask(document) for what, document in asked["taken"].items()}
         control("IE24 the ordinary ones are taken", set(said.values()) == {"taken"}, str(said))
         alpha.succeed(f"{KUBECTL} apply -f /etc/greedy.json")

@@ -59,13 +59,11 @@ in {
     ingress-entry = suite ./tests/vm/entry.nix;
     # Domains, namespaces and routes from GitOps (D221, D222)
     ingress-gitops = suite ./tests/vm/gitops.nix;
-    # A cluster server as a cold standby (D217)
-    ingress-standby = suite ./tests/vm/standby.nix;
     # Step 10: as behind a CDN
     ingress-mtls = suite ./tests/vm/mtls.nix;
     ingress-cdn = suite ./tests/vm/cdn.nix;
     ingress-clusters = suite ./tests/vm/clusters.nix;
-    # beside `edge`, on the servers that are its borders (D233)
+    # beside `edge`, on the servers that are its borders (D256)
     ingress-edge = suite ./tests/vm/edge.nix;
     # Step 9: cert-manager in that cluster
     ingress-certs = suite (import ./tests/vm/certs.nix {

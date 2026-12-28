@@ -26,13 +26,7 @@ CFG = {
     "lease": {"namespace": "kube-system", "name": "floating-ip-web", "duration": 15, "renew_deadline": 10, "tick": 2},
     "verify_every": 300, "kube_credentials": {},
     "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
-    "local_health": [], "serve_grace": 60, "primary": None,
     "leaving": "/nonexistent", "metrics": "/nonexistent",
-}
-PRIMARY = {
-    "name": "gate", "target": "101", "health": [["primary"]],
-    "votes": {"me": "vote-me", "b": "vote-b", "c": "vote-c"}, "quorum": 2,
-    "down_after": 6, "return_auto": True, "return_after": 600,
 }
 STATES = {"hold": "held", "stage": "staged", "release": "released", "yield": "yielding"}
 
@@ -68,9 +62,6 @@ class World:
         # a health check that takes this long, and what happens meanwhile
         self.health_takes = 0
         self.during_health = None
-        self.primary_up = True
-        self.front_up = True
-        self.votes = {}
         self.shuts_down = False
         self.reported = None
         # when this candidate first wrote itself as the holder
@@ -99,24 +90,6 @@ class World:
         if not self.lock_up:
             raise RuntimeError("lock unreadable")
         return json.loads(json.dumps(self.lock))
-
-    def answers(self, urls):
-        return self.primary_up if urls == ["primary"] else self.front_up
-
-    def read_votes(self):
-        return json.loads(json.dumps(self.votes))
-
-    def write_vote(self, data):
-        self.vote("me", data)
-        return True, ""
-
-    def vote(self, node, data):
-        self.rv += 1
-        self.votes[node] = (str(self.rv), data)
-
-    def others_vote(self, up, seconds=1000, nodes=("b", "c")):
-        for node in nodes:
-            self.vote(node, {"primary": "up" if up else "down", "seconds": str(seconds)})
 
     def write_lease(self, obj, holder, placed=None, extra=None):
         if obj["metadata"]["resourceVersion"] != self.lock["metadata"]["resourceVersion"]:
@@ -709,151 +682,8 @@ def case_own_target_control():
     result("control-metadata-unreachable-is-an-error", isinstance(got, RuntimeError), f"{got}")
 
 
-def with_primary(change=None):
-    """This candidate holds the lock, the primary has the address."""
-    world, d = make({"addresses": ["203.0.113.10"], "primary": dict(PRIMARY, **(change or {})), "local_health": [["front"]]})
-    world.run(d, 10, between=lambda: world.others_vote(True))
-    return world, d
-
-
-def points(world):
-    return json.loads(world.points["203.0.113.10"])["target"]
-
-
-def fail_over(world, d):
-    world.primary_up = False
-    world.run(d, 10, between=lambda: world.others_vote(False))
-
-
-def case_primary_rests():
-    """D219: while the primary is well nothing moves and nothing serves."""
-    world, d = with_primary()
-    data = world.lock["data"]
-    ok = points(world) == "101" and world.count("move") == 0 and world.anchor_state in (None, "released") and data.get("placedOn") == "gate"
-    result("primary-well-nothing-moves", ok, f"points {points(world)} anchor {world.anchor_state} lock {data}")
-
-
-def case_primary_down():
-    """Two of three see it down: the holder serves, and the lock says so."""
-    world, d = with_primary()
-    fail_over(world, d)
-    data = world.lock["data"]
-    result("primary-down-moves-here", points(world) == "102" and d.anchor.state == "held" and data["serving"] == "standby" and data["placedOn"] == "me", f"points {points(world)} lock {data}")
-
-
-def case_primary_down_alone():
-    """Control: the holder alone sees it down (its own network): no move.
-    Nor on votes that no longer change."""
-    world, d = with_primary()
-    world.primary_up = False
-    world.run(d, 60, between=lambda: world.others_vote(True))
-    alone = world.count("move")
-    world.primary_up = True
-    world.run(d, 5, between=lambda: world.others_vote(True))
-    world.primary_up = False
-    world.others_vote(False, seconds=1)
-    world.run(d, 60)
-    result("control-one-vote-moves-nothing", alone == 0 and world.count("move") == 0, f"alone {alone}, with stale votes {world.count('move')}")
-
-
-def case_primary_blip():
-    """A restart of the primary's front (4 s) moves nothing."""
-    world, d = with_primary()
-    world.primary_up = False
-    world.run(d, 2, between=lambda: world.others_vote(False, seconds=2))
-    world.primary_up = True
-    world.run(d, 20, between=lambda: world.others_vote(True, seconds=2))
-    result("primary-blip-moves-nothing", world.count("move") == 0, f"moves {world.count('move')}")
-
-
-def returning(change=None, healthy=700, request=None):
-    world, d = with_primary(change)
-    fail_over(world, d)
-    if request:
-        world.bump(dict(world.lock["data"], request=request))
-    world.primary_up = True
-    start = world.now
-    world.run(d, healthy // 2, between=lambda: world.others_vote(True, seconds=int(world.now - start)))
-    return world, d
-
-
-def case_primary_returns():
-    """Back after ten healthy minutes, and this machine rests again."""
-    early, _ = returning(healthy=580)
-    late, d = returning(healthy=640)
-    data = late.lock["data"]
-    ok = points(early) == "102" and points(late) == "101" and d.anchor.state == "released" and data["serving"] == "primary" and data["placedOn"] == "gate"
-    result("primary-returns-after-ten-minutes", ok, f"at 580 s {points(early)}, at 640 s {points(late)}, lock {data}")
-
-
-def case_primary_returns_control():
-    """Control: not with `return_auto` off, until it is asked for."""
-    manual, _ = returning({"return_auto": False}, healthy=2000)
-    asked, _ = returning({"return_auto": False}, healthy=20, request="primary")
-    ok = points(manual) == "102" and points(asked) == "101" and asked.lock["data"]["request"] == ""
-    result("control-manual-return-waits-for-the-request", ok, f"manual {points(manual)}, asked {points(asked)}")
-
-
-def case_primary_request_standby():
-    """Planned work on a primary that is well: move, and stay."""
-    world, d = with_primary()
-    world.bump(dict(world.lock["data"], request="standby"))
-    world.run(d, 1000, between=lambda: world.others_vote(True))
-    result("request-standby-moves-and-stays", points(world) == "102" and world.count("move") == 1, f"points {points(world)} moves {world.count('move')}")
-
-
-def case_primary_new_holder():
-    """A standby that serves dies: the next one takes the address at once,
-    from the lock's word, and does not go back to a dead primary."""
-    world, d = make({"addresses": ["203.0.113.10"], "primary": PRIMARY, "local_health": [["front"]]})
-    world.primary_up = False
-    world.points["203.0.113.10"] = json.dumps({"target": "104"})
-    world.bump({"holderIdentity": "b", "renewTime": "x", "placedOn": "b", "serving": "standby"})
-    world.run(d, 20, between=lambda: world.others_vote(False, nodes=("c",)))
-    result("next-standby-takes-over", points(world) == "102" and all(call[2] == "102" for call in world.calls if call[0] == "move"), f"points {points(world)}")
-
-
-def case_bad_front():
-    """A holder whose own front does not answer gives the lock up, after
-    the time a cold start may take; one that answers keeps it."""
-    world, d = with_primary()
-    fail_over(world, d)
-    world.front_up = False
-    world.run(d, 15, between=lambda: world.others_vote(False))
-    early = world.lock["data"]["holderIdentity"]
-    world.run(d, 20, between=lambda: world.others_vote(False))
-    released = any("release the lease" in line for line in world.lines)
-    good, d2 = with_primary()
-    fail_over(good, d2)
-    good.run(d2, 60, between=lambda: good.others_vote(False))
-    kept = not any("release the lease" in line for line in good.lines)
-    result("bad-front-gives-the-lock-up", early == "me" and released and kept, f"early {early} released {released} control kept {kept}")
-
-
-def case_primary_failed_return():
-    """The provider refuses the move back: this machine serves on."""
-    world, d = with_primary()
-    fail_over(world, d)
-    world.move_rc["203.0.113.10"] = 1
-    world.primary_up = True
-    world.run(d, 100, between=lambda: world.others_vote(True))
-    world.bump(dict(world.lock["data"], request="primary"))
-    world.run(d, 20, between=lambda: world.others_vote(True))
-    result("failed-return-keeps-serving", points(world) == "102" and d.anchor.state == "held", f"points {points(world)} anchor {d.anchor.state}")
-
-
 def main():
     for case in (
-        case_primary_rests,
-        case_primary_down,
-        case_primary_down_alone,
-        case_primary_blip,
-        case_primary_returns,
-        case_primary_returns_control,
-        case_primary_request_standby,
-        case_primary_new_holder,
-        case_bad_front,
-        case_primary_failed_return,
         case_parse,
         case_take_and_move,
         case_moves_together,
