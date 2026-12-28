@@ -1,5 +1,6 @@
 # The export interfaces of the clan services here, by name. A clan that
-# runs the services declares them all:
+# runs the services declares them all: flakeModules.default does, or
+# without flake-parts:
 #   clan.exportInterfaces = inputs.clanServices.lib.exportInterfaces;
 # (`inputs.clanServices.clan.exportInterfaces` is the evaluated option,
 # not a value a consumer can set.) A new interface gets its line here:

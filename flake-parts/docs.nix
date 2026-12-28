@@ -66,6 +66,7 @@
         {
           Guides = [
             {"Your first fleet" = "guides/first-fleet.md";}
+            {"Clan repos" = "guides/clan-repos.md";}
             {"Day-2 GitOps" = "guides/day-2-gitops.md";}
             {"Airgap operation" = "guides/airgap.md";}
             {Upgrades = "guides/upgrades.md";}

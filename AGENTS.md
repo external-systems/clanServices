@@ -15,6 +15,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 - `specs/decisions.md`: one row per repo-wide decision (D.., H, K, R) with the current rule and its status. Read the row before changing a decision.
 - `specs/testing.md`: the testing contract (seams, rules, hostile suites and controls, what each suite proves). `specs/use-cases.md`: the owner's six use cases, the fleet shape and the shared words.
 - Not the contract: `specs/evidence/<date>/` (probe and review reports and raw results: facts only, kept as written). Old text lives in git; there is no history folder: finished plans, proposals and reviews are removed once their open items have a home (D161).
+- What clan repos import: `flakeModules/` (`default`, `infra-clan`) and `devenv/clan/` (`clan`, `deploy`), moved here from pkgs; documented in `documentation/docs/guides/clan-repos.md`. A change reaches home and infrastructure at their next `nix flake update clanServices` and `sync-locks`: check both against the branch before merging.
 - A service: `services/<name>/`, found through its own `flake-module.nix`; there is no central list.
 - Shared implementations in `lib/`, private and not clan services:
   - `lib/kube-cluster/`: `service.nix` is the ONE implementation of `k3s` and `rke2`; `services/{k3s,rke2}/default.nix` only pass it a distro record. A fix to either service goes in `service.nix` unless it is one of those distro fields.
