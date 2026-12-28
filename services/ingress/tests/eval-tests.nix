@@ -229,6 +229,30 @@
     app = server "gate" {};
   };
 
+  # `gate` reads the proxies of a cluster `back` is the server of
+  guarded = {
+    prod = {
+      service = "kube";
+      roles.server.machines = {
+        back = {};
+        gate.settings.member = false;
+      };
+    };
+    guard = {
+      service = "ingress";
+      roles = {
+        reader.machines.gate.settings = {
+          cluster = "prod";
+          proxies.web = {
+            namespace = "gateway";
+            selector = "component=proxy";
+          };
+        };
+        bouncer.machines.back.settings.localApi = "gate";
+      };
+    };
+  };
+
   member = exported: {
     service = "network";
     roles.member.machines = lib.mapAttrs (_: e: {settings.exported = e;}) exported;
@@ -704,6 +728,31 @@ in {
         crowdsec.enable = false;
       } ["gate"];
     });
+  # --- proxies in a cluster (D253): one machine reads, others only drop
+  test_readerAndBouncer = {
+    expr = let
+      evaled = (mkEvaled guarded).config.nixosConfigurations;
+      units = name: lib.filter (u: lib.hasPrefix "ingress-" u) (builtins.attrNames evaled.${name}.config.systemd.services);
+    in {
+      reader = units "gate";
+      bouncer = units "back";
+      login = evaled.gate.config.systemd.services.ingress-crowdsec.serviceConfig.LoadCredential != [];
+      # `back` drops, so the Local API knows its key and not its password
+      ofBack = map (c: builtins.head (lib.splitString ":" c)) (builtins.filter (lib.hasPrefix "back-") evaled.gate.config.systemd.services.ingress-crowdsec.serviceConfig.LoadCredential);
+      cscli = lib.any (p: lib.hasPrefix "ingress-cscli" (p.name or "")) evaled.back.config.environment.systemPackages;
+    };
+    expected = {
+      reader = ["ingress-bans" "ingress-bouncer" "ingress-crowdsec" "ingress-logs-guard-api"];
+      bouncer = ["ingress-bans" "ingress-bouncer"];
+      login = true;
+      ofBack = ["back-bouncer-key"];
+      cscli = false;
+    };
+  };
+  test_readerWithoutCluster = fires "no kube service instance is named 'other'" (lib.recursiveUpdate guarded {guard.roles.reader.machines.gate.settings.cluster = "other";});
+  test_readerWithoutProxies = fires "has no `proxies` to read" (guarded // {guard = guarded.guard // {roles = guarded.guard.roles // {reader.machines.gate.settings.cluster = "prod";};};});
+  test_bouncerOfItself = firesOn "back" "names itself as `localApi`" (lib.recursiveUpdate guarded {guard.roles.bouncer.machines.back.settings.localApi = "back";});
+  test_bouncerOfAStranger = firesOn "back" "names a machine with no role in that instance" (lib.recursiveUpdate guarded {guard.roles.bouncer.machines.back.settings.localApi = "gate2";});
   test_localApiHasNoRole = {
     expr = lib.any (lib.hasInfix "names a machine with no role in that instance") (messages (base // {front = front {crowdsec.localApi = "back";} ["gate"];}) "gate");
     expected = true;

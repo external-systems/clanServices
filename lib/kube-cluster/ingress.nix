@@ -6,6 +6,10 @@
   identity = import ../ingress-identity.nix;
   admission = import ./ingress-admission.nix {inherit lib;};
   anyOf = provider: lib.any (i: i.providers.${provider});
+  transportOf = clanLib: exports: machine:
+    lib.concatMap (value: builtins.filter (a: a != null) [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
+    (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machine) exports));
+  family = v6: list: lib.unique (builtins.filter (a: lib.hasInfix ":" a == v6) list);
 in rec {
   inherit identity;
   secrets = import ./ingress-secrets.nix {inherit lib;};
@@ -22,9 +26,7 @@ in rec {
       ingress = value.ingress or null;
     }) (clanLib.selectExports (_: true) exports);
     mine = builtins.filter (e: e.ingress != null && (e.ingress.cluster or null) == clusterName) all;
-    addressesOf = machine:
-      lib.concatMap (value: builtins.filter (a: a != null) [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
-      (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machine) exports));
+    addressesOf = transportOf clanLib exports;
     # What a packet of the machine toward a pod may have as its sender. A
     # machine with several IPv6 addresses sends from any of them, not
     # from the one the site knows: netif's, and those of its instances.
@@ -38,7 +40,6 @@ in rec {
         values;
     in
       lib.unique (addressesOf machine ++ builtins.filter (a: lib.hasInfix ":" a && !lib.hasPrefix "fe80:" (lib.toLower a)) (map plain own));
-    family = v6: list: lib.unique (builtins.filter (a: lib.hasInfix ":" a == v6) list);
   in
     lib.mapAttrsToList (name: found: let
       machines = lib.unique (map (e: e.machineName) found);
@@ -65,6 +66,87 @@ in rec {
       senders = lib.genAttrs machines sendersOf;
     })
     (lib.groupBy (e: e.ingress.instance) mine);
+
+  # Who reads the logs of proxies here (D253): [{ name; namespaces;
+  # addresses = { v4; v6; }; }], one per instance, sorted by name.
+  resolveLogs = {
+    clanLib,
+    exports,
+    clusterName,
+  }: let
+    all = lib.mapAttrsToList (key: value: {
+      inherit (clanLib.parseScope key) machineName;
+      logs = value.ingress_logs or null;
+    }) (clanLib.selectExports (_: true) exports);
+    mine = builtins.filter (e: e.logs != null && (e.logs.cluster or null) == clusterName) all;
+  in
+    lib.mapAttrsToList (name: found: let
+      addresses = lib.concatMap (e: transportOf clanLib exports e.machineName) found;
+    in {
+      inherit name;
+      namespaces = lib.unique (lib.concatMap (e: e.logs.namespaces) found);
+      addresses = {
+        v4 = family false addresses;
+        v6 = family true addresses;
+      };
+    })
+    (lib.groupBy (e: e.logs.instance) mine);
+
+  # Its rights: pods and their logs, in the namespaces it names. Those
+  # exist, as an instance's do, and are never pruned.
+  logObjects = {
+    readers,
+    labels,
+  }: let
+    rbac = "rbac.authorization.k8s.io";
+    of = reader: let
+      name = identity.logsUser reader.name;
+    in
+      map (namespace: {
+        apiVersion = "v1";
+        kind = "Namespace";
+        metadata.name = namespace;
+      })
+      reader.namespaces
+      ++ [
+        {
+          apiVersion = "${rbac}/v1";
+          kind = "ClusterRole";
+          metadata = {inherit name labels;};
+          rules = [
+            {
+              apiGroups = [""];
+              resources = ["pods"];
+              verbs = ["get" "list" "watch"];
+            }
+            {
+              apiGroups = [""];
+              resources = ["pods/log"];
+              verbs = ["get"];
+            }
+          ];
+        }
+      ]
+      ++ map (namespace: {
+        apiVersion = "${rbac}/v1";
+        kind = "RoleBinding";
+        metadata = {inherit name namespace labels;};
+        roleRef = {
+          apiGroup = rbac;
+          kind = "ClusterRole";
+          inherit name;
+        };
+        subjects = [
+          {
+            apiGroup = rbac;
+            kind = "User";
+            inherit name;
+          }
+        ];
+      })
+      reader.namespaces;
+  in
+    lib.concatMap of readers;
 
   # One entry per machine for the pod gate: [{ machine; name; cidrs;
   # labels; }]. A machine that serves several instances reaches the pods
@@ -415,19 +497,18 @@ in rec {
     lib.concatMap of instances;
 
   # The static token file of the API servers, made at boot from the vars:
-  # `token,user,uid,"group"` per instance. The API server reads it at its
+  # `token,user,uid,"group"` per user. The API server reads it at its
   # start only, so a new token needs a restart of each.
   tokenFile = distroName: "/run/clan-${distroName}-tokens/ingress.csv";
   mkTokenUnit = {
     pkgs,
     distroName,
     serverUnit,
-    instances,
-    # instance name -> the token's path
-    tokenPath,
+    # [{ user; group; path; }], the path of its token
+    users,
   }: {
     systemd.services."${distroName}-ingress-tokens" = {
-      description = "The API server's token file: one user per ingress instance";
+      description = "The API server's token file: the ingress instances and the log readers";
       requiredBy = [serverUnit];
       before = [serverUnit];
       serviceConfig = {
@@ -440,9 +521,9 @@ in rec {
         set -euo pipefail
         install -d -m 0700 ${dirOf (tokenFile distroName)}
         {
-          ${lib.concatMapStringsSep "\n  " (i: ''
-            printf '%s,%s,%s,"%s"\n' "$(cat ${tokenPath i.name})" ${identity.user i.name} ${identity.user i.name} ${identity.group}'')
-          instances}
+          ${lib.concatMapStringsSep "\n  " (u: ''
+            printf '%s,%s,%s,"%s"\n' "$(cat ${u.path})" ${u.user} ${u.user} ${u.group}'')
+          users}
         } > ${tokenFile distroName}.new
         mv ${tokenFile distroName}.new ${tokenFile distroName}
       '';

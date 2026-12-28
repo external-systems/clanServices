@@ -12,6 +12,7 @@
   host_service = ./host-service-interface.nix;
   ingress = ../services/ingress/ingress-interface.nix;
   ingress_backend = ../services/ingress/ingress-backend-interface.nix;
+  ingress_logs = ../services/ingress/ingress-logs-interface.nix;
   kube_cluster = ./kube-cluster/kube-cluster-interface.nix;
   netif = ../services/netif/netif-interface.nix;
   node_transport = ./node-transport-interface.nix;

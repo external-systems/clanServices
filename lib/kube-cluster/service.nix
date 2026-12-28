@@ -333,6 +333,11 @@
       inherit clanLib exports;
       clusterName = instanceName;
     };
+    logReaders = kube.ingress.resolveLogs {
+      inherit clanLib exports;
+      clusterName = instanceName;
+    };
+    apiUsers = ingresses ++ logReaders;
 
     initMember = lib.findFirst (m: m.settings.clusterInit) null serverMembers;
 
@@ -736,8 +741,9 @@
                 v6 = nonNull [endpoint.address.ipv6];
               };
             }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints)
-            # specs/ingress.md §10.2: an entry machine reads the API
-            ++ lib.optional (isServer && ingresses != []) {
+            # specs/ingress.md §10.2: an entry machine reads the API, and
+            # so does a reader of proxy logs
+            ++ lib.optional (isServer && apiUsers != []) {
               name = "ingress-api";
               ports = [kubeapiPort];
               from = ["ingressEntries"];
@@ -756,8 +762,8 @@
           members = addrs roleMembers;
           servers = addrs serverMembers;
           ingressEntries = {
-            v4 = lib.unique (lib.concatMap (i: i.addresses.v4) ingresses);
-            v6 = lib.unique (lib.concatMap (i: i.addresses.v6) ingresses);
+            v4 = lib.unique (lib.concatMap (i: i.addresses.v4) apiUsers);
+            v6 = lib.unique (lib.concatMap (i: i.addresses.v6) apiUsers);
           };
           pods = podSources;
           # D96: Hubble Relay dials every node of the mesh
@@ -1065,6 +1071,13 @@
             labels = kube.render.mkManifestLabels {
               inherit instanceName;
               component = "ingress";
+            };
+          }
+          ++ kube.ingress.logObjects {
+            readers = logReaders;
+            labels = kube.render.mkManifestLabels {
+              inherit instanceName;
+              component = "ingress-logs";
             };
           }
           ++ lib.optionals topolvmCfg.enable (kube.topolvm.objects {
@@ -1465,10 +1478,10 @@
         }
         # the service's API server flags first, then the operator's
         # allowlisted ones (`apiServer.args`)
-        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || ingresses != [] || settings.apiServer.args != {}) {
+        // lib.optionalAttrs (ownedServerConfig ? kube-apiserver-arg || apiUsers != [] || settings.apiServer.args != {}) {
           kube-apiserver-arg =
             (ownedServerConfig.kube-apiserver-arg or [])
-            ++ lib.optional (ingresses != []) "token-auth-file=${kube.ingress.tokenFile name}"
+            ++ lib.optional (apiUsers != []) "token-auth-file=${kube.ingress.tokenFile name}"
             ++ flagArgs settings.apiServer.args;
         }
         // kubeletArgConfig ownedServerConfig;
@@ -1815,7 +1828,13 @@
                   inherit pkgs;
                   instance = i.name;
                 })
-              ingresses)
+              ingresses
+              ++ map (r:
+                kube.ingress.identity.logsGenerator {
+                  inherit pkgs;
+                  instance = r.name;
+                })
+              logReaders)
             # specs/ingress.md §6.5: read by the init server's oneshot only
             ++ lib.optionals isInit (kube.ingress.secrets.generators ingresses)
             # D60: the mesh group CA (shared across the group) and the
@@ -2099,12 +2118,26 @@
         (lib.mkIf modeActive (distro.pki ctx))
 
         # The tokens of the `ingress` instances (specs/ingress.md §6.3)
-        (lib.mkIf (modeActive && isServer && ingresses != []) (kube.ingress.mkTokenUnit {
+        (lib.mkIf (modeActive && isServer && apiUsers != []) (kube.ingress.mkTokenUnit {
           inherit pkgs;
           distroName = name;
           inherit (distro) serverUnit;
-          instances = ingresses;
-          tokenPath = instance: config.clan.core.vars.generators.${kube.ingress.identity.generatorName instance}.files.token.path;
+          users = let
+            inherit (kube.ingress) identity;
+            path = generator: config.clan.core.vars.generators.${generator}.files.token.path;
+          in
+            map (i: {
+              user = identity.user i.name;
+              inherit (identity) group;
+              path = path (identity.generatorName i.name);
+            })
+            ingresses
+            ++ map (r: {
+              user = identity.logsUser r.name;
+              group = identity.logsGroup;
+              path = path (identity.logsGeneratorName r.name);
+            })
+            logReaders;
         }))
 
         # Their Secrets from clan vars (specs/ingress.md §6.5)
@@ -2530,6 +2563,8 @@ in {
         "host_service"
         # specs/ingress.md §10.2: the instances that read this cluster
         "ingress"
+        # specs/ingress.md §9.1: who reads the logs of proxies here
+        "ingress_logs"
       ];
       out = ["kube_cluster"];
     };

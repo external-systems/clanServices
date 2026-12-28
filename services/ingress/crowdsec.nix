@@ -1,6 +1,7 @@
 # CrowdSec on a machine (specs/ingress.md §9; D187, D195): one engine and
 # one firewall bouncer for every instance here, or the shared Local API
-# for other machines, or both.
+# for other machines, or both. A machine may also have the bouncer only
+# (D253): it drops what another machine's Local API holds.
 #
 # Nothing is fetched at run time: the rules and their data are
 # `crowdsec-rules` of org-pkgs. nixpkgs' module downloads them at every
@@ -20,8 +21,16 @@
   # the addresses they come from
   clients,
   clientAddresses,
-  # the instances with an access log here; none: the Local API only
+  # those of them that run an engine: the others get no login, so they
+  # can ban nobody
+  engines,
+  # the instances with an access log here
   logs,
+  # [{ apiUnit; kubeconfig; tokenName; tokenPath; proxies = [{ namespace;
+  # selector; format; }]; }]: proxies in clusters, read through the API
+  clusterLogs ? [],
+  # this machine drops who is banned
+  bouncer,
   # the instances here when all of them are cold standbys, else []: the
   # engine then runs while one of them serves (D217); the bans and the
   # bouncer always do (D225)
@@ -46,7 +55,9 @@
   port = 17990;
   metricsPort = 17991;
   here = api == machine;
-  engine = logs != [];
+  engine = logs != [] || clusterLogs != [];
+  # neither: the bouncer alone
+  runs = engine || here;
   remote = builtins.filter (name: name != machine) clients;
   state = "/var/lib/${user}";
   yaml = name: value: pkgs.writeText name (builtins.toJSON value);
@@ -55,7 +66,7 @@
   # The machines whose credentials this one holds: its own, and with the
   # Local API every client's. Its own is `ingress-cscli`'s login too, on
   # a machine that has the Local API and no engine.
-  known = lib.unique ([machine] ++ clients);
+  known = lib.optionals runs (lib.unique ([machine] ++ engines));
 
   # What reads decisions at this Local API: a firewall bouncer per
   # machine, a plugin per instance.
@@ -100,6 +111,7 @@
     cp -r --no-preserve=mode ${rules}/config/. $out/
     cp ${whitelist} $out/parsers/s02-enrich/00-never.yaml
     cp ${clientNet} $out/parsers/s02-enrich/zz-client-net.yaml
+    cp ${yaml "envoy-logs.yaml" (import ./envoy-logs.nix)} $out/parsers/s01-parse/envoy-logs.yaml
   '';
 
   settings = yaml "ingress-crowdsec.yaml" {
@@ -119,7 +131,7 @@
       pattern_dir = "${pkgs.crowdsec}/share/crowdsec/config/patterns";
     };
     crowdsec_service = lib.optionalAttrs engine {
-      acquisition_path = pkgs.writeText "acquisitions.yaml" (lib.concatMapStringsSep "\n---\n" (instance:
+      acquisition_path = pkgs.writeText "acquisitions.yaml" (lib.concatStringsSep "\n---\n" (map (instance:
           builtins.toJSON {
             source = "file";
             # A pattern: the engine then watches the directory, and takes
@@ -128,7 +140,18 @@
             force_inotify = true;
             labels.type = "traefik";
           })
-        logs);
+        logs
+        # Tail only: what a pod wrote while the API was away is not read.
+        ++ lib.concatMap (c:
+          map (p:
+            builtins.toJSON {
+              source = "kubernetes";
+              inherit (p) namespace selector;
+              kube_config = c.kubeconfig;
+              labels.type = p.format;
+            })
+          c.proxies)
+        clusterLogs));
     };
     db_config = {
       type = "sqlite";
@@ -274,7 +297,7 @@ in {
       message = "ingress: machine '${machine}': no address of ${lib.concatMapStringsSep ", " (n: "'${n}'") remote}, whose engines use the Local API here, is known: put the machines in a `site`";
     }
     {
-      assertion = !engine || !config.networking.nftables.flushRuleset;
+      assertion = !bouncer || !config.networking.nftables.flushRuleset;
       message = "ingress: machine '${machine}': `networking.nftables.flushRuleset` would drop CrowdSec's bans at every firewall reload: turn it off (`networking.nftables.ruleset` turns it on)";
     }
   ];
@@ -285,7 +308,7 @@ in {
         lib.nameValuePair (secrets name) {
           share = true;
           files = lib.genAttrs ["engine-password" "bouncer-key"] (_: {
-            restartUnits = lib.optional here "ingress-crowdsec.service" ++ lib.optionals (engine && name == machine) ["ingress-crowdsec.service" "ingress-bouncer.service"];
+            restartUnits = lib.optional runs "ingress-crowdsec.service" ++ lib.optional (bouncer && name == machine) "ingress-bouncer.service";
           });
           runtimeInputs = [pkgs.openssl];
           script = ''
@@ -293,7 +316,7 @@ in {
             openssl rand -hex 32 | tr -d '\n' > "$out/bouncer-key"
           '';
         })
-      known)
+      (lib.unique ([machine] ++ known ++ clients)))
     // lib.listToAttrs (map (p:
         lib.nameValuePair (pluginGenerator p.machine p.instance) {
           share = true;
@@ -303,7 +326,8 @@ in {
         })
       plugins);
 
-  environment.systemPackages = [cscli];
+  # it logs in as the engine does
+  environment.systemPackages = lib.optional runs cscli;
 
   users = {
     groups = {
@@ -325,12 +349,12 @@ in {
   };
 
   systemd.services = {
-    ingress-crowdsec = {
+    ingress-crowdsec = lib.mkIf runs {
       description = "CrowdSec for the ingress instances of this machine";
       wantedBy = lib.optional (restingFor == []) "multi-user.target";
       unitConfig.ConditionPathExists = lib.mkIf (restingFor != []) (map (instance: "|/run/ingress-serve/${instance}") restingFor);
-      wants = ["network-online.target"];
-      after = ["network-online.target"] ++ map (instance: "ingress-${instance}.service") logs;
+      wants = ["network-online.target"] ++ map (c: c.apiUnit) clusterLogs;
+      after = ["network-online.target"] ++ map (instance: "ingress-${instance}.service") logs ++ map (c: c.apiUnit) clusterLogs;
       path = [pkgs.crowdsec pkgs.jq];
       preStart =
         ''
@@ -388,10 +412,9 @@ in {
           PrivateDevices = true;
           RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
           LoadCredential =
-            lib.concatMap (name:
-              map (file: "${name}-${file}:${generators.${secrets name}.files.${file}.path}")
-              ["engine-password" "bouncer-key"])
-            known
+            map (name: "${name}-engine-password:${generators.${secrets name}.files.engine-password.path}") known
+            ++ map (name: "${name}-bouncer-key:${generators.${secrets name}.files.bouncer-key.path}") clients
+            ++ map (c: "${c.tokenName}:${c.tokenPath}") clusterLogs
             ++ lib.optionals here (map (p: "${p.machine}-${p.instance}-plugin-key:${generators.${pluginGenerator p.machine p.instance}.files.key.path}") (builtins.filter (p: lib.elem p.machine clients) plugins));
         };
     };
@@ -399,7 +422,7 @@ in {
     # Not one of `networking.nftables.tables`: a reload of the firewall
     # makes those anew, and the bans would be gone until the bouncer had
     # fetched them again. A change of the rules here keeps the sets.
-    ingress-bans = lib.mkIf engine {
+    ingress-bans = lib.mkIf bouncer {
       description = "The firewall table of CrowdSec's bans";
       wantedBy = ["multi-user.target"];
       after = ["nftables.service"];
@@ -414,7 +437,7 @@ in {
       };
     };
 
-    ingress-bouncer = lib.mkIf engine {
+    ingress-bouncer = lib.mkIf bouncer {
       description = "CrowdSec's bans in the firewall";
       wantedBy = ["multi-user.target"];
       requires = ["ingress-bans.service"];

@@ -59,6 +59,22 @@ in rec {
       script = ''tr -d '\n' < "$prompts/token" > "$out/token"'';
     };
   };
+  # Who reads the logs of proxies in a cluster (D253): a user of its own,
+  # also where an entry of the same instance reads the cluster.
+  logsUser = instance: "clan-logs-${instance}";
+  logsGroup = "clan-logs";
+  logsGeneratorName = instance: "ingress-${instance}-logs-token";
+  logsGenerator = {
+    pkgs,
+    instance,
+  }: {
+    ${logsGeneratorName instance} = {
+      share = true;
+      files.token = {};
+      runtimeInputs = [pkgs.coreutils pkgs.openssl];
+      script = ''openssl rand -hex 32 | tr -d '\n' > "$out/token"'';
+    };
+  };
   generatorName = instance: "ingress-${instance}-token";
   generator = {
     pkgs,

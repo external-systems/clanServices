@@ -18,6 +18,7 @@ in {
     exportInterfaces = {
       ingress = ./ingress-interface.nix;
       ingress_backend = ./ingress-backend-interface.nix;
+      ingress_logs = ./ingress-logs-interface.nix;
     };
   };
 
@@ -50,6 +51,8 @@ in {
     ingress-instances = suite ./tests/vm/instances.nix;
     # and CrowdSec over two entry machines, its Local API on a third
     ingress-crowdsec = suite ./tests/vm/crowdsec.nix;
+    # and with Envoy in a cluster, read from a machine outside it (D253)
+    ingress-cluster-logs = suite ./tests/vm/cluster-logs.nix;
     # Step 7: TCP and UDP
     ingress-l4 = suite ./tests/vm/l4.nix;
     # Step 8: a cluster, from a machine that is no node of it

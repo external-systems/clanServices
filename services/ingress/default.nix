@@ -13,6 +13,9 @@
 #   backend  a machine whose endpoints entry machines elsewhere dial: it
 #            opens their ports for those machines only, and names
 #            endpoints that no clan service exports
+#   reader   a machine outside a cluster whose CrowdSec engine reads the
+#            access logs of proxies in it, through the Kubernetes API
+#   bouncer  a machine that drops who is banned, and runs no engine
 {
   clanLib,
   # system -> the Traefik package, and CrowdSec's rules (org-pkgs' pins)
@@ -62,6 +65,30 @@
       else [s]) (builtins.filter isSource list));
   isLayer4 = endpoint: lib.elem endpoint.protocol ["tcp" "udp"];
 
+  # What an instance knows of a cluster, by the kube service's exports.
+  clusterOf = exports: cluster: rec {
+    facts =
+      lib.findFirst (_: true) null
+      (map (value: value.kube_cluster) (builtins.filter (value: (value.kube_cluster or null) != null)
+          (builtins.attrValues (clanLib.selectExports (scope: scope.instanceName == cluster) exports))));
+    apiServers =
+      lib.mapAttrsToList (name: member: {
+        inherit name;
+        address = member.ipv4;
+        port = facts.apiPort;
+      }) (lib.filterAttrs (_: member: member.server && member.ipv4 != null) (
+        if facts == null
+        then {}
+        else facts.members
+      ));
+    ca = clanLib.getPublicValue {
+      generator = "kube-haproxy-${toString cluster}";
+      file = "kubeapi-ca.crt";
+      flake = directory;
+      default = "";
+    };
+  };
+
   # The key of an instance's plugin at the Local API: held by both.
   pluginGenerator = machineName: instance: "ingress-crowdsec-plugin-${machineName}-${instance}";
 
@@ -107,7 +134,7 @@ in {
     readme = builtins.readFile ./README.md;
     exports = {
       inputs = ["netif" "node_transport" "private_network" "ingress_backend" "kube_cluster" "floating_ip"];
-      out = ["ingress" "ingress_backend"];
+      out = ["ingress" "ingress_backend" "ingress_logs"];
     };
   };
 
@@ -640,26 +667,10 @@ in {
 
       # --- the cluster (§6.2, §6.3)
       hasCluster = settings.cluster != null;
-      clusterFacts =
-        lib.findFirst (_: true) null
-        (map (value: value.kube_cluster) (builtins.filter (value: (value.kube_cluster or null) != null)
-            (builtins.attrValues (clanLib.selectExports (scope: scope.instanceName == settings.cluster) exports))));
-      apiServers =
-        lib.mapAttrsToList (name: member: {
-          inherit name;
-          address = member.ipv4;
-          port = clusterFacts.apiPort;
-        }) (lib.filterAttrs (_: member: member.server && member.ipv4 != null) (
-          if clusterFacts == null
-          then {}
-          else clusterFacts.members
-        ));
-      clusterCa = clanLib.getPublicValue {
-        generator = "kube-haproxy-${toString settings.cluster}";
-        file = "kubeapi-ca.crt";
-        flake = directory;
-        default = "";
-      };
+      known = clusterOf exports settings.cluster;
+      clusterFacts = known.facts;
+      inherit (known) apiServers;
+      clusterCa = known.ca;
       onNode = clusterFacts != null && clusterFacts.members ? ${machine.name};
       poolBlocks = lib.concatMap (pool: pool.blocks) (builtins.attrValues (clusterFacts.pools or {}));
       hostPrefix = a:
@@ -1613,6 +1624,116 @@ in {
     };
   };
 
+  roles.reader = {
+    description = "A machine outside a cluster whose CrowdSec engine reads the access logs of proxies in it, through the Kubernetes API (D253)";
+    interface.options = {
+      cluster = mkOption {
+        type = types.str;
+        example = "prod";
+        description = "The kube instance the proxies run in. Its servers give this machine an identity that reads pods and their logs in the namespaces of `proxies`, and nothing else.";
+      };
+      proxies = mkOption {
+        type = types.attrsOf (types.submodule {
+          options = {
+            namespace = mkOption {
+              type = types.str;
+              example = "envoy-gateway-system";
+              description = "The namespace of the proxy's pods. Whoever may run a pod with the labels there can have anybody banned: keep it the proxy's own.";
+            };
+            selector = mkOption {
+              type = types.strMatching ".+";
+              example = "app.kubernetes.io/component=proxy";
+              description = "The label selector of the pods. A new gateway with these labels is read without a deploy.";
+            };
+            format = mkOption {
+              type = types.enum ["envoy" "traefik"];
+              default = "envoy";
+              description = "The access log: `envoy` is Envoy Gateway's own JSON, `traefik` Traefik's JSON or common format.";
+            };
+          };
+        });
+        default = {};
+        description = "The proxies to read, by name.";
+      };
+      apiPort = mkOption {
+        type = types.port;
+        default = 17992;
+        description = "The port on loopback of the way to the cluster's API servers. Two instances with this role on one machine need two.";
+      };
+      localApi = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "entry-0";
+        description = "As `crowdsec.localApi` of an entry machine. Null: this machine's own, which others may name.";
+      };
+      never = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["198.51.100.0/24"];
+        description = "Addresses and networks that are never banned. The addresses of every machine with a role that bans or is banned from are always in it.";
+      };
+    };
+    perInstance = {
+      instanceName,
+      settings,
+      machine,
+      exports,
+      mkExports,
+      ...
+    }: let
+      cluster = clusterOf exports settings.cluster;
+      unit = "ingress-logs-${instanceName}";
+      generator = identity.logsGeneratorName instanceName;
+    in {
+      exports = mkExports {
+        ingress_logs = {
+          instance = instanceName;
+          inherit (settings) cluster;
+          namespaces = lib.unique (lib.mapAttrsToList (_: p: p.namespace) settings.proxies);
+        };
+      };
+      nixosModule = {
+        config,
+        pkgs,
+        ...
+      }: {
+        assertions =
+          map (message: {
+            assertion = false;
+            message = "ingress/${instanceName}: machine '${machine.name}': ${message}";
+          })
+          (lib.optional (settings.proxies == {}) "the role `reader` has no `proxies` to read"
+            ++ lib.optional (cluster.facts == null) "no kube service instance is named '${settings.cluster}' (`cluster`)"
+            ++ lib.optional (cluster.facts != null && cluster.apiServers == []) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
+            ++ lib.optional (cluster.facts != null && cluster.ca == "") "the CA of the cluster '${settings.cluster}' is not generated yet: run `clan vars generate` for its servers first"
+            ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of the cluster's `site`");
+        clan.core.vars.generators = lib.recursiveUpdate (identity.logsGenerator {
+          inherit pkgs;
+          instance = instanceName;
+        }) {${generator}.files.token.restartUnits = ["${unit}-api.service" "ingress-crowdsec.service"];};
+        systemd.services."${unit}-api" = apiFront {
+          inherit pkgs unit;
+          servers = cluster.apiServers;
+          port = settings.apiPort;
+          ca = pkgs.writeText "${unit}-cluster-ca.crt" cluster.ca;
+          tokenPath = config.clan.core.vars.generators.${generator}.files.token.path;
+        };
+      };
+    };
+  };
+
+  roles.bouncer = {
+    description = "A machine that drops who a Local API elsewhere has banned, and runs no engine: the servers of a cluster whose proxies a `reader` reads (D253)";
+    interface.options = {
+      localApi = mkOption {
+        type = types.str;
+        example = "entry-0";
+        description = "The machine with the Local API: any other machine with a role in this instance. While it is away the bans here stay, and no new one arrives.";
+      };
+    };
+    perInstance = _: {};
+  };
+
   # What one instance cannot see: the machine's instances together, and
   # an endpoint nobody fronts.
   perMachine = {
@@ -1685,8 +1806,33 @@ in {
         else null;
 
       # CrowdSec is the machine's, not an instance's.
-      crowdsecOf = name: map (i: i.roles.entry.machines.${name}.settings.crowdsec) (builtins.filter (i: (i.roles.entry.machines or {}) ? ${name}) (builtins.attrValues instances));
-      choices = lib.unique (map (c: {inherit (c) enable localApi;}) (crowdsecOf machine.name));
+      having = role: name: lib.filterAttrs (_: i: (i.roles.${role}.machines or {}) ? ${name}) instances;
+      settingsIn = role: name: map (i: i.roles.${role}.machines.${name}.settings) (builtins.attrValues (having role name));
+      # who reads logs, and who only drops
+      enginesOf = name:
+        map (s: s.crowdsec) (settingsIn "entry" name)
+        ++ map (s: {
+          enable = true;
+          inherit (s) localApi never;
+        }) (settingsIn "reader" name);
+      crowdsecOf = name:
+        enginesOf name
+        ++ map (s: {
+          enable = true;
+          inherit (s) localApi;
+          never = [];
+        }) (settingsIn "bouncer" name);
+      hasEngine = name: lib.any (c: c.enable) (enginesOf name);
+      readers = having "reader" machine.name;
+      readerOf = i: i.roles.reader.machines.${machine.name}.settings;
+      choices = lib.unique (map (c: {
+        inherit (c) enable;
+        # its own, by name or by default
+        localApi =
+          if c.localApi == null
+          then machine.name
+          else c.localApi;
+      }) (crowdsecOf machine.name));
       protected = lib.any (c: c.enable) (crowdsecOf machine.name);
       apiOf = name: let
         named = lib.findFirst (a: a != null) null (map (c: c.localApi) (crowdsecOf name));
@@ -1696,7 +1842,9 @@ in {
         else named;
       api = apiOf machine.name;
       entryMachines = lib.unique (lib.concatMap (i: builtins.attrNames (i.roles.entry.machines or {})) (builtins.attrValues instances));
-      clients = builtins.filter (name: apiOf name == machine.name && lib.any (c: c.enable) (crowdsecOf name)) entryMachines;
+      # with those that read or drop only
+      crowdsecMachines = lib.unique (entryMachines ++ lib.concatMap (i: lib.concatMap (role: builtins.attrNames (i.roles.${role}.machines or {})) ["reader" "bouncer"]) (builtins.attrValues instances));
+      clients = builtins.filter (name: apiOf name == machine.name && lib.any (c: c.enable) (crowdsecOf name)) crowdsecMachines;
       # A bouncer's key holds its place in the stream of decisions, so each
       # Traefik with the plugin has its own.
       plugins = lib.concatMap (name:
@@ -1710,11 +1858,17 @@ in {
           instances)));
       coldOnes = builtins.attrNames (lib.filterAttrs (_: i: (settingsOf i).standby) entries);
       sshLists = builtins.filter (l: l != null) (map (i: (settingsOf i).hostFirewall.sshSources) (builtins.attrValues entries));
-      strangers = builtins.attrNames (lib.filterAttrs (_: i: let
-          named = (settingsOf i).crowdsec.localApi;
-        in
-          named != null && !lib.any (role: (role.machines or {}) ? ${named}) (builtins.attrValues i.roles))
-        entries);
+      strangers = builtins.attrNames (lib.filterAttrs (_: i:
+          lib.any (named: named != null && !lib.any (role: (role.machines or {}) ? ${named}) (builtins.attrValues i.roles))
+          (lib.concatMap (role:
+            lib.optional ((i.roles.${role}.machines or {}) ? ${machine.name}) (let
+              s = i.roles.${role}.machines.${machine.name}.settings;
+            in
+              if role == "entry"
+              then s.crowdsec.localApi
+              else s.localApi)) ["entry" "reader" "bouncer"]))
+        instances);
+      bouncerOnly = protected && !hasEngine machine.name;
     in {
       imports =
         lib.optional (coldOnes != []) (import ./standby-helper.nix {instances = coldOnes;})
@@ -1731,30 +1885,84 @@ in {
             };
           };
         })
-        ++ lib.optional (protected || clients != []) (import ./crowdsec.nix {
-          inherit api clients rulesFor pluginGenerator;
-          plugins = plugins (lib.unique (clients ++ [machine.name]));
-          machine = machine.name;
-          apiAddress = transportAddress exports api;
-          clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
-          logs = lib.optionals protected (builtins.attrNames entries);
-          # every instance here is a cold standby: so is the engine
-          restingFor = lib.optionals (lib.all (i: (settingsOf i).standby) (builtins.attrValues entries)) (builtins.attrNames entries);
-          never = lib.unique (map (a:
-            if lib.hasInfix "/" a
-            then a
-            else let
-              c = canonical a;
-            in
-              if c == null
-              then a
-              else c) (
-            lib.concatMap (transportAddresses exports) (lib.unique (entryMachines ++ [api]))
-            ++ lib.concatMap addressesOf (builtins.attrValues entries)
-            ++ lib.concatMap (i: lib.concatMap (m: ranges m.settings.trustedProxies) (builtins.attrValues (i.roles.entry.machines or {}))) (builtins.attrValues instances)
-            ++ lib.concatMap (c: c.never) (lib.concatMap crowdsecOf entryMachines)
-          ));
-        });
+        ++ lib.optional (protected || clients != []) ({
+            config,
+            lib,
+            pkgs,
+            ...
+          } @ args:
+            import ./crowdsec.nix {
+              inherit api clients rulesFor pluginGenerator;
+              engines = builtins.filter hasEngine clients;
+              bouncer = protected;
+              clusterLogs =
+                lib.mapAttrsToList (name: i: let
+                  s = readerOf i;
+                  unit = "ingress-logs-${name}";
+                  tokenName = "logs-${name}-token";
+                in {
+                  apiUnit = "${unit}-api.service";
+                  inherit tokenName;
+                  tokenPath = config.clan.core.vars.generators.${identity.logsGeneratorName name}.files.token.path;
+                  proxies = builtins.attrValues s.proxies;
+                  # no secret in it: the token is the unit's credential
+                  kubeconfig = pkgs.writeText "${unit}.kubeconfig" (builtins.toJSON {
+                    apiVersion = "v1";
+                    kind = "Config";
+                    current-context = "logs";
+                    clusters = [
+                      {
+                        name = "logs";
+                        cluster = {
+                          server = "https://127.0.0.1:${toString s.apiPort}";
+                          tls-server-name = "kubernetes.default.svc";
+                          certificate-authority = pkgs.writeText "${unit}-cluster-ca.crt" (clusterOf exports s.cluster).ca;
+                        };
+                      }
+                    ];
+                    users = [
+                      {
+                        name = "logs";
+                        user.tokenFile = "/run/credentials/ingress-crowdsec.service/${tokenName}";
+                      }
+                    ];
+                    contexts = [
+                      {
+                        name = "logs";
+                        context = {
+                          cluster = "logs";
+                          user = "logs";
+                        };
+                      }
+                    ];
+                  });
+                })
+                readers;
+              plugins = plugins (lib.unique (clients ++ [machine.name]));
+              machine = machine.name;
+              apiAddress = transportAddress exports api;
+              clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
+              logs = lib.optionals (lib.any (i: (settingsOf i).crowdsec.enable) (builtins.attrValues entries)) (builtins.attrNames entries);
+              # every instance here is a cold standby: so is the engine
+              restingFor = lib.optionals (readers == {} && lib.all (i: (settingsOf i).standby) (builtins.attrValues entries)) (builtins.attrNames entries);
+              never = lib.unique (map (a:
+                if lib.hasInfix "/" a
+                then a
+                else let
+                  c = canonical a;
+                in
+                  if c == null
+                  then a
+                  else c) (
+                lib.concatMap (transportAddresses exports) (lib.unique (crowdsecMachines ++ [api]))
+                # a cluster's servers speak to its proxies from these too
+                ++ builtins.filter (a: a != null) (lib.concatMap (name: map (nodeAddress exports name) [false true]) crowdsecMachines)
+                ++ lib.concatMap addressesOf (builtins.attrValues entries)
+                ++ lib.concatMap (i: lib.concatMap (m: ranges m.settings.trustedProxies) (builtins.attrValues (i.roles.entry.machines or {}))) (builtins.attrValues instances)
+                ++ lib.concatMap (c: c.never) (lib.concatMap crowdsecOf crowdsecMachines)
+              ));
+            }
+            args);
       assertions =
         [
           {
@@ -1764,6 +1972,14 @@ in {
           {
             assertion = strangers == [];
             message = "ingress: machine '${machine.name}': `crowdsec.localApi` of ${quoted strangers} names a machine with no role in that instance: give it one (`backend` is enough)";
+          }
+          {
+            assertion = !bouncerOnly || api != machine.name;
+            message = "ingress: machine '${machine.name}': has the role `bouncer` and names itself as `localApi`: name the machine that reads the logs";
+          }
+          {
+            assertion = duplicates (map (i: toString (readerOf i).apiPort) (builtins.attrValues readers)) == [];
+            message = "ingress: machine '${machine.name}': two instances with the role `reader` have one `apiPort`: give one another";
           }
           {
             assertion = !protected || apiOf api == api;
