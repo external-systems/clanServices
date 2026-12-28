@@ -38,7 +38,7 @@ Roles: `backend`, `bouncer`, `entry`, `reader`.
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `acme` | null or (submodule) | `null` | Traefik's own ACME client on each entry machine. Null: none. |
-| `acme.challenge` | one of "tls-alpn", "dns" | `"tls-alpn"` | `tls-alpn`: the issuer checks port 443, no DNS token. `dns`: for a wildcard, or where DNS lists several machines (D211). |
+| `acme.challenge` | null or one of "http", "tls-alpn", "dns" | `null` | Where the issuer checks. `http`: port 80, no DNS token; not with a `cluster`, whose cert-manager uses the same path. `tls-alpn`: port 443, no DNS token; a name that fails is ordered again and again until the issuer's limit (D258). `dns`: for a wildcard. Null: `tls-alpn` with a `cluster`, else `http`. |
 | `acme.dnsProvider` | null or string | `null` | Traefik's name of the DNS provider, with `dns`. |
 | `acme.email` | string | **required** | The ACME account's contact. |
 | `acme.server` | string | `"https://acme-v02.api.letsencrypt.org/directory"` | The issuer's directory. |

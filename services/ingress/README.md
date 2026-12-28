@@ -140,14 +140,16 @@ then never answers on the machine's own.
 
 | Source | When |
 |---|---|
-| `acme` with `tls-alpn` (the default) | one entry machine, exact hostnames. No DNS token |
+| `acme` with `http` (the default without a `cluster`) | exact hostnames; the issuer reaches port 80. No DNS token |
+| `acme` with `tls-alpn` (the default with a `cluster`) | exact hostnames; the issuer reaches port 443. No DNS token |
 | `acme` with `dns` | a wildcard. The provider's variables are a prompted clan var |
 | `var` | a certificate you hold: a prompted clan var |
 
 `certificates.names` sets the source for one hostname or one wildcard.
 
-Point DNS at the machine before you deploy a new name. A name that
-points elsewhere uses up Let's Encrypt's five failures an hour at once.
+Point DNS at the machine before you deploy a new name. With `tls-alpn`
+a name that points elsewhere uses up Let's Encrypt's five failures an
+hour at once; with `http` it fails once and waits (D258).
 The timer `ingress-<instance>-acme-retry` orders missing names again,
 every 15 minutes at first, so a corrected record needs no deploy.
 

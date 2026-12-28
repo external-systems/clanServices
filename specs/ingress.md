@@ -296,7 +296,7 @@ which a machine may override.
 | `http3.enable` | `true` | HTTP/3 on UDP port 443. A CDN does not speak it to an origin |
 | `clientAuth.mode` | `"off"` | `"require"`: Traefik requires and verifies a client certificate on every HTTPS site; TLS passthrough is then an evaluation error. A layer-4 entry point has `sources` only |
 | `clientAuth.ca` | `null` | The CA certificates clients are verified against (PEM text: public, no secret) |
-| `acme` | `null` | `{ email; challenge = "tls-alpn"; dnsProvider = null; server; }`: Traefik's own ACME client on each entry machine (§6.4). `challenge = "dns"` needs a provider and a token |
+| `acme` | `null` | `{ email; challenge = null; dnsProvider = null; server; }`: Traefik's own ACME client on each entry machine (§6.4). `challenge = "dns"` needs a provider and a token |
 | `certificates.default` | `"acme"` | The source of a host backend's certificate: `"acme"` or `"var"` (§6.4) |
 | `certificates.names.<hostname>` | `{}` | The source for one hostname or one wildcard, instead of the default. An exact name wins over a wildcard |
 | `crowdsec.enable` | `true` | The machine runs CrowdSec and its bouncer (§9). False on one instance of a machine and true on another is an evaluation error |
@@ -332,7 +332,7 @@ which a machine may override.
   `"floating:<name>"` that no `floating-ip` instance names.
 - A host backend's hostname with no certificate source: `acme` unset
   and no entry in `certificates.names`.
-- `acme` with `challenge = "tls-alpn"` and a wildcard name, or
+- `acme` with `challenge` `http` or `tls-alpn` and a wildcard name, or
   `sources` set (§6.4); `challenge = "dns"` without a provider.
 - More than one entry machine (D256).
 - A backend that names an instance or a tag nobody has; a backend no
@@ -653,7 +653,8 @@ Which ACME challenge, and does the entry machine need a DNS token
 
 | The instance | Challenge | A DNS token on the entry machine |
 | --- | --- | --- |
-| One entry machine, exact hostnames | `tls-alpn`, on port 443 | no |
+| Exact hostnames, no `cluster` | `http`, on port 80 | no |
+| Exact hostnames, with a `cluster` | `tls-alpn`, on port 443 | no |
 | A wildcard name | `dns` | yes, always |
 | Behind a CDN's proxy, or with `sources` | `dns`, or a `var` | with `var`: no |
 
@@ -674,13 +675,16 @@ Which ACME challenge, and does the entry machine need a DNS token
   hours, then one in two hours, after a day once a day: Let's Encrypt
   allows five failures per name an hour and 1,152 in a row (suite
   `ingress-host`, IG29).
-- **A wrong name uses up its limit at once.** Every certificate that
-  arrives changes the configuration, and so does the temporary
-  certificate of the port 443 challenge: each time Traefik orders the
-  missing names again. The suite saw eleven orders of one wrong name in
-  30 seconds. The issuer's answer "too many" ends it; other names are
-  not touched. So point DNS at the machine first: a name corrected
-  later can take an hour or more.
+- **A wrong name fails once with `http`, and without end with
+  `tls-alpn`** (D258). Traefik orders the missing names again at every
+  change of its configuration. A certificate that arrives is one, and so
+  is the temporary certificate of the port 443 check, put there and
+  taken away around each order: the suite saw about 40 orders of one
+  wrong name in two minutes. The check over port 80 changes nothing. An
+  instance with a `cluster` keeps `tls-alpn`, because Traefik answers
+  its own check ahead of every route and would take cert-manager's path
+  (D229). There, point DNS at the machine first: a name corrected later
+  can take an hour or more.
 - Where the source is the cluster, the DNS token of cert-manager's
   challenge is in the cluster and never on an entry machine (§6.5).
 
@@ -1031,7 +1035,7 @@ Headscale client exports its tailnet there.
 | Part | Today (`specs/headscale.md`) | Behind `ingress` |
 | --- | --- | --- |
 | TLS | Headscale itself, or the machine's nginx (D128) | A third mode, `tls.mode = "ingress"`: Headscale on plain HTTP on loopback or the site link, and the export |
-| The certificate | Headscale's ACME, or nginx's | The instance's (§6.4): `acme` by `tls-alpn`, as Headscale does today, no DNS token |
+| The certificate | Headscale's ACME, or nginx's | The instance's (§6.4): `acme` by `http`, no DNS token |
 | The client's address | Seen directly, or from loopback's header | From the entry machines' header only |
 | The DERP relay (HTTPS, an upgrade) | Served by Headscale | Through Traefik (suite `headscale-ingress`, HI03) |
 | STUN (UDP 3478) | Served by Headscale | **Not through a proxy** (below) |

@@ -816,6 +816,13 @@ in {
         certificates.names."*.example.com" = "acme";
       } ["gate"];
     });
+  # D258
+  test_httpBesideCluster = fires "would take cert-manager's path" (clustered {
+    acme = {
+      email = "admin@example.com";
+      challenge = "http";
+    };
+  });
   test_dnsWithoutProvider = fires "needs `acme.dnsProvider`" (base
     // {
       front = front {
@@ -1346,7 +1353,7 @@ in {
     trustedProxies = ["198.51.100.0/24"];
     crowdsec.enable = false;
   } {crowdsec.enable = false;});
-  test_behindTlsAlpn = fires "the issuer's check over port 443 may end at" (behind {} {certificates.default = "acme";});
+  test_behindAcme = fires "the issuer's check may end at" (behind {} {certificates.default = "acme";});
   test_behindEntryPoint = fires "hands on HTTPS only" (behind {} {entryPoints.raw.port = 7000;});
   test_behindMutualFront = {
     expr = lib.any (lib.hasInfix "cannot ask for a client certificate") (messages (behind {

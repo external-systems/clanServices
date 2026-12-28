@@ -3,7 +3,7 @@
 #
 #   gate    role `entry` of two instances:
 #             public  192.168.1.3, 2001:db8:1::3: certificates over port
-#                     443 (`tls-alpn`) and one from a clan var
+#                     80 (`http`) and one from a clan var
 #             wild    192.168.1.13: a wildcard certificate by DNS
 #           192.168.1.19 belongs to no instance. Its own backends:
 #           go-httpbin (systemd), whoami (systemd, a container on
@@ -442,10 +442,10 @@ in {
         return found.group(1) if found else body
 
 
-    with subtest("certificates: over port 443, by DNS, from a clan var"):
+    with subtest("certificates: over port 80, by DNS, from a clan var"):
         for host in ["app", "box", "pair", "far"]:
             client.wait_until_succeeds(f"{CURL} -o /dev/null --cacert /tmp/roots.pem https://{host}.site.test/", timeout=60)
-        fact("IG01 four names got a certificate over port 443, with no DNS token", True, "app box pair far")
+        fact("IG01 four names got a certificate over port 80, with no DNS token", True, "app box pair far")
         client.wait_until_succeeds(f"{CURL} -o /dev/null --cacert /tmp/roots.pem https://one.wild.test/", timeout=60)
         names = client.succeed("openssl s_client -connect one.wild.test:443 -servername one.wild.test </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName")
         fact("IG02 one wildcard certificate by DNS serves two names", "DNS:*.wild.test" in names and status("https://two.wild.test/") == "200", names.strip())
@@ -545,6 +545,10 @@ in {
         orders = "journalctl -u ingress-public | grep -c 'Obtaining bundled SAN certificate. domains=late.site.test'"
         gate.wait_until_succeeds(f"a=$({orders}); sleep 10; test $a = $({orders})", timeout=90)
         rested = gate.succeed(orders).strip()
+        # each certificate that arrives orders the missing name once more,
+        # its own failure does not (D258)
+        certificates = int(gate.succeed("jq '.acme.Certificates | length' /var/lib/ingress-public/acme.json"))
+        fact("IG33 a failed order starts no other", int(rested) <= certificates + 1, f"{rested} orders, {certificates} certificates")
         client.succeed("printf 'server 127.0.0.1\nupdate delete late.site.test A\nupdate add late.site.test 1 A ${address.gate.v4}\nsend\n' | nsupdate")
         # the control: a reload alone orders nothing, Traefik skips an
         # unchanged configuration
