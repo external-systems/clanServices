@@ -34,21 +34,21 @@
     };
     server = {
       imageName = "ghcr.io/mdmesh-app/mdmesh-server";
-      imageDigest = "sha256:3913dc66beff4ea3719ce60c9d3d100dcab6c84aa9a24b443b9e46d7dd91a998";
-      hash = "sha256-clJwc3dTDU82D3mU3emFQGNQnb2W6RI2ftLB360muXg=";
-      finalImageTag = "0.6.4";
+      imageDigest = "sha256:e70960411dcb7f375da3215dbeef7d5ebf5cbc4e2153c94c35e014d6c3aa1d43";
+      hash = "sha256-dcyn/BXMnkwSr/HILCSj6xJv93UmQo+6UCu6HwfH66k=";
+      finalImageTag = "0.6.5";
     };
     supervisor = {
       imageName = "ghcr.io/mdmesh-app/mdmesh-supervisor";
-      imageDigest = "sha256:d984b46da6a2eb251fb31fc213e23d06fcfceda4def72073ff6467258624c645";
-      hash = "sha256-/+bglTB+/eZPQ4zLVyaWeHndGlvIGDpeFzjiHyBiZck=";
-      finalImageTag = "0.6.4";
+      imageDigest = "sha256:aeaccd448c04336223b20241dba8fa52a14aeb37699048bd1174196f2436223c";
+      hash = "sha256-+9xhyqlpj/qPfQh2tsFWai2YfauNe0qecJnvL3uHj2A=";
+      finalImageTag = "0.6.5";
     };
     web = {
       imageName = "ghcr.io/mdmesh-app/mdmesh-web";
-      imageDigest = "sha256:7c5a46d09f99302bb1b73e3ac2cadb3feb13c18b38218b82312707472830c612";
-      hash = "sha256-1jS8LroiC2E2zG1i9VO3AOV8USHSjr+ntkDKpFIonoo=";
-      finalImageTag = "0.6.4";
+      imageDigest = "sha256:db7b71dcaab0d6dcc99fae604af6f6ce4d32094f849ffaebc497c573f267a7f2";
+      hash = "sha256-tLzdxLR8V+Cm0oIpYOQ7HXOD6mAhud3VK4s0b2ODK3Q=";
+      finalImageTag = "0.6.5";
     };
   };
 in {

@@ -85,16 +85,16 @@ in {
         };
         version = mkOption {
           type = types.str;
-          default = "0.6.4";
+          default = "0.6.5";
           description = "The release the images are. The seed's SQL is of the same release and pinned in the service: change it with `images` by an update of the service.";
         };
         images = mkOption {
           type = types.attrsOf types.str;
           default = {
             postgres = "docker.io/library/postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328";
-            server = "ghcr.io/mdmesh-app/mdmesh-server:0.6.4@sha256:3913dc66beff4ea3719ce60c9d3d100dcab6c84aa9a24b443b9e46d7dd91a998";
-            supervisor = "ghcr.io/mdmesh-app/mdmesh-supervisor:0.6.4@sha256:d984b46da6a2eb251fb31fc213e23d06fcfceda4def72073ff6467258624c645";
-            web = "ghcr.io/mdmesh-app/mdmesh-web:0.6.4@sha256:7c5a46d09f99302bb1b73e3ac2cadb3feb13c18b38218b82312707472830c612";
+            server = "ghcr.io/mdmesh-app/mdmesh-server:0.6.5@sha256:e70960411dcb7f375da3215dbeef7d5ebf5cbc4e2153c94c35e014d6c3aa1d43";
+            supervisor = "ghcr.io/mdmesh-app/mdmesh-supervisor:0.6.5@sha256:aeaccd448c04336223b20241dba8fa52a14aeb37699048bd1174196f2436223c";
+            web = "ghcr.io/mdmesh-app/mdmesh-web:0.6.5@sha256:db7b71dcaab0d6dcc99fae604af6f6ce4d32094f849ffaebc497c573f267a7f2";
           };
           description = "The image of each part, by digest.";
         };
@@ -175,7 +175,7 @@ in {
         # Upstream's setup.sh seeds a new database with these.
         sqlOf = file: hash:
           pkgs.fetchurl {
-            url = "https://raw.githubusercontent.com/MDMesh-app/MDMesh/v0.6.4/install/sql/${file}";
+            url = "https://raw.githubusercontent.com/MDMesh-app/MDMesh/v0.6.5/install/sql/${file}";
             inherit hash;
           };
         init = sqlOf "hmdm_init.en.sql" "sha256-aNg/PMc7pliCi06FeVEbsnqj63Jrf5HGmC3tLSEy6mU=";
