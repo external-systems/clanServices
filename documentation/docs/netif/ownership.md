@@ -36,6 +36,23 @@ devices. A preset switches on when you enable its daemon:
 Each preset can be switched off on a machine. You can add an owner of your
 own for anything else.
 
+### A service that creates its own network
+
+The service claims its link in its own NixOS module. netif needs no change:
+
+```nix
+{
+  imports = [../../lib/ownership.nix];
+  clanServices.networking.owners.mdmesh.interfaces = ["^mdmesh0"];
+}
+```
+
+This is a NixOS option and not a clan export, because both services are on
+the same machine. Exports carry facts between machines.
+
+Networks with a default name (`podman1`, `br-…`) need nothing: the
+`containers` preset owns them.
+
 The rules are checked when the configuration builds. Each of these fails
 the build:
 
@@ -45,6 +62,8 @@ the build:
 - NetBird, Cloudflare WARP, ZeroTier, or scripted WireGuard
   (`networking.wireguard`, `wg-quick`) is enabled without an owner of that
   name. For WireGuard, use `routed-fabric`;
+- `networking.firewall.interfaces` names a link that netif does not declare
+  and nobody owns: some program creates it, and a reapply would delete it;
 - in a NetworkManager mode, an owner pattern that is not a plain name
   prefix (`^tap`).
 

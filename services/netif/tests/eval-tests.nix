@@ -701,6 +701,12 @@
       clanServices.networking.owners.zerotierone.interfaces = ["^zt"];
     }
     baseInventory);
+  firewallLinkKam = owners:
+    kamOf (withKamrui {
+        networking.firewall.interfaces.app0.allowedTCPPorts = [53];
+        clanServices.networking = {inherit owners;};
+      }
+      baseInventory);
   scriptedWireguardKam = kamOf (withKamrui {
       networking.wireguard.interfaces.wg9 = {
         ips = ["10.200.0.1/24"];
@@ -1360,6 +1366,15 @@ in {
     test_unownedDaemonRejected = {
       expr = failedAssertion zerotierKam "zerotierone (services.zerotierone.enable) has no ownership-registry preset";
       expected = true;
+    };
+    # A firewall rule for a link nobody declares or owns: another program
+    # makes that link, and a reapply would delete it.
+    test_unownedFirewallLinkRejected = {
+      expr = map (owners: failedAssertion (firewallLinkKam owners) "nobody owns, so a reapply would remove them (specs/netif.md N6): app0") [
+        {}
+        {app.interfaces = ["^app0"];}
+      ];
+      expected = [true false];
     };
     test_scriptedWireguardRejected = {
       expr = failedAssertion scriptedWireguardKam "wireguard (networking.wireguard.interfaces";

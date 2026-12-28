@@ -140,7 +140,7 @@
       "D258" = ["IG33"];
     };
     "services/mdmesh/tests/vm/default.nix" = {
-      "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12"];
+      "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12" "MD13"];
     };
     "services/ingress/tests/vm/crowdsec.nix" = {
       "D187" = ["IC01" "IC02" "IC03" "IC04" "IC05" "IC06" "IC07" "IC08" "IC10" "IC12"];

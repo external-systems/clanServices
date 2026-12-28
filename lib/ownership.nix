@@ -62,6 +62,16 @@
   # Invariant 4 (N5): iwd owns every Wi-Fi link, in every mode.
   wifiInterfaces = builtins.filter (regexMatches "^wl") declaredInterfaces;
 
+  # A firewall rule for a link says that the link exists. One that nobody
+  # declares or owns is another program's, and a reapply deletes it.
+  unownedFirewallLinks = builtins.filter (
+    name:
+      name
+      != "lo"
+      && !(lib.elem name declaredInterfaces)
+      && !(lib.any (owner: lib.any (regex: regexMatches regex name) owner.interfaces) ownerList)
+  ) (builtins.attrNames config.networking.firewall.interfaces);
+
   # Daemons that create links, rules or namespaces IfState would remove,
   # with no preset yet (N6). Defining owners.<name> by hand accepts one.
   unownedDaemons = lib.filter (daemon: daemon.enabled && !(cfg.owners ? ${daemon.name})) [
@@ -349,6 +359,10 @@ in {
       {
         assertion = unownedDaemons == [];
         message = "clanServices: ${lib.concatMapStringsSep "; " (daemon: "${daemon.name} (${daemon.option})") unownedDaemons} has no ownership-registry preset; IfState would remove its objects. Declare clanServices.networking.owners.<name> for it (specs/netif.md N6)";
+      }
+      {
+        assertion = !(ifstateMode && config.networking.ifstate.enable) || unownedFirewallLinks == [];
+        message = "clanServices: networking.firewall.interfaces names links that IfState does not declare and nobody owns, so a reapply would remove them (specs/netif.md N6): ${lib.concatStringsSep ", " unownedFirewallLinks}. The module that creates such a link declares clanServices.networking.owners.<name>.interfaces";
       }
       {
         assertion = !(owners ? containers) || containerOverlaps == [];

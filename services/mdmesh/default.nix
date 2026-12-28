@@ -277,6 +277,11 @@ in {
           }
         '';
       in {
+        imports = [../../lib/ownership.nix];
+
+        # Podman makes this bridge, not netif: a reapply would delete it.
+        clanServices.networking.owners.mdmesh.interfaces = ["^${bridge}"];
+
         assertions = [
           {
             assertion = (settings.ingress.instance == null) != (settings.ingress.tag == null);
