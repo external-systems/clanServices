@@ -58,17 +58,20 @@ day-2 GitOps pattern, never clan-rendered; member-facing private DNS is wholly d
 
 ## Usage
 
-Add this repository as a flake input and use the same `clan-core` instance:
+Add this repository as a flake input and follow its `clan-core`, the revision
+its VM suites run against:
 
 ```nix
 {
   inputs = {
-    clan-core.url = "https://git.clan.lol/clan/clan-core/archive/main.tar.gz";
     clanServices.url = "github:external-systems/clanServices";
-    clanServices.inputs.clan-core.follows = "clan-core";
+    clan-core.follows = "clanServices/clan-core";
   };
 }
 ```
+
+`clan-core` is pinned to one exact revision in `flake.nix`, and moves only by
+an edit there.
 
 The locked transitive `external-systems/pkgs` input (named `org-pkgs`) supplies nixpkgs,
 flake-parts, runtime packages, overlays, and airgap artifacts; consumers do
