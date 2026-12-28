@@ -107,6 +107,8 @@ in {
         servers = lib.concatMap (s: s.loadBalancer.servers) (lib.attrValues route.http.services);
         password = c.clan.core.vars.generators.mdmesh-demo.files.admin-password.deploy;
         noFileServer = c.systemd.services ? mdmesh-apks;
+        # netif leaves the containers' bridge alone
+        bridgeClaimed = lib.elem "^mdmesh0" c.networking.ifstate.settings.parameters.ignore.ifname;
         problems = lib.filter (lib.hasPrefix "mdmesh") (failed c);
       };
     expected = {
@@ -115,6 +117,7 @@ in {
       servers = [{url = "http://127.0.0.1:8090";}];
       password = false;
       noFileServer = false;
+      bridgeClaimed = true;
       problems = [];
     };
   };

@@ -97,7 +97,9 @@ frozen (planned for the 0.1.x release).
    behavior goes in the shared lib (`lib/kube-cluster/`) — fix once, not
    twice.
 5. Multi-instance safe: namespace every global (systemd units, generators,
-   interfaces) by `instanceName`.
+   interfaces) by `instanceName`. A service whose software creates a
+   link, namespace, route or rule outside IfState claims it in its own
+   module (`clanServices.networking.owners.<name>`, `specs/netif.md` N6).
 6. Secrets: clan vars own the bootstrap plane only (CAs, tokens,
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
