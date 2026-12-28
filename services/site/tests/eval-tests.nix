@@ -637,17 +637,18 @@ in {
   };
 
   # D260: a border's own pods leave by the self link, but not toward the
-  # other nodes and their pods: those lie behind the nodes' link.
+  # other nodes and their pods: those lie behind the nodes' link. Nor
+  # toward the own pods: the host's address towards them is in their range.
   test_hcloudEdgeNodeLink = {
     expr = let
       rules = builtins.filter (rule: (rule.priority or 0) == 940) edgeAlpha.networking.ifstate.settings.routing.rules;
     in {
       others = lib.all (range: lib.any (rule: rule.to == range && rule.table == 254) rules) ["2001:db8:12::1/128" "2001:db8:12:0:1::/80"];
-      own = lib.any (rule: lib.hasPrefix "2001:db8:11:" rule.to) rules;
+      own = map (rule: rule.to) (builtins.filter (rule: lib.hasPrefix "2001:db8:11:" rule.to && rule.table == 254) rules);
     };
     expected = {
       others = true;
-      own = false;
+      own = ["2001:db8:11:0:1::/80"];
     };
   };
 

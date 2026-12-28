@@ -1295,6 +1295,35 @@ in {
                 provider.succeed(f"ip route replace {routed['beta']} via {priv4['beta']} dev eth2 onlink")
                 code, out = fetch(web["alpha"]["name"], web["beta"]["v4"], tries=5)
                 check(code == 0, "the route back, the path is back", out[-80:])
+            # A host's open connection to its own pod outlives a change of the
+            # rules: the kernel looks the path up again, now with the source
+            # address set, which lies in the range of the node's own pods.
+            with soft_checks("host to its own pod") as check:
+                def open_connection(node, address):
+                    return node.execute(
+                        "timeout 20 bash -c '"
+                        f"exec 3<>/dev/tcp/{address}/8080 || exit 9; echo opened; "
+                        "ip -6 rule add to 2001:db8:ffff::1 lookup main pref 32000; ip -6 rule del to 2001:db8:ffff::1 lookup main pref 32000; "
+                        'printf "GET /cgi-bin/host HTTP/1.0\\r\\n\\r\\n" >&3; timeout 5 head -n 1 <&3 | grep -a " 200"'
+                        "' 2>&1"
+                    )
+                for node in nodes:
+                    address = web[node.name]["v6"]
+                    code, out = open_connection(node, address)
+                    check(code == 0, f"{node.name}: an open IPv6 connection from the host to its own pod outlives a rule change", out[-120:])
+                # only a border with a self link sends its pods' range out by it
+                node = nodes[0]
+                own = node.succeed("ip -6 rule | awk '/^951:/ {print $3}'").strip()
+                check(bool(own) == ${
+      if ecmp
+      then "True"
+      else "False"
+    }, f"{node.name}: the rule for its own pods' range is there on a border with a self link only", own)
+                if own:
+                    node.succeed(f"ip -6 rule del to {own} lookup main pref 940")
+                    code, out = open_connection(node, web[node.name]["v6"])
+                    check("opened" in out and code != 0, f"control: without the rule for {node.name}'s own pods the same connection opens and is lost", out[-120:])
+                    node.succeed(f"ip -6 rule add to {own} lookup main pref 940")
             for node in nodes:
                 code, preview = node.execute("netif-preview")
                 assert code == 0, f"{node.name}: IfState would change a live border:\n{preview}"

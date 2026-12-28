@@ -1089,6 +1089,15 @@
             table = selfTable;
           })
           ownPodSources
+          # The host's own address towards the pods (Cilium's router
+          # address) lies in the same range. Without this rule a
+          # connection from the host to a pod of its own leaves through
+          # the self link as soon as the kernel looks its path up again.
+          ++ map (range: {
+            priority = 940;
+            to = range;
+            table = 254;
+          }) (lib.subtractLists insideRanges ownPodSources)
         );
       # DP-F24: a reply from an entry address leaves by the entry's
       # holder. Traffic to an inside address stays on the main table.

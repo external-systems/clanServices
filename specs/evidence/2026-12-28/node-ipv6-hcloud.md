@@ -99,5 +99,71 @@ beyond 0.1 Gbit/s.
 - One WireGuard peer is one UDP flow, so RPS cannot spread it:
   <https://github.com/meehien/linux-bpi/issues/128>
 
-Not tested here yet: `hcnet`. RPS deserves a second look on it, since
-the guest then does the merging.
+## The provider's new network stack (`hcnet`, beta)
+
+Switched per server in the provider's console. Two of the three servers
+were switched, one after the other. Each was unreachable for 4 to 5 s,
+and its open SSH connections survived. The switch outlives a reboot. The
+cards still have one receive queue.
+
+iperf3 between the two, Gbit/s, mean of both directions and three rounds
+(lowest to highest):
+
+| | Old stack | One server switched | Both switched |
+| --- | --- | --- | --- |
+| IPv6, 1 stream | 0.87 (0.82 to 0.92) | 0.91 (0.87 to 0.95) | 1.02 (0.93 to 1.08) |
+| IPv6, 4 streams | 1.02 (0.98 to 1.07) | 0.99 (0.93 to 1.07) | 1.01 (0.85 to 1.15) |
+| IPv4, 1 stream | 5.42 (4.66 to 6.41) | 5.94 (4.78 to 7.58) | 7.09 (6.36 to 7.50) |
+| IPv4, 4 streams | 8.82 (7.32 to 10.97) | 8.72 (7.61 to 10.44) | 7.27 (6.03 to 7.76) |
+
+- The packet limit is gone: a card is handed up to 312 thousand
+  packets/s of plain UDP, where it was about 145.
+- WireGuard does not use that. It stays near 85 thousand packets/s, with
+  one core of the receiver 98 to 100% in softirq. The profile is flat:
+  the outer packets' way through the card, nftables, BPF and routing.
+  Receiving in the host in place of a pod gives the same speed.
+- Tuning again, three rounds, one direction, mean in Gbit/s for IPv6 with
+  1 and 4 streams: as it is 0.94, 0.96; UDP GRO forwarding 0.96, 0.98;
+  RPS off the interrupt's core 0.89, 0.94; both 0.86, 0.89; UDP GRO
+  forwarding with threaded NAPI 0.86, 0.93. RPS moves the full core and
+  does not empty it. Nothing is adopted.
+- The public addresses moved from one switched server to the other when
+  the holder rebooted: 0 of 465 requests failed on each family.
+
+## Found on the way: a host's connections to its own IPv6 pods
+
+Cilium's IPv6 health check of a node's own endpoint failed now and then,
+on both network stacks. A border's rule at 951 sends everything from its
+own pods' range out by the self link, and the host's own address towards
+its pods is in that range. A connection starts well and is lost when the
+kernel looks its path up again. After a rule was added and removed, 3 of
+3 open connections were lost on two servers; with a rule for the own
+range at 940, 0 of 3. IPv4 is not affected. `edge` now sets that rule,
+and `k3s-native-edge` tests it with a control.
+
+## Kernel WireGuard against `wireguard-go` and Tailscale
+
+Between the two switched servers, on the private network, with the tunnel's
+end in a network namespace of its own. iperf3 between the hosts, not
+between pods, three rounds, lowest to highest in Gbit/s. `wireguard-go`
+0.0.20250522, Tailscale 1.106.5 with a Headscale server.
+
+| | IPv4, 1 stream | IPv4, 4 streams | IPv6, 1 stream | IPv6, 4 streams | IPv6, 4 streams, reverse |
+| --- | --- | --- | --- | --- | --- |
+| Kernel, MTU 1390 | 0.90 to 1.04 | 0.95 to 1.08 | 0.93 to 1.03 | 0.94 to 1.04 | 0.97 to 1.01 |
+| `wireguard-go`, MTU 1390 | 2.64 to 2.80 | 2.82 to 2.94 | 2.51 to 2.76 | 2.50 to 2.88 | 2.47 to 2.62 |
+| Tailscale, MTU 1280 | 2.37 to 2.60 | 2.32 to 2.66 | 2.39 to 2.60 | 2.40 to 2.69 | 2.03 to 5.25 |
+
+- `wireguard-go` takes 259 thousand packets/s from the card with the
+  busiest core at 55%; the kernel's link takes 78 thousand with one core
+  at 100%. It reads and writes the socket in batches (UDP GRO and GSO).
+- 259 thousand is more than the old network stack handed on (about 145),
+  so the gain needs `hcnet` on the receiving server. Not measured on the
+  old stack.
+- Tailscale connected directly over the private network. Its first
+  packets went through the relay.
+- Not tested: pods over such a link, a restart of the program, and its
+  behaviour when the CPU is busy. A userspace link goes down with its
+  process; the kernel's does not.
+- Tailscale left its routing rules (5210 to 5270) behind after
+  `tailscaled --cleanup`; they were removed by hand.
