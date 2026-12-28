@@ -352,9 +352,9 @@ in {
               description = "The issuer's directory.";
             };
             challenge = mkOption {
-              type = types.enum ["tls-alpn" "dns"];
-              default = "tls-alpn";
-              description = "`tls-alpn`: the issuer checks port 443, no DNS token. `dns`: for a wildcard, or where DNS lists several machines (D211).";
+              type = types.nullOr (types.enum ["http" "tls-alpn" "dns"]);
+              default = null;
+              description = "Where the issuer checks. `http`: port 80, no DNS token; not with a `cluster`, whose cert-manager uses the same path. `tls-alpn`: port 443, no DNS token; a name that fails is ordered again and again until the issuer's limit (D258). `dns`: for a wildcard. Null: `tls-alpn` with a `cluster`, else `http`.";
             };
             dnsProvider = mkOption {
               type = types.nullOr types.str;
@@ -619,6 +619,18 @@ in {
       # cert-manager may answer an issuer on port 80 (D229). Behind a CDN
       # no issuer reaches it.
       httpChallenge = hasCluster && !mutual;
+      # Traefik answers its own check on that path ahead of every route, so
+      # beside a cluster it uses port 443 (D258)
+      challenge =
+        if settings.acme == null
+        then null
+        else if settings.acme.challenge != null
+        then settings.acme.challenge
+        else if hasCluster
+        then "tls-alpn"
+        else "http";
+      # the issuer has to reach the machine
+      checksHere = challenge == "http" || challenge == "tls-alpn";
 
       # What this machine's instances behind this one serve: each is a
       # backend whose TLS is passed through (D215). One level only.
@@ -817,7 +829,7 @@ in {
         ++ lib.optionals inner (
           lib.optional (hostnames == [] && settings.behind.hostnames == []) "'${settings.behind.instance}' has no hostname to hand on: name them in `behind.hostnames`"
           ++ lib.optional settings.http3.enable "'${settings.behind.instance}' passes TCP on, and this instance would offer HTTP/3 at that one's address: set `http3.enable = false`"
-          ++ lib.optional (settings.acme != null && settings.acme.challenge == "tls-alpn" && ordered != []) "the issuer's check over port 443 may end at '${settings.behind.instance}': use `acme.challenge = \"dns\"`, or the source \"var\""
+          ++ lib.optional (checksHere && ordered != []) "the issuer's check may end at '${settings.behind.instance}': use `acme.challenge = \"dns\"`, or the source \"var\""
           ++ lib.optional (written == [] && settings.entryPoints != {}) "`entryPoints` need an address of the instance's own: '${settings.behind.instance}' hands on HTTPS only"
         )
         # --- the cluster
@@ -865,10 +877,11 @@ in {
         # --- certificates
         ++ lib.optional (ordered != [] && settings.acme == null) "no certificate for ${quoted ordered}: set `acme`, or give the name the source \"var\" in `certificates`"
         ++ lib.optionals (settings.acme != null) (
-          lib.optional (settings.acme.challenge == "dns" && settings.acme.dnsProvider == null) "`acme.challenge = \"dns\"` needs `acme.dnsProvider`"
-          ++ lib.optionals (settings.acme.challenge == "tls-alpn" && ordered != []) (
-            lib.optional restricted "the issuer checks port 443 from addresses it does not publish, and `sources` keeps them out: use `acme.challenge = \"dns\"`, or the source \"var\""
-            ++ lib.optional (wildcards != []) "an issuer gives no wildcard certificate (${quoted wildcards}) over port 443: use `acme.challenge = \"dns\"`, or the source \"var\""
+          lib.optional (challenge == "http" && hasCluster) "`acme.challenge = \"http\"` would take cert-manager's path on port 80 from the cluster '${toString settings.cluster}': leave it unset, or use \"dns\""
+          ++ lib.optional (challenge == "dns" && settings.acme.dnsProvider == null) "`acme.challenge = \"dns\"` needs `acme.dnsProvider`"
+          ++ lib.optionals (checksHere && ordered != []) (
+            lib.optional restricted "the issuer checks from addresses it does not publish, and `sources` keeps them out: use `acme.challenge = \"dns\"`, or the source \"var\""
+            ++ lib.optional (wildcards != []) "an issuer gives no wildcard certificate (${quoted wildcards}) over port 80 or 443: use `acme.challenge = \"dns\"`, or the source \"var\""
           )
         )
         # --- backends
@@ -1153,7 +1166,7 @@ in {
         inherit (config.clan.core.vars) generators;
         # A middleware nobody uses, different every time.
         writeRetry = ''printf '{"http":{"middlewares":{"acme-retry":{"headers":{"customRequestHeaders":{"X-Unused":"%s"}}}}}}' "$(date +%s%N)" > /run/${unit}/retry.yaml'';
-        dnsToken = settings.acme != null && settings.acme.challenge == "dns";
+        dnsToken = challenge == "dns";
         pluginPackage = pluginFor pkgs.stdenv.hostPlatform.system;
         # A var that changes is read at the next start only.
         restarted.restartUnits = ["${unit}.service"];
@@ -1394,7 +1407,11 @@ in {
                     UMask = "0027";
                     ExecStart = "${lib.getExe (traefikFor pkgs.stdenv.hostPlatform.system)} --configFile=${yaml "${unit}.yaml" (traefik.static {
                       inherit ownPorts stateDir logDir httpChallenge;
-                      inherit (settings) entryPoints acme;
+                      inherit (settings) entryPoints;
+                      acme =
+                        if settings.acme == null
+                        then null
+                        else settings.acme // {inherit challenge;};
                       inherit (settings.limits) timeouts;
                       metrics =
                         if settings.metrics.enable

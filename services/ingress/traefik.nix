@@ -188,6 +188,8 @@ in {
         // (
           if acme.challenge == "dns"
           then {dnsChallenge.provider = acme.dnsProvider;}
+          else if acme.challenge == "http"
+          then {httpChallenge.entryPoint = "web";}
           else {tlsChallenge = {};}
         );
     };

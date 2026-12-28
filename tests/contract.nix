@@ -137,6 +137,7 @@
       "D212" = ["IG11"];
       "D213" = ["IG12" "IG13"];
       "D228" = ["IG30" "IG31" "IG32"];
+      "D258" = ["IG33"];
     };
     "services/mdmesh/tests/vm/default.nix" = {
       "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12"];
