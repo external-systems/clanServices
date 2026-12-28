@@ -35,15 +35,10 @@ in {
       default = "";
       description = "The instance's name.";
     };
-    standby = mkOption {
-      type = types.bool;
-      default = false;
-      description = "The machine is a cold standby of the instance: whoever moves the addresses starts it.";
-    };
     healthPort = mkOption {
       type = types.port;
       default = 0;
-      description = "Where the instance answers `/ping`: on loopback, and for the machines that move its addresses.";
+      description = "Where the instance answers `/ping`: on loopback.";
     };
     cluster = mkOption {
       type = types.nullOr types.str;
@@ -138,16 +133,11 @@ in {
       default = null;
       description = "The Secret with the DNS token of cert-manager's challenge, which the kube service writes from a clan var. Null: none.";
     };
-    providers = lib.genAttrs ["crd" "ingress"] (provider:
-      mkOption {
-        type = types.bool;
-        default = false;
-        description = "The instance reads ${
-          if provider == "crd"
-          then "Traefik's own objects"
-          else "Kubernetes Ingress objects"
-        } of the cluster.";
-      });
+    providers.crd = mkOption {
+      type = types.bool;
+      default = false;
+      description = "The instance reads Traefik's own objects of the cluster.";
+    };
     sites = {
       hostnames = strings "The hostnames of the entry machine's own sites: no object of the cluster may take one.";
       freeEntryPoints = {

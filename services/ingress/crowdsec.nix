@@ -31,10 +31,6 @@
   clusterLogs ? [],
   # this machine drops who is banned
   bouncer,
-  # the instances here when all of them are cold standbys, else []: the
-  # engine then runs while one of them serves (D217); the bans and the
-  # bouncer always do (D225)
-  restingFor ? [],
   # addresses and networks that are never banned
   never,
   rulesFor,
@@ -351,8 +347,7 @@ in {
   systemd.services = {
     ingress-crowdsec = lib.mkIf runs {
       description = "CrowdSec for the ingress instances of this machine";
-      wantedBy = lib.optional (restingFor == []) "multi-user.target";
-      unitConfig.ConditionPathExists = lib.mkIf (restingFor != []) (map (instance: "|/run/ingress-serve/${instance}") restingFor);
+      wantedBy = ["multi-user.target"];
       wants = ["network-online.target"] ++ map (c: c.apiUnit) clusterLogs;
       after = ["network-online.target"] ++ map (instance: "ingress-${instance}.service") logs ++ map (c: c.apiUnit) clusterLogs;
       path = [pkgs.crowdsec pkgs.jq];

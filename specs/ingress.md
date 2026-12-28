@@ -85,9 +85,8 @@ Non-goals:
 | Word | Meaning |
 | --- | --- |
 | Entry machine | A machine that takes public traffic for an instance. It may be a cluster node or not |
-| Instance | One clan instance of `ingress`: one Traefik process per entry machine, with its own addresses, token, routes and log |
+| Instance | One clan instance of `ingress`: one Traefik process on one entry machine, with its own addresses, token, routes and log |
 | Scope | What an instance may read in the cluster: named namespaces, or the whole cluster |
-| Shard | One of the 1 to n entry machines of an instance. Every shard is active (§3) |
 | `node` | In `addresses`: the own address of whichever entry machine runs the instance (§5.1) |
 | CDN instance | An instance that only a CDN's proxy may reach (§3.1) |
 | Entry point | A Traefik listener: an address, a port, TCP or UDP. Static: a restart to add one |
@@ -110,20 +109,14 @@ Non-goals:
   export of a kube service (D208).
 - **Known limitation: one instance reads one cluster, never two**
   (D208). Traefik's static configuration holds one Gateway API
-  provider, one CRD provider and one Ingress provider, each with one
+  provider and one CRD provider, each with one
   API endpoint (§13). So: one instance per cluster, and as many
   instances on a machine as there are clusters (§3.3).
 - Every instance may front host backends, with or without a cluster.
-- An instance has 1 to n entry machines and is ACTIVE on every one
-  (D202): the same configuration, all serving. Who gets a connection
-  is decided by where its address arrives (§5), not by `ingress`:
-
-| The instance listens on | DNS holds | A machine dies |
-| --- | --- | --- |
-| each machine's own addresses (`node`) | one A and one AAAA per machine: n of each | Its records still point at it until they are removed. Clients retry another record; a CDN's proxy does that itself |
-| floating addresses | one A and one AAAA | `floating-ip` moves them to another machine (§5.3) |
-| both | both sets | each by its own rule |
-
+- **One machine serves an instance** (D256); a second one is an
+  evaluation error. A machine that dies takes its instances with it.
+  An address that must outlive its machine is an `edge` entry with
+  `floating-ip`, and what it leads to runs in the cluster.
 - Several instances share one machine when their addresses differ
   (§5.2). Each has port numbers of its own; nftables maps the public
   ports to them. Everything global is named by the instance: the unit
@@ -135,17 +128,16 @@ Non-goals:
 - What every instance has of its own (D203): Prometheus metrics, rate
   limits and timeouts, a health endpoint (§6.1).
 
-### 3.1 The worked example: two instances on the same entry machines
+### 3.1 The worked example: two instances on one entry machine
 
-The owner's two instances (D194, D202), with placeholder zones. Both
-run on the same two entry machines.
+The owner's two instances (D194), with placeholder zones.
 
 | | `cdn` | `direct` |
 | --- | --- | --- |
 | Zone | `example.com`, behind a CDN's proxy | `example.org`, DNS only |
 | Scope | the whole cluster | one namespace |
-| Addresses | `node`, IPv6 only: no IPv4 at the origin | one floating IPv4 and one floating IPv6 address |
-| DNS (§5.4) | `*.example.com` and the apex, proxied: one AAAA per entry machine | `*.example.org` and the apex, not proxied: one A and one AAAA |
+| Addresses | `node`, IPv6 only: no IPv4 at the origin | an IPv4 and an IPv6 address of its own |
+| DNS (§5.4) | `*.example.com` and the apex, proxied: one AAAA | `*.example.org` and the apex, not proxied: one A and one AAAA |
 | Who connects | the CDN's proxy only | anyone |
 | Lock 1 | `sources`: the CDN's ranges, in nftables | none |
 | Lock 2 | mutual TLS: the CDN's client certificate (authenticated origin pulls) | none |
@@ -153,12 +145,11 @@ run on the same two entry machines.
 | The client's address | from the CDN's header, believed only from the CDN's ranges (`trustedProxies`) | the packet's source |
 | Bans (§9) | in Traefik, by the pinned bouncer plugin | in nftables |
 | HTTP/3 | off at the origin: the CDN does not speak it to an origin (§13). Clients still get it from the CDN. Round 2: HTTP/3 to the mutual-TLS instance timed out (it was not prepared there) | on |
-| A machine dies | the CDN stops using that record's address *(not verified: how fast)* | `floating-ip` moves both addresses |
 
 ```nix
-# inventory, both instances on the entry machines e1 and e2
+# inventory, both instances on the entry machine e1
 ingress-cdn.roles.entry = {
-  machines = { e1 = {}; e2 = {}; };
+  machines.e1 = {};
   settings = {
     cluster = "prod";
     scope.kind = "cluster";
@@ -173,20 +164,20 @@ ingress-cdn.roles.entry = {
   };
 };
 ingress-direct.roles.entry = {
-  machines = { e1 = {}; e2 = {}; };
+  machines.e1 = {};
   settings = {
     cluster = "prod";
     scope.kind = "namespaces";
     scope.namespaces = ["shop"];
-    addresses.ipv4 = ["floating:web"];
-    addresses.ipv6 = ["floating:web"];
+    addresses.ipv4 = ["203.0.113.50"];
+    addresses.ipv6 = ["2001:db8:f::50"];
     dns.zones."example.org" = { names = ["*" "@"]; proxied = false; };
   };
 };
 ```
 
 - The two never meet: `cdn` binds each machine's own IPv6 address,
-  `direct` binds the floating addresses. No address and port is in
+  `direct` binds two more. No address and port is in
   common (§5.2).
 - Lock 1 alone is not enough: "A connection from a Cloudflare IP
   address does not prove that a request passed through your zone"
@@ -198,7 +189,7 @@ ingress-direct.roles.entry = {
   pin and a deploy. Nothing is fetched at run time (D194). The CDN
   says its ranges "do not change frequently" and are listed before
   they are used (§13).
-- Round 2 (§12.3): both instances ran on both entry machines, each
+- Round 2 (§12.3): both instances ran on one machine, each
   with its own Traefik process, GatewayClass, ports and log, and
   mutual TLS on the Gateway of `cdn`. No real CDN was in the test.
 
@@ -210,7 +201,6 @@ instances read (§13, Traefik 3.8):
 | Provider | The selector | Default here |
 | --- | --- | --- |
 | Gateway API | `gatewayClass` (one GatewayClass name), `gateways` (named Gateways), `namespaces` | GatewayClass `ingress-<instance>` |
-| Kubernetes Ingress | `ingressClass`, `namespaces`, `labelSelector` | off; IngressClass `ingress-<instance>` when on |
 | Traefik CRD | `ingressClass` (the value of `spec.ingressClassName` or the old annotation), `labelSelector` (every Traefik object must match), `namespaces` | class `ingress-<instance>` |
 
 - Every Traefik instance has the same Gateway controller name
@@ -227,8 +217,7 @@ instances read (§13, Traefik 3.8):
     addresses to them (§5.2);
   - a Gateway's listener then names the instance's port, not the
     public one (`ingress-entry`, IE02).
-- A scoped instance's Ingress provider needs the class annotation on
-  the Ingress (round 2: such an Ingress was served).
+- Kubernetes Ingress objects are read by no instance (D257).
 
 ### 3.3 Several clusters behind one machine
 
@@ -242,7 +231,7 @@ instances read (§13, Traefik 3.8):
 - The instance of a cluster names its front, not the other way round.
   The front learns the hostnames by export: those of the listeners, the
   host sites, the dashboard, and `behind.hostnames` for names only an
-  IngressRoute or an Ingress has. An exact name goes before another
+  IngressRoute has. An exact name goes before another
   cluster's wildcard (IK06).
 - The front dials the instance's own HTTPS port on loopback, with the
   PROXY protocol: access log, bans and pods have the client's address
@@ -286,7 +275,6 @@ which a machine may override.
 | `entryPoints.<name>` | `web` 80, `websecure` 443 with HTTP/3 | `{ port; protocol = "tcp" or "udp"; http3 = false; addresses = null; idle = 30; }`. The declared list of §3: a deploy and a restart to add one. `port` is the public port; Traefik listens on a port of the instance's own (§5.2). `addresses` (`null`: all of the instance's) binds the listener to some of them, so two listeners may have one public port (§8) |
 | `providers.gateway.enable` | `true` | Gateway API: HTTPRoute, GRPCRoute, TLSRoute, TCPRoute |
 | `providers.gateway.gatewayClass` | `"ingress-<instance>"` | The GatewayClass the instance serves |
-| `providers.ingress.enable` | `false` | Kubernetes Ingress. The token may then list Nodes: Traefik asks for them together with the IngressClasses, or for neither |
 | `providers.crd.enable` | `true` | IngressRoute, IngressRouteTCP, IngressRouteUDP, Middleware, TLSOption |
 | `providers.docker.enable` | `false` | Containers on this machine only, by label (§7.4) |
 | `tags` | `[]` | Names a backend may ask for instead of the instance's name (§7.1) |
@@ -345,9 +333,8 @@ which a machine may override.
 - A host backend's hostname with no certificate source: `acme` unset
   and no entry in `certificates.names`.
 - `acme` with `challenge = "tls-alpn"` and a wildcard name, or
-  `sources` set, or more than one entry machine on `node` addresses
-  (§6.4); `challenge = "dns"` without a provider; `acme` on more than
-  five entry machines.
+  `sources` set (§6.4); `challenge = "dns"` without a provider.
+- More than one entry machine (D256).
 - A backend that names an instance or a tag nobody has; a backend no
   entry machine can reach by the rule of §7.2; two backends with one
   hostname and one path on one instance; a backend whose
@@ -361,42 +348,32 @@ which a machine may override.
 - An entry machine that is a cluster node, where §11 item 9 says so.
 - `scope.kind = "cluster"` with an empty `scope.namespaces`: no
   certificate could be read, and an empty list means every Secret to
-  Traefik. Also with `providers.ingress.enable` (§6.2).
+  Traefik.
 
 ## 5. Addresses
 
 ### 5.1 One shape
 
-An entry of `addresses.ipv4` or `addresses.ipv6` is one string
-(D202):
+An entry of `addresses.ipv4` or `addresses.ipv6` is one string:
 
 | Entry | Means | Resolved from |
 | --- | --- | --- |
 | `"node"` | the own public address, in that family, of whichever entry machine runs the instance. No address is written | the machine's netif settings, at evaluation, per machine |
-| `"floating:<name>"` | the floating address or prefix that `floating-ip` names `<name>` | the `floating_ip` export |
 | an address or a prefix | exactly that | nothing |
 
-- The three mix in one list. One instance on two machines with
-  `["node"]` listens on two different addresses, one per machine.
+- The two mix in one list.
 - An address is an address, whoever makes it arrive (D183):
 
 | The address is | Who makes it arrive | `ingress` does |
 | --- | --- | --- |
 | the machine's own | netif | binds it |
-| a floating IPv4 | `floating-ip` moves it; the provider routes it to the holder | binds it on every entry machine, also where it does not arrive yet |
-| a routed or floating IPv6 prefix | netif or `floating-ip` | accepts the whole prefix with one `local` route in table `local`, and binds what it needs |
+| a routed IPv6 prefix | netif | accepts the whole prefix with one `local` route in table `local`, and binds what it needs |
 
 - Field test 2026-12-24: one `local` route accepts the whole routed
   prefix. A socket bound to one address of it needs
   `net.ipv6.ip_nonlocal_bind=1`; a wildcard listener does not.
   `ingress` sets the sysctl and writes the route through IfState
   (`specs/netif.md`: the one static renderer, D61).
-- A floating IPv4 is bound the same way on a machine that does not
-  hold it: `net.ipv4.ip_nonlocal_bind=1`, no address on a link. So
-  Traefik runs on every entry machine all the time and a move needs
-  no restart. Round 2: both floating addresses moved from A to B and
-  nothing was done on B; its rules were there since boot (§12.3)
-  *(to prove in a suite: `ingress-two-entries`)*.
 - UDP entry points are bound per address, never to the wildcard:
   a wildcard UDP socket answers from the wrong source on a floating
   address (field test 2026-12-24; the same finding as
@@ -430,45 +407,16 @@ An entry of `addresses.ipv4` or `addresses.ipv6` is one string
   on IPv4 need two IPv4 addresses. On IPv6 each instance takes its own
   address of the prefix.
 
-### 5.3 What `floating-ip` does
+### 5.3 Floating addresses
 
-`floating-ip` moves the written `addresses` of the instances it names,
-as one unit, between one entry machine outside the cluster and its cold
-standbys on the cluster's servers (`specs/floating-ip.md` §11, D219).
+`floating-ip` moves none of `ingress` (D256). It moves entries of
+`edge` between the servers of a cluster (`specs/floating-ip.md`).
 
-| From here | For what |
-| --- | --- |
-| The export's `dns.targets` of kind `address` | Which addresses move |
-| `standby` and `healthPort` in the export | The checks at evaluation, and where `/ping` answers |
-| `ingress-standby serve\|rest\|status <instance>` | The mover starts and stops a cold instance. Root does it directly; members of the group `ingress-standby` ask a root helper over a socket, which knows this machine's cold instances only |
-| The firewall of the primary | `/ping` is open to the candidates' addresses, and to loopback everywhere else |
-
-- A **cold standby** (`standby = true` on a machine, D217) runs nothing
-  of the instance but the bans, until `ingress-<instance>-serve.service`
-  starts there. That unit takes the written `addresses` on the loopback
-  interface, starts Traefik, the API front and CrowdSec's engine, and
-  loads the redirects once Traefik is ready. Stopped, it undoes all of
-  it. Whatever moves the addresses starts and stops it.
-  - At rest no redirect is loaded: the machine's own requests to the
-    address go to the machine that serves (`ingress-standby`, IS03).
-  - A client's first packets are dropped until Traefik is ready, and it
-    tries again: nobody is refused (IS06). First answer after 1.1 s in
-    the VM suite.
-  - A unit whose secret changed is started by NixOS. At rest its start
-    does nothing (IS02).
-  - A reboot is a rest: the mark is in `/run`.
-- Every other entry machine serves all the time (D202). A floating
-  address reaches one of them: its holder. A `node` address reaches
-  its own machine. So an instance on `node` addresses is served by
-  all its machines at once, and an instance on floating addresses by
-  one at a time, with the others ready.
-- **Without a cluster `floating-ip` moves nothing**: its lock is an
-  object in the cluster (D216). An instance with no cluster on several
-  entry machines uses `node` addresses, or its floating address stays
-  where the infra clan's tofu put it (§14.2).
-- `node` addresses are not moved. `floating-ip` has nothing to do for
-  an instance that has only those.
-- A move drops what is open (§11 item 5).
+- A provider's floating address may be written in `addresses` when it
+  is assigned to the machine for good. Nothing moves it.
+- A machine that may hold an `edge` entry and has an instance too needs
+  written `addresses`, or the instance would answer at that entry
+  (D224).
 
 ### 5.4 DNS
 
@@ -591,7 +539,7 @@ for the instance" is built from named namespaces:
 
 | `scope.kind` | The identity may read | Bound by |
 | --- | --- | --- |
-| `namespaces` | In each of `scope.namespaces`: Services, EndpointSlices, Secrets, ConfigMaps, Gateways, routes, Traefik objects. In the cluster: GatewayClasses, IngressClasses and the list of namespaces | One RoleBinding per namespace; one small ClusterRole |
+| `namespaces` | In each of `scope.namespaces`: Services, EndpointSlices, Secrets, ConfigMaps, Gateways, routes, Traefik objects. In the cluster: GatewayClasses and the list of namespaces | One RoleBinding per namespace; one small ClusterRole |
 | `cluster` | In the cluster: the same kinds without Secrets. Secrets only in `scope.namespaces` | One ClusterRoleBinding; one RoleBinding per namespace for Secrets |
 
 - The kube services label each named namespace
@@ -627,16 +575,14 @@ for the instance" is built from named namespaces:
   Secrets in every namespace it watches and waits for that list, so as
   it is it needs the right to all of them. The Traefik of
   external-systems/pkgs has one setting more, `secretNamespaces`
-  (D222): routes from everywhere, Secrets from `scope.namespaces`. The
-  Ingress provider has no such setting: with this scope it is an
-  evaluation error.
+  (D222): routes from everywhere, Secrets from `scope.namespaces`.
 
 **What GitOps does alone with `scope.kind = "cluster"`** (D221), with no
 deploy and in one run of Traefik (IO01 to IO04, IO10, IO12):
 
 | Wanted | Written in the cluster |
 | --- | --- |
-| a namespace joins | its label `clan.lol/ingress-<instance>=allow`. It opens its pods to the entry machines and lets its routes attach. The next request without the label finds neither (IO11) |
+| a namespace joins | its label `clan.lol/ingress-<instance>=allow`. It opens its pods to the entry machines and lets its routes attach. Without the label the next request finds no route of the Gateway API; the pods, and with them an IngressRoute, shut 9 to more than 30 s later (IO11) |
 | a new domain | a ListenerSet with the instance's Gateway as its parent, in a namespace that joined. Its listeners name the instance's own ports (`portBase` + 443 for HTTPS), and its routes come from its own namespace or from those with the label |
 | its certificate | a Secret in one of `scope.namespaces`. A ListenerSet of another namespace names it with a ReferenceGrant there. A Secret elsewhere is never read, and harms no other site (IO05) |
 | a route | an HTTPRoute with the ListenerSet as its parent, or an IngressRoute with `tls: {}`, which takes the certificate by its name |
@@ -708,8 +654,6 @@ Which ACME challenge, and does the entry machine need a DNS token
 | The instance | Challenge | A DNS token on the entry machine |
 | --- | --- | --- |
 | One entry machine, exact hostnames | `tls-alpn`, on port 443 | no |
-| Several, on a floating address | `tls-alpn` | no. Only the holder can order, so a machine that never held the address has no certificate until it does |
-| Several, on `node` addresses | `dns` | yes: the check may reach a machine that did not order |
 | A wildcard name | `dns` | yes, always |
 | Behind a CDN's proxy, or with `sources` | `dns`, or a `var` | with `var`: no |
 
@@ -1432,7 +1376,6 @@ ingress controller stay off.
 
 | Service | Change |
 | --- | --- |
-| `floating-ip` | §5.3: `dns.targets`, `standby`, `healthPort`. It asks each instance's health endpoint (D203) |
 | `site` | An entry machine that is no node is a `host` of the site (`specs/site.md` §3). |
 | `lib/guards` | The entry tables are guard tables: `sources`, the bouncer's chains, the redirect. `ingress` forwards nothing and sets no forwarding sysctl |
 | `mdmesh` (new) | §7.6 |
@@ -1512,7 +1455,7 @@ serves TLS.
 
 ### 11.1 The host's own firewall (D228)
 
-On every entry machine and standby, in a table ahead of NixOS's own:
+On every entry machine, in a table ahead of NixOS's own:
 
 - mDNS (UDP 5353) from outside is dropped, whatever opened it. Outside
   is every sender that is not on a private network.
@@ -1556,16 +1499,16 @@ one flow and 9.2 to 10.6 with 16; UDP at 100 Mbit/s without loss.
 | A filter by behaviour | CrowdSec | none |
 | The best home | a cloud site with one routed floating address | bare metal, on-prem, a provider with BGP |
 
-Both on one cloud site (D233, suite `ingress-edge`; D239 and D241 will
-replace the split of HTTP and the two ranges): every server is
-border and backend of `edge` and a cold standby of `ingress`.
+Both on one cloud site (suite `ingress-edge`): every server is border
+and backend of `edge`, and a machine that is no server runs `ingress`.
+In a cloud `edge` carries the cluster's traffic (D239) and `ingress`
+what is outside the cluster.
 
 - Each has floating addresses of its own. `ingress`: in no LB-IPAM
   pool. `edge`: the cluster's public pool. For IPv6 that is two
   floating /64: a provider routes one to one machine.
 - HTTP goes to `ingress`; what must keep the client's address, and
   ports that apps open themselves, go to `edge`.
-- One server may hold `edge`'s range and serve `ingress` at once.
 
 Does `ingress` use FRR or ECMP? No. On this provider a machine
 cannot pick a next hop on the private network, so ECMP to backends
@@ -1638,8 +1581,6 @@ documentation; the run confirmed them where it applies):
 - A Gateway listener binds to ONE entry point, chosen by port (§3.2).
 - Every instance must list namespace names; a `cluster` instance must
   be able to list Secrets where its Gateways live (§6.2).
-- A scoped instance's Ingress provider needs the class annotation
-  (§3.2).
 - The CrowdSec Traefik plugin fails closed by default when the Local
   API is away (§9).
 - HAProxy 3.4 refuses a backend named like its frontend (§6.3).
@@ -1777,7 +1718,7 @@ Also settled that day, with no question number:
 
 | Rule | Decision | Where |
 | --- | --- | --- |
-| An instance is active on 1 to n entry machines, on `node` addresses, floating addresses or both; the entry `"node"` names no address | D202 | §3, §5.1 |
+| One machine serves an instance; the entry `"node"` names no address | D256 (was D202) | §3, §5.1 |
 | A CDN instance: forwarded headers believed only from the CDN's ranges; the ranges in the firewall and the client certificate as two locks; the ranges pinned in external-systems/pkgs and changed by a bump, never fetched at run time | D194 | §3.1 |
 | Per instance: Prometheus metrics, rate limits and timeouts, a health endpoint the address mover uses | D203 | §6.1 |
 | One shared CrowdSec Local API, a bouncer on each entry machine | D195 | §9 |
@@ -1880,8 +1821,8 @@ suite. A suite's marker is its name in upper case with `_OK`
 | 9 | **Built.** Certificates of the cluster: cert-manager's Secrets by ACME over DNS and from a private CA, both made anew, the annotation, the issuers' Secrets out of the token's reach (`ingress-certs`); the two Secrets from clan vars (`ingress-entry`) | `ingress-certs` | A public ACME issuer with the DNS provider's own solver |
 | 10 | **Built.** Mutual TLS and `sources`: a client without the certificate, one from outside `sources`, a Gateway without `spec.tls.frontend` refused; the pinned range sets (`ingress-mtls`). `trustedProxies`, forged headers, bans in Traefik (`ingress-cdn`) | `ingress-mtls`, `ingress-cdn` | The CDN's real certificate and ranges; an IPv6-only origin |
 | 11 | **Built.** Several clusters: one instance per cluster on one machine, scopes and classes; two clusters on one IPv4 address through a front instance | `ingress-clusters` | |
-| 12 | Two entry machines, both active: `node` addresses served by both; `floating-ip` moves the floating addresses by the health endpoints; loss measured; a drain; ACME on the machine that does not hold the address | `ingress-two-entries` | The real move times; that the provider takes the addresses from the new holder at once |
-| 13 | An entry machine that is a cluster node (hole 9), as a cold standby (D217), and `floating-ip` moving the addresses there and back (D219). **Built** | `ingress-standby`, `floating-ip-ingress` | The provider's own routing of the address |
+| 12 | Two entry machines of one instance. **Dropped** (D256) | none | |
+| 13 | An entry machine that is a cluster node (hole 9), as a cold standby. **Built, then dropped** (D256) | none | |
 | 14 | The hostile suite: scans of an entry machine's public addresses, the token stolen, a hostile tenant in a scoped instance, a forged sender on the private link | `ingress-hostile` | Whether the provider drops a forged sender on its public network |
 | 15 | rke2 twins; the kind `lan` | `rke2-ingress-entry` and on | |
 

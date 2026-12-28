@@ -29,6 +29,9 @@
       // {
         wild = 13;
         nobody = 19;
+        # two more addresses of the client
+        admin = 66;
+        busy = 67;
       });
 
   # A private CA, a certificate for the ACME directory, one for the name
@@ -233,6 +236,11 @@ in {
               machines.gate = {};
               settings = {
                 addresses.ipv4 = [address.wild.v4];
+                hostFirewall.sshSources = [address.admin.v6];
+                limits.connections = {
+                  perSecond = 20;
+                  burst = 40;
+                };
                 portBase = 20000;
                 acme = {
                   email = "admin@wild.test";
@@ -265,9 +273,14 @@ in {
           containers.box = container pkgs "box" "127.0.0.1:8093";
         };
       };
-      networking.nameservers = [address.client.v4];
+      networking = {
+        nameservers = [address.client.v4];
+        # as a machine whose own settings open it to everybody
+        firewall.allowedUDPPorts = [5353];
+      };
+      services.openssh.enable = true;
       security.pki.certificateFiles = ["${files}/ca.crt"];
-      environment.systemPackages = [pkgs.curl];
+      environment.systemPackages = [pkgs.curl pkgs.netcat];
       systemd.services = {
         bin = service "${lib.getExe pkgs.go-httpbin} -host 127.0.0.1 -port 8091";
         who = service "${lib.getExe pkgs.whoami} --port 8092 --name near";
@@ -327,7 +340,7 @@ in {
       };
       security.pki.certificateFiles = ["${files}/ca.crt"];
       environment = {
-        systemPackages = [pkgs.curlHTTP3 pkgs.dnsutils pkgs.openssl];
+        systemPackages = [pkgs.curlHTTP3 pkgs.dnsutils pkgs.openssl pkgs.netcat];
         etc."ingress-host/ca.crt".source = "${files}/ca.crt";
       };
       services.bind = {
@@ -545,6 +558,26 @@ in {
         fact("IG29 the retry gets it after DNS is right, with no restart; a reload alone does not", alone.startswith("rc=") and rested == reloaded and same, f"reload alone: {alone}, orders {rested} {reloaded}")
         gate.succeed("systemctl start ingress-public-acme-retry && ! test -e /var/lib/ingress-public/retries")
         fact("IG29 with every name served the retry rests", True, "no counter")
+
+    with subtest("the host's own ports"):
+        client.succeed("ip addr add ${address.busy.v4}/24 dev eth1 && ip -6 addr add ${address.admin.v6}/64 dev eth1 nodad preferred_lft 0")
+        answers = client.succeed("seq 150 | xargs -P150 -I@ curl -s -o /dev/null --cacert /tmp/roots.pem --connect-timeout 1 --max-time 5 --interface ${address.busy.v4} -w '%{http_code}\\n' https://one.wild.test/ || true").split()
+        good = answers.count("200")
+        verdict("IG30 one client gets so many connections and no more", 0 < good < 130, f"{good} of {len(answers)}")
+        control("IG30 the others are not in its way", status("https://one.wild.test/", f"--interface {CLIENT}") == "200", CLIENT)
+        # the private networks may always: the strangers come by IPv6
+        ssh = {name: client.execute(f"nc -z -w2 -s {name} ${address.gate.v6} 22")[0] == 0 for name in ["${address.client.v6}", "${address.admin.v6}"]}
+        verdict("IG31 SSH is shut but for its sources", not ssh["${address.client.v6}"], str(ssh))
+        control("IG31 they reach it, and so does the private network", ssh["${address.admin.v6}"] and client.execute(f"nc -z -w2 {V4} 22")[0] == 0, str(ssh))
+        client.succeed("echo from-outside | nc -6 -u -w1 ${address.gate.v6} 5353")
+        rule = gate.succeed("nft list table inet ingress-host | grep mDNS").strip()
+        verdict("IG32 mDNS from outside is dropped, whatever opened it", "packets 0 " not in rule, rule)
+        # port 5353 is taken here: the listener has another one
+        gate.succeed("nft delete table inet ingress-host && systemd-run --unit=mdns --setenv=PATH=/run/current-system/sw/bin sh -c 'nc -6 -u -l 5354 > /tmp/mdns' && nft add table ip6 open && nft 'add chain ip6 open pre { type nat hook prerouting priority -101; }' && nft add rule ip6 open pre udp dport 5353 redirect to :5354 && nft insert rule inet nixos-fw input udp dport 5354 accept && sleep 1 && systemctl is-active mdns")
+        client.succeed("echo without-the-table | nc -6 -u -w1 ${address.gate.v6} 5353")
+        control("IG32 without that table it comes in", "without-the-table" in gate.succeed("sleep 1; cat /tmp/mdns"), "")
+        gate.succeed("nft delete table ip6 open")
+        gate.succeed("systemctl restart nftables.service")
 
     with subtest("the log"):
         first = gate.succeed("cat /var/log/ingress/public/access.log | head -1")
