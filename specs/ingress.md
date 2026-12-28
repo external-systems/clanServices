@@ -582,7 +582,7 @@ deploy and in one run of Traefik (IO01 to IO04, IO10, IO12):
 
 | Wanted | Written in the cluster |
 | --- | --- |
-| a namespace joins | its label `clan.lol/ingress-<instance>=allow`. It opens its pods to the entry machines and lets its routes attach. The next request without the label finds neither (IO11) |
+| a namespace joins | its label `clan.lol/ingress-<instance>=allow`. It opens its pods to the entry machines and lets its routes attach. Without the label the next request finds no route of the Gateway API; the pods, and with them an IngressRoute, shut 9 to more than 30 s later (IO11) |
 | a new domain | a ListenerSet with the instance's Gateway as its parent, in a namespace that joined. Its listeners name the instance's own ports (`portBase` + 443 for HTTPS), and its routes come from its own namespace or from those with the label |
 | its certificate | a Secret in one of `scope.namespaces`. A ListenerSet of another namespace names it with a ReferenceGrant there. A Secret elsewhere is never read, and harms no other site (IO05) |
 | a route | an HTTPRoute with the ListenerSet as its parent, or an IngressRoute with `tls: {}`, which takes the certificate by its name |
@@ -654,8 +654,6 @@ Which ACME challenge, and does the entry machine need a DNS token
 | The instance | Challenge | A DNS token on the entry machine |
 | --- | --- | --- |
 | One entry machine, exact hostnames | `tls-alpn`, on port 443 | no |
-| Several, on a floating address | `tls-alpn` | no. Only the holder can order, so a machine that never held the address has no certificate until it does |
-| Several, on `node` addresses | `dns` | yes: the check may reach a machine that did not order |
 | A wildcard name | `dns` | yes, always |
 | Behind a CDN's proxy, or with `sources` | `dns`, or a `var` | with `var`: no |
 

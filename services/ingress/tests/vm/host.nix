@@ -569,13 +569,14 @@ in {
         ssh = {name: client.execute(f"nc -z -w2 -s {name} ${address.gate.v6} 22")[0] == 0 for name in ["${address.client.v6}", "${address.admin.v6}"]}
         verdict("IG31 SSH is shut but for its sources", not ssh["${address.client.v6}"], str(ssh))
         control("IG31 they reach it, and so does the private network", ssh["${address.admin.v6}"] and client.execute(f"nc -z -w2 {V4} 22")[0] == 0, str(ssh))
-        gate.succeed("systemd-run --unit=mdns --setenv=PATH=/run/current-system/sw/bin sh -c 'nc -6 -u -l 5353 > /tmp/mdns' && sleep 1")
         client.succeed("echo from-outside | nc -6 -u -w1 ${address.gate.v6} 5353")
-        kept = gate.succeed("cat /tmp/mdns")
-        verdict("IG32 mDNS from outside is dropped, whatever opened it", "from-outside" not in kept, kept)
-        gate.succeed("nft delete table inet ingress-host")
+        rule = gate.succeed("nft list table inet ingress-host | grep mDNS").strip()
+        verdict("IG32 mDNS from outside is dropped, whatever opened it", "packets 0 " not in rule, rule)
+        # port 5353 is taken here: the listener has another one
+        gate.succeed("nft delete table inet ingress-host && systemd-run --unit=mdns --setenv=PATH=/run/current-system/sw/bin sh -c 'nc -6 -u -l 5354 > /tmp/mdns' && nft add table ip6 open && nft 'add chain ip6 open pre { type nat hook prerouting priority -101; }' && nft add rule ip6 open pre udp dport 5353 redirect to :5354 && nft insert rule inet nixos-fw input udp dport 5354 accept && sleep 1 && systemctl is-active mdns")
         client.succeed("echo without-the-table | nc -6 -u -w1 ${address.gate.v6} 5353")
         control("IG32 without that table it comes in", "without-the-table" in gate.succeed("sleep 1; cat /tmp/mdns"), "")
+        gate.succeed("nft delete table ip6 open")
         gate.succeed("systemctl restart nftables.service")
 
     with subtest("the log"):

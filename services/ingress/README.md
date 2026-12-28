@@ -115,6 +115,8 @@ spec:
 
 Admission rules refuse what is the entry machine's, and objects of the
 instance in a namespace without the label (`specs/ingress.md` §6.6).
+Taking the label away is not immediate: Cilium shuts the pods some time
+later, 9 to more than 30 s in tests (`ingress-gitops`, IO11).
 
 ## The network to a backend
 

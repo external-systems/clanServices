@@ -825,24 +825,6 @@ in {
         };
       } ["gate"];
     });
-  test_twoMachinesOverPort443 = fires "may reach one that did not order" {
-    inherit net;
-    front = opening (front {addresses.ipv4 = ["node"];} ["gate" "gate2"]);
-    app = server "back" {address = "192.0.2.20";};
-  };
-  test_twoMachinesByDns = clean {
-    inherit net;
-    front = opening (front {
-      addresses.ipv4 = ["node"];
-      acme = {
-        email = "admin@example.com";
-        challenge = "dns";
-        dnsProvider = "cloudflare";
-      };
-    } ["gate" "gate2"]);
-    app = server "back" {address = "192.0.2.20";};
-  };
-
   # --- backends
   test_noPort = fires "has no port" (base // {app = server "gate" {port = 0;};});
   test_noHostname = fires "has no hostname" (base // {app = server "gate" {hostnames = [];};});
