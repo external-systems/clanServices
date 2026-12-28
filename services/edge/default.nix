@@ -515,6 +515,16 @@
         builtins.attrValues (clanLib.selectExports (_: true) exports)
       )
     );
+    ownNodeRanges6 = let
+      own = siteOf machine.name;
+      link =
+        if own == null
+        then null
+        else own.site.nodeLink6 or null;
+    in
+      if link == null
+      then []
+      else link.ranges;
     insideRanges = lib.unique (
       lib.concatMap (
         name: let
@@ -524,6 +534,9 @@
       ) (lib.unique (borders ++ backends))
       ++ lib.concatMap (cluster: builtins.filter (value: value != null) [cluster.podCIDRv4 cluster.podCIDRv6 cluster.serviceCIDRv4 cluster.serviceCIDRv6]) clusters
       ++ fabricOrigins
+      # the other nodes of this machine's own `hcloud` site and their IPv6
+      # pods (D260): they lie behind the nodes' link, never the uplink
+      ++ ownNodeRanges6
       ++ tunnelRanges
       ++ anchorRanges
     );
@@ -1076,6 +1089,15 @@
             table = selfTable;
           })
           ownPodSources
+          # The host's own address towards the pods (Cilium's router
+          # address) lies in the same range. Without this rule a
+          # connection from the host to a pod of its own leaves through
+          # the self link as soon as the kernel looks its path up again.
+          ++ map (range: {
+            priority = 940;
+            to = range;
+            table = 254;
+          }) (lib.subtractLists insideRanges ownPodSources)
         );
       # DP-F24: a reply from an entry address leaves by the entry's
       # holder. Traffic to an inside address stays on the main table.

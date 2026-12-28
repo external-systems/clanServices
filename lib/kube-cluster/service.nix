@@ -429,7 +429,9 @@
       nodes = siteFactsOf (site: site.remote.nodes or []);
       pods = siteFactsOf (site: site.remote.pods or []);
     };
-    siteGatewayLinks = siteFactsOf (site: site.gatewayLinks or []);
+    # The links the kernel forwards on, never a Cilium device: a
+    # gateway's to other sites, and the nodes' for IPv6 (D260).
+    siteKernelLinks = siteFactsOf (site: (site.gatewayLinks or []) ++ lib.optional ((site.nodeLink6 or null) != null) site.nodeLink6.name);
     siteInsideRanges = lib.optionals nodeWritesBlocks (
       lib.unique (lib.concatMap (facts: lib.optionals (facts != null) facts.insideRanges) (lib.attrValues allTransportFacts))
     );
@@ -697,7 +699,8 @@
           in {
             name = m.machineName;
             inherit (addr) ipv4;
-            # D232: on an `hcloud` site no node reaches another on IPv6
+            # The control plane of an `hcloud` site is IPv4 only: on the
+            # private network, with no tunnel under it (D232)
             ipv6 =
               if nodeWritesBlocks
               then null
@@ -741,6 +744,18 @@
                 v6 = nonNull [endpoint.address.ipv6];
               };
             }) (builtins.filter (endpoint: endpoint.machine == machine.name && endpoint.address != null) hostServices.endpoints)
+            # D260: the other nodes dial this node's link for IPv6, on
+            # its private address: the link's own packets are IPv4
+            ++ lib.optional (ownNodeLink6 != null) {
+              name = "node-ipv6";
+              ports = [ownNodeLink6.port];
+              protocol = "udp";
+              from = ["members"];
+              to = {
+                v4 = [ownTransport.ipv4];
+                v6 = [];
+              };
+            }
             # specs/ingress.md §10.2: an entry machine reads the API, and
             # so does a reader of proxy logs
             ++ lib.optional (isServer && apiUsers != []) {
@@ -782,11 +797,11 @@
           };
         }) (builtins.filter (scraper: scraper.address != null) hostServices.scrapers));
       # specs/site.md §6: in an `hcloud` site a family's true senders
-      # arrive on one card only. IPv4 members and pods are true on the
-      # node link (the provider's source check), IPv6 ones on the public
-      # link; the private network carries no IPv6. A member's or a
-      # pod's IPv4 source on the public card is no member. null: every
-      # transport link for both families (a fabric, a `lan` site).
+      # arrive on one link only. IPv4 members and pods are true on the
+      # node link (the provider's source check), IPv6 ones on the nodes'
+      # WireGuard link (their key, D260). A member or a pod as a source
+      # on the public card is no member. null: every transport link for
+      # both families (a fabric, a `lan` site).
       nodeLink =
         if ownTransport != null
         then ownTransport.directRoutingDevice
@@ -796,13 +811,18 @@
         if ownTransport != null && ownTransport.site != null
         then ownTransport.site.gatewayLinks or []
         else [];
+      ownNodeLink6 =
+        if ownTransport != null && ownTransport.site != null
+        then ownTransport.site.nodeLink6 or null
+        else null;
+      ownNodeLinks6 = lib.optional (ownNodeLink6 != null) ownNodeLink6.name;
       remoteSources = siteRemote.nodes ++ siteRemote.pods;
-      publicLinks = lib.optionals (nodeWritesBlocks && nodeLink != null) (lib.subtractLists ([nodeLink] ++ ownGatewayLinks) transportInterfaces);
+      publicLinks = lib.optionals (nodeWritesBlocks && nodeLink != null) (lib.subtractLists ([nodeLink] ++ ownGatewayLinks ++ ownNodeLinks6) transportInterfaces);
       matrixLinks =
         if nodeWritesBlocks && nodeLink != null
         then {
           v4 = [nodeLink];
-          v6 = publicLinks;
+          v6 = ownNodeLinks6;
         }
         else null;
       # D151: Cilium's host policy, the second gate of a node on a site,
@@ -903,10 +923,11 @@
       #     pod ranges are at home there and pass (a forged one is the
       #     stated limit, D170).
       #   - `hcloud`: the public link. Nodes and pods speak to each other
-      #     on the node link only, by IPv4, so no sender there is a node
-      #     or a pod: every node's /64 is dropped, and with it the
-      #     internet that forges one (D232). The node link is the
-      #     provider's to check.
+      #     on the node link by IPv4 and on the nodes' WireGuard link by
+      #     IPv6 (D260), so no sender on the public card is a node or a
+      #     pod: every node's /64 is dropped, and with it the internet
+      #     that forges one (D232). The node link is the provider's to
+      #     check; a sender on the WireGuard link is proven by its key.
       siteFilter = let
         others = lib.filter (m: m.machineName != machine.name) roleMembers;
         otherFacts = lib.filter (facts: facts != null) (map (m: allTransportFacts.${m.machineName}) others);
@@ -981,9 +1002,10 @@
           # (specs/edge-ecmp.md §4 item 1, D173).
           # Not a gateway's link to another site either: the kernel
           # forwards there, judged by the site's own table
-          # (specs/site.md §5). Its MTU still counts (`mtu` below).
+          # (specs/site.md §5), nor the nodes' link for IPv6 (D260).
+          # Their MTU still counts (`mtu` below).
           interfaces = lib.unique (
-            lib.subtractLists (edgeUplinks ++ siteGatewayLinks) (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))
+            lib.subtractLists (edgeUplinks ++ siteKernelLinks) (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))
             ++ extraDevices
           );
           directRoutingDevice =

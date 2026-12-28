@@ -1117,9 +1117,9 @@ in {
             for target in sorted(web):
                 if source == target:
                     continue
-                # IPv4 only: on this site IPv6 crosses no node (D232)
-                code, out = fetch(web[source]["name"], web[target]["v4"], tries=tries)
-                check(code == 0 and seen_address(out) == web[source]["v4"], f"the pod on {target} sees the pod on {source} at its own address", f"{out[-120:]} expected {web[source]['v4']}")
+                for family in ("v4", "v6"):
+                    code, out = fetch(web[source]["name"], web[target][family], tries=tries)
+                    check(code == 0 and seen_address(out) == web[source][family], f"the pod on {target} sees the pod on {source} at its own address ({family})", f"{out[-120:]} expected {web[source][family]}")
 
 
     def pods_reach_the_internet(web, check, tries=3):
@@ -1295,11 +1295,51 @@ in {
                 provider.succeed(f"ip route replace {routed['beta']} via {priv4['beta']} dev eth2 onlink")
                 code, out = fetch(web["alpha"]["name"], web["beta"]["v4"], tries=5)
                 check(code == 0, "the route back, the path is back", out[-80:])
+            # A host's open connection to its own pod outlives a change of the
+            # rules: the kernel looks the path up again, now with the source
+            # address set, which lies in the range of the node's own pods.
+            with soft_checks("host to its own pod") as check:
+                def open_connection(node, address):
+                    return node.execute(
+                        "timeout 20 bash -c '"
+                        f"exec 3<>/dev/tcp/{address}/8080 || exit 9; echo opened; "
+                        "ip -6 rule add to 2001:db8:ffff::1 lookup main pref 32000; ip -6 rule del to 2001:db8:ffff::1 lookup main pref 32000; "
+                        'printf "GET /cgi-bin/host HTTP/1.0\\r\\n\\r\\n" >&3; timeout 5 head -n 1 <&3 | grep -a " 200"'
+                        "' 2>&1"
+                    )
+                for node in nodes:
+                    address = web[node.name]["v6"]
+                    code, out = open_connection(node, address)
+                    check(code == 0, f"{node.name}: an open IPv6 connection from the host to its own pod outlives a rule change", out[-120:])
+                # only a border with a self link sends its pods' range out by it
+                node = nodes[0]
+                own = node.succeed("ip -6 rule | awk '/^951:/ {print $3}'").strip()
+                check(bool(own) == ${
+      if ecmp
+      then "True"
+      else "False"
+    }, f"{node.name}: the rule for its own pods' range is there on a border with a self link only", own)
+                if own:
+                    node.succeed(f"ip -6 rule del to {own} lookup main pref 940")
+                    code, out = open_connection(node, web[node.name]["v6"])
+                    check("opened" in out and code != 0, f"control: without the rule for {node.name}'s own pods the same connection opens and is lost", out[-120:])
+                    node.succeed(f"ip -6 rule add to {own} lookup main pref 940")
             for node in nodes:
                 code, preview = node.execute("netif-preview")
                 assert code == 0, f"{node.name}: IfState would change a live border:\n{preview}"
                 assert_ifstate_noop(node)
             print("${marker}_EGRESS_OK")
+
+        with subtest("a pod reaches the cluster's own public addresses, both families, through a pod of another server too (D260)"):
+            names = {pod["name"]: node for node, pod in web.items()}
+            with soft_checks("own public addresses") as check:
+                for source in sorted(web):
+                    for family in ("v4", "v6"):
+                        answers = [fetch(web[source]["name"], VIP[family], path="/cgi-bin/host", port=80) for _ in range(12)]
+                        good = [names.get(out.strip(), out.strip()[-60:]) for code, out in answers if code == 0]
+                        check(len(good) == 12, f"every request of the pod on {source} to the entry is answered ({family})", f"{len(good)} of 12, {sorted(set(good))}")
+                        check(set(good) - {source} != set() and set(good) <= set(NAMES), f"pods of other servers are among those that answer the pod on {source} ({family})", f"{sorted(set(good))}")
+            print("${marker}_FROM_INSIDE_OK")
 
         with subtest("D173: the internet finds no port of a node on its public addresses, both families"):
             # the control first: a port alpha opens on purpose, in the
@@ -1360,10 +1400,8 @@ in {
                 for family in ("v4", "v6"):
                     answers, failed = ask(VIP[family], count=6)
                     check(failed == 0 and len(answers) == 6, f"control: the same client reaches the opened Service ({family})", f"{failed} failed")
-                    # IPv6 crosses no node on this site (D232)
-                    near = "beta" if family == "v4" else "alpha"
-                    code, out = fetch(web["alpha"]["name"], gated[near][family], path="/cgi-bin/host", tries=3)
-                    check(code == 0 and out == gated[near]["name"], f"control: a pod of the cluster reaches a gated pod ({family})", out[-80:])
+                    code, out = fetch(web["alpha"]["name"], gated["beta"][family], path="/cgi-bin/host", tries=3)
+                    check(code == 0 and out == gated["beta"]["name"], f"control: a pod of the cluster reaches a gated pod ({family})", out[-80:])
                 if ECMP:
                     # the address is announced like the opened one: the gate, not routing, closes it
                     name, _ = wait_for_holder(timeout=120)
@@ -1382,7 +1420,10 @@ in {
                     check(allowed_bfd != [], "on beta Cilium's verdict for BFD from gamma's border is `allow`", f"{len(lines)} verdicts")
                     check(audited == [], "on beta no BGP or BFD packet of an edge tunnel gets an audit verdict", f"{[line[-160:] for line in audited][:6]}")
                     # a TCP packet that opens nothing belongs to a connection older than Cilium's state (specs/site.md §6.2)
-                    every = [line for line in lines if "action audit" in line and not any(address in line for address in (C4, C6)) and not (" tcp " in line and not line.rstrip().endswith(" tcp SYN"))]
+                    # and so does the "port unreachable" of a border whose bfdd is down: Cilium
+                    # does not renew the entry that ties an ICMP error to a long-lived UDP flow
+                    unreachable = re.compile(r" 10\.250\.\d+\.\d+ -> 10\.250\.\d+\.\d+ icmp DestinationUnreachable\(Port\)$")
+                    every = [line for line in lines if "action audit" in line and not unreachable.search(line.rstrip()) and not any(address in line for address in (C4, C6)) and not (" tcp " in line and not line.rstrip().endswith(" tcp SYN"))]
                     check(every == [], "on beta no flow of the cluster gets an audit verdict while the sessions come back", f"{[line[-160:] for line in every][:8]}")
                     # the control: a policy that denies the two ports on gamma is logged there, and drops nothing
                     alpha.succeed(f"{KUBECTL} apply -f /etc/native-edge/wrong-policy.json")

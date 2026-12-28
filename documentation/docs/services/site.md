@@ -179,8 +179,15 @@ What it means for a cluster:
   ranges, and leaves behind its node's public address elsewhere.
 - A pod's public IPv6 address is reachable from the internet only when
   the pod is opened for the outside (the label `clan.lol/outside: allow`).
-- The pods' MTU is 16 under the private card's (1434 for 1450), on
-  both families.
+- **Between the nodes of an `hcloud` site** IPv4 uses the private card
+  as it is, and IPv6 travels in WireGuard over that card. The link is
+  made for you, with UDP port 51819 on the private address. Pods and
+  dual-stack Services work on both families. On the public card nobody
+  is taken for a node or a pod.
+- Each node has a key of its own: run `clan vars generate` for a new
+  node before you deploy the others.
+- The pods' MTU is 16 under that link's, 76 under the private card's
+  (1374 for 1450), on both families.
 - The cluster's IPv6 pod range (`network.podCIDRv6`) holds no pod in
   such a site: it only completes the distribution's dual-stack flags.
 - Nodes are static machines with static addresses on both cards.
@@ -276,8 +283,8 @@ cluster is the one switch.
 - **Node ports by sender.** The cluster's ports (API, etcd, kubelet,
   Cilium's health and Hubble ports) answer the cluster's members and
   pods only, as on a fabric. On an `hcloud` site an IPv4 rule holds on
-  the private card only and an IPv6 rule on the public card only: a
-  private address that shows up on the public card opens nothing.
+  the private card only and an IPv6 rule on the nodes' WireGuard link
+  only: a node's address that shows up on the public card opens nothing.
 - **Forged senders.** A filter runs first on the link where a forged
   sender can arrive. On an `hcloud` site that is the public card: it
   drops every sender that claims the private network, an IPv4 pod
@@ -354,7 +361,8 @@ What these gates cannot do:
 `node_transport`, schema version 2: `ipv4`, `ipv6`, `endpoint`,
 `interfaces` (the site's links and their MTU), `directRoutingDevice`,
 `access = "member"`, `site.kind`, `site.role`, and for kind `hcloud`
-`site.prefix6` (the node's /64) and `insideRanges` (`network4`). No
+`site.prefix6` (the node's /64), `site.nodeLink6` (the nodes' link for
+IPv6: `name`, `port`) and `insideRanges` (`network4`). No
 `asn`. For linked sites: `site.gatewayLinks` (a gateway's links, also
 in `interfaces`) and `site.remote` (the other sites' machines and IPv4
 pod ranges).
@@ -379,9 +387,9 @@ stand-in for a cloud provider (a private network that is routed, IPv4
 only and has the MTU 1450; a source check by sender; a public /64 per
 server; a client on the internet) and shows, each with a control: every
 node holds exactly the two pod blocks the rule gives and wrote them
-itself; no tunnel link, no FRR and no route between nodes; pods across
+itself; no FRR and no tunnel link but the nodes' own for IPv6; pods across
 nodes on IPv4 through the provider's route (dropped and counted without
-it) and on IPv6 with their public address; a dual-stack Service; a pod
+it) and on IPv6 inside that link; a dual-stack Service; a pod
 behind its node's public IPv4 address and with its own IPv6 address
 toward the internet; a pod's public address closed to the internet
 unless the pod is opened; forged sources dropped by the provider; the

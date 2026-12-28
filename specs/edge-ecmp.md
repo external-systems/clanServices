@@ -367,7 +367,7 @@ holds both roles.
 | No tracking (§4 item 12, DP-F27) | Chain `untracked` at `raw`: `notrack` for the uplink to an entry and `eo-*` from an entry. Not for a `translated` entry (its prefix rewrite needs tracking). The shared forward table lets the uplink and the edge tunnels forward to each other without state |
 | MSS clamp (§4 item 13, DP-F28) | Chain `clamp`: the SYN to an entry and the SYN-ACK from it, `mss4` (1240) and `mss6` (1220) per entry |
 | Reply tables (§5 items 1, 2) | FRR static routes per entry table: `default via <anchor>` and the `blackhole` floor at distance 250. IfState rules `from <entry> lookup <table>` at 950 |
-| Inside destinations (§5 item 1, the throw routes) | Rules `to <inside range> lookup main` at 940, ahead of the reply rules. No throw routes: an entry table is zebra's alone, IfState does not write into it |
+| Inside destinations (§5 item 1, the throw routes) | Rules `to <inside range> lookup main` at 940, ahead of the reply rules. No throw routes: an entry table is zebra's alone, IfState does not write into it. A border adds its own pods' range at 940: its rule at 951 sends everything from that range out by the self link, and the host's own address towards its pods lies in it (found on real servers, 2026-12-28) |
 | `translated` (§3) | Chain `rewrite`: `dnat ip6 prefix` from `public6` to the entry's one IPv6 prefix |
 
 Open after slice 8:

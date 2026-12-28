@@ -58,6 +58,7 @@
     "lib/kube-cluster/tests/vm/native-hostile-hcloud.nix" = {
       "D178" = ["NH01" "NH02" "NH03" "NH04" "NH05" "NH06" "NH07" "NH08" "NH09" "NH10" "NH11" "NH13" "NH14" "NH15"];
       "D232" = ["NH12"];
+      "D260" = ["NH16" "NH17"];
     };
     "lib/kube-cluster/tests/vm/data-plane.nix" = {
       "DP-K28" = ["K100" "K101" "K102" "K103"];

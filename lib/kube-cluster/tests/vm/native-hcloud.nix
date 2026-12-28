@@ -25,17 +25,17 @@
 #     gives, written by the node itself (control: the API refuses a
 #     second write and a write to another Node; the unit refuses a Node
 #     that holds other blocks);
-#   - Cilium routes natively, no link of a tunnel kind exists, and no
-#     node holds a route to another node's block (the provider routes);
-#   - a pod reaches the pod on every other node on IPv4, through the
-#     provider with the pod addresses on the wire (control: without the
-#     provider's route the packets are dropped and counted). On IPv6 no
-#     pod and no node reaches another node's pod or port (D232): the
-#     packet arrives on the public card, where the source filter counts
-#     and drops it;
-#   - a ClusterIP Service answers through backends on other nodes
-#     (control: a Service without endpoints), and the API refuses a
-#     dual-stack or IPv6 one (D232; control: a normal one is taken);
+#   - Cilium routes natively; the only link of a tunnel kind is the
+#     nodes' WireGuard link for IPv6 (D260), which is no Cilium device;
+#     no node holds a route to another node's IPv4 block (the provider
+#     routes);
+#   - a pod reaches the pod on every other node with its own address: on
+#     IPv4 through the provider with the pod addresses on the wire
+#     (control: without the provider's route the packets are dropped and
+#     counted), on IPv6 inside the nodes' link, with no such packet on
+#     the public card;
+#   - a dual-stack ClusterIP Service answers on both families through
+#     backends on other nodes (control: a Service without endpoints);
 #   - toward the internet a pod leaves behind its node's public IPv4
 #     address and with its own IPv6 address, and the answer returns;
 #   - the internet reaches a pod's public IPv6 address only when the pod
@@ -44,8 +44,8 @@
 #     node's pod, another node's /64, a private source on the public
 #     card, IPv6 on the private network) is dropped by the provider
 #     (control: the same frames with its own sources pass);
-#   - the MTU is the private network's: a full-size packet passes
-#     between nodes and between pods, a larger one is refused where it is
+#   - the MTU is the private network's between nodes, and 16 under the
+#     nodes' link for pods: a full-size packet passes between both, a larger one is refused where it is
 #     sent and is never cut silently (control: the size one below);
 #   - an IfState reapply under the live cluster changes nothing;
 #   - a node that reboots keeps both blocks and comes back.
@@ -84,8 +84,11 @@
   # cilium.id 1: the derived IPv4 pod range, inside the network
   podRange4 = "10.1.0.0/16";
   privateMtu = 1450;
-  # 16 under the private card (DP-F16)
-  podMtu = 1434;
+  # the nodes' link for IPv6 (D260): the private card less 60, and pods
+  # are 16 under it (DP-F16)
+  nodeLink = "sn-${builtins.substring 0 8 (builtins.hashString "sha256" "cloud")}";
+  nodeLinkPort = 51819;
+  podMtu = 1374;
 
   siteSettings = {
     kind = "hcloud";
@@ -232,7 +235,7 @@
       (daemonSet "web" {})
       # a pod opened for the outside (H21)
       (daemonSet "open" {"clan.lol/outside" = "allow";})
-      (service "web" {app = "web";})
+      (lib.recursiveUpdate (service "web" {app = "web";}) {spec.ipFamilyPolicy = "RequireDualStack";})
       # the control of the Service checks: no pod carries this label
       (service "empty" {app = "nothing";})
     ];
@@ -646,7 +649,7 @@ in {
         return machine.succeed("cat /tmp/cap").strip()
 
 
-    def pods_cross_nodes(web, check, tries=1, families=("v4",), only=None):
+    def pods_cross_nodes(web, check, tries=1, families=("v4", "v6"), only=None):
         """Every pod asks the pod on every other node: the peer sees the pod's own address."""
         for source in sorted(web):
             for target in sorted(web):
@@ -717,8 +720,9 @@ in {
                         route = json.loads(node.succeed(f"ip -j route get {priv4[other]}"))[0]
                         check(route.get("gateway") == "${privateGateway}" and route.get("dev") == "eth2", f"{node.name} reaches {other}'s private address through the provider's gateway", f"{route}")
                         route = json.loads(node.succeed(f"ip -j -6 route get {pub6[other]}"))[0]
-                        check(route.get("gateway") == "${publicGateway6}" and route.get("dev") == "eth1", f"{node.name} has the provider's gateway as its way to {other}'s public IPv6 address", f"{route}")
-                    # IPv6 is for the internet, not for the other nodes (D232)
+                        check(route.get("dev") == "${nodeLink}" and route.get("prefsrc") == pub6[node.name], f"{node.name} reaches {other}'s public IPv6 address through the nodes' link, with its own as the source (D260)", f"{route}")
+                        node.wait_until_succeeds(f"ping -6 -c 2 -W 2 {pub6[other]}", timeout=120)
+                    # the public card is for the internet
                     node.wait_until_succeeds(f"ping -6 -c 2 -W 2 {C6}", timeout=120)
                     # the private network carries no IPv6: a node has no address there
                     check(node.succeed("ip -j -6 addr show dev eth2 scope global").strip() in ("", "[]", "[{}]"), f"{node.name} holds no IPv6 address on the private card")
@@ -786,7 +790,7 @@ in {
                 check(pod_blocks() == wanted, "the blocks are unchanged after the refused writes")
             print("NATIVE_HCLOUD_POD_BLOCKS_OK")
 
-        with subtest("no tunnel, no fabric, no routing daemon, no route between nodes: Cilium routes natively and the provider carries the blocks"):
+        with subtest("no fabric, no routing daemon, one link of a tunnel kind (D260): Cilium routes natively, the provider carries the IPv4 blocks"):
             config = json.loads(alpha.succeed(f"{KUBECTL} get configmap -n kube-system cilium-config -o json"))["data"]
             with soft_checks("native routing") as check:
                 for key, expected in [("routing-mode", "native"), ("ipam", "kubernetes"), ("auto-direct-node-routes", "false"), ("devices", "eth1 eth2"), ("direct-routing-device", "eth2"), ("enable-ipv4-masquerade", "true"), ("enable-ipv6-masquerade", "false"), ("mtu", "${toString podMtu}")]:
@@ -796,7 +800,10 @@ in {
                     routing = [line.strip() for line in status.splitlines() if line.startswith("Routing:")]
                     check(len(routing) == 1 and "Network: Native" in routing[0], f"{node.name}: the agent routes natively", f"{routing}")
                     found = tunnel_links(node)
-                    check(found == [], f"{node.name} has no link of a tunnel kind", f"{found}")
+                    check(found == [("${nodeLink}", "wireguard")], f"{node.name} has the nodes' link for IPv6 and no other link of a tunnel kind", f"{found}")
+                    allowed = sorted(node.succeed("wg show ${nodeLink} allowed-ips | cut -f2 | tr ' ' '\\n'").split())
+                    others = sorted(prefix for other in NAMES if other != node.name for prefix in (f"{pub6[other]}/128", blocks[other][1]))
+                    check(allowed == others, f"{node.name}: the link admits exactly the other nodes' addresses and IPv6 pod blocks", f"{allowed} expected {others}")
                     check(node.execute("ip link show cilium_vxlan")[0] != 0 and node.execute("ip link show cilium_geneve")[0] != 0, f"{node.name} has no Cilium tunnel device")
                     check(node.execute("systemctl is-active frr.service")[0] != 0 and node.execute("pgrep -x bgpd")[0] != 0, f"{node.name} runs no routing daemon")
                     # no node routes another node's block itself: the
@@ -809,7 +816,7 @@ in {
                         route = json.loads(node.succeed(f"ip -j route get {str(ipaddress.ip_network(blocks[other][0])[10])}"))[0]
                         check(route.get("gateway") == "${privateGateway}" and route.get("dev") == "eth2", f"{node.name} sends {other}'s IPv4 block to the provider's gateway", f"{route}")
                         route = json.loads(node.succeed(f"ip -j -6 route get {str(ipaddress.ip_network(blocks[other][1])[10])}"))[0]
-                        check(route.get("gateway") == "${publicGateway6}" and route.get("dev") == "eth1", f"{node.name} sends {other}'s IPv6 block to the provider's public gateway", f"{route}")
+                        check(route.get("dev") == "${nodeLink}", f"{node.name} sends {other}'s IPv6 block into the nodes' link", f"{route}")
                 # the control: the detector finds a tunnel link where one is
                 client.succeed("ip link add tvx0 type vxlan id 7 dstport 4789 local ${client4}")
                 found = tunnel_links(client)
@@ -817,7 +824,7 @@ in {
                 check(found == [("tvx0", "vxlan")], "control: the detector finds a vxlan link made on the client", f"{found}")
             print("NATIVE_HCLOUD_NO_TUNNEL_OK")
 
-        with subtest("a pod reaches the pod on every other node on IPv4, through the provider's route, and none on IPv6 (D232)"):
+        with subtest("a pod reaches the pod on every other node: on IPv4 through the provider's route, on IPv6 through the nodes' link (D260)"):
             alpha.succeed(f"{KUBECTL} apply -f /etc/native-hcloud/workload.json")
             web = wait_for_pods("web")
             opened = wait_for_pods("open")
@@ -833,32 +840,40 @@ in {
             provider_forget()
             with soft_checks("pods across nodes") as check:
                 pods_cross_nodes(web, check)
-                # On the provider's cards: the packet arrives from alpha
-                # with the two POD addresses in its header, IPv4 on the
-                # private card and IPv6 on the public one, where alpha
-                # may send it and gamma drops it. A tunnel would show
-                # node addresses, a masquerade the node's.
-                for family, flag, card in [("v4", "ip", "eth2"), ("v6", "ip6", "eth1")]:
-                    wire = f"{flag} and src host {web['alpha'][family]} and dst host {web['gamma'][family]} and tcp dst port 8080"
-                    seen = capture(provider, card, wire, lambda: fetch(web["alpha"]["name"], web["gamma"][family], tries=3))
-                    check(web["alpha"][family] in seen and web["gamma"][family] in seen, f"the provider's {card} receives alpha's pod packet with the pod addresses ({family})", seen[-200:])
-                    # the control: the same capture while alpha's pod
-                    # asks its node's own other pod sees nothing
-                    seen = capture(provider, card, wire, lambda: fetch(web["alpha"]["name"], opened["alpha"][family], path="/cgi-bin/host", tries=3))
-                    check(seen == "", f"control: the capture is empty while alpha's pod asks a pod of its own node ({family})", seen[-200:])
+                # On the provider's cards: IPv4 arrives from alpha with
+                # the two POD addresses in its header (a masquerade
+                # would show the node's). IPv6 arrives as WireGuard
+                # between the two private addresses, and no packet with
+                # a pod's IPv6 address is on either card.
+                wire4 = f"ip and src host {web['alpha']['v4']} and dst host {web['gamma']['v4']} and tcp dst port 8080"
+                wire6 = f"ip6 and src host {web['alpha']['v6']} and dst host {web['gamma']['v6']}"
+                link6 = f"ip and src host {priv4['alpha']} and dst host {priv4['gamma']} and udp dst port ${toString nodeLinkPort}"
+
+                def ask6():
+                    code, out = fetch(web["alpha"]["name"], web["gamma"]["v6"], tries=3)
+                    check(code == 0, "the request on IPv6 is answered while the cards are watched", out[-120:])
+
+                seen = capture(provider, "eth2", wire4, lambda: fetch(web["alpha"]["name"], web["gamma"]["v4"], tries=3))
+                check(web["alpha"]["v4"] in seen and web["gamma"]["v4"] in seen, "the provider's private card receives alpha's pod packet with the pod addresses (IPv4)", seen[-200:])
+                seen = capture(provider, "eth2", wire4, lambda: fetch(web["alpha"]["name"], opened["alpha"]["v4"], path="/cgi-bin/host", tries=3))
+                check(seen == "", "control: the capture is empty while alpha's pod asks a pod of its own node (IPv4)", seen[-200:])
+                seen = capture(provider, "eth2", link6, ask6)
+                check(priv4["alpha"] in seen, "the provider's private card receives the nodes' link while alpha's pod asks gamma's on IPv6", seen[-200:])
+                for card in ["eth1", "eth2"]:
+                    seen = capture(provider, card, wire6, ask6)
+                    check(seen == "", f"no packet with the pods' IPv6 addresses is on the provider's {card}", seen[-200:])
                 counters, sources = provider_drops()
                 check(counters.get("spoof_priv") == 0 and counters.get("spoof_pub") == 0, "the provider refused no source while the pods talked", f"{counters} {sorted(sources)}")
-                # D232: the opened pod is the sharper target, for its
-                # gate lets every address of the internet in
+                # nothing of it touches the filter on the public card
                 hits = lambda: sum(int(line.split()[1]) for line in gamma.succeed("clan-source-filter hits").splitlines() if len(line.split()) == 2 and "/" in line and ":" in line)
                 before = hits()
-                code, out = fetch(web["alpha"]["name"], opened["gamma"]["v6"], path="/cgi-bin/host")
-                check(code != 0 and hits() > before, "the pod on alpha does not reach the opened pod on gamma on IPv6: gamma's filter counted it", f"{out[-80:]}, {before} to {hits()}")
-                before = hits()
+                code, out = fetch(web["alpha"]["name"], opened["gamma"]["v6"], path="/cgi-bin/host", tries=3)
+                check(code == 0 and out.strip() == opened["gamma"]["name"], "the pod on alpha reaches the opened pod on gamma on IPv6", out[-80:])
                 code, out = alpha.execute(f"nc -z -w 3 {pub6['gamma']} 10250 2>&1")
-                check(code != 0 and hits() > before, "the node alpha does not reach gamma's kubelet on IPv6: gamma's filter counted it", f"{before} to {hits()}")
+                check(code == 0, "the node alpha reaches gamma's kubelet on IPv6: a member's port", out[-80:])
+                check(hits() == before, "gamma's filter on the public card counted none of it", f"{before} to {hits()}")
                 code, out = client.execute(f"curl -sS -m 5 {url(opened['gamma']['v6'], '/cgi-bin/host')} 2>&1")
-                check(code == 0 and out.strip() == opened["gamma"]["name"], "control: the internet reaches that same pod on IPv6", out.strip()[-120:])
+                check(code == 0 and out.strip() == opened["gamma"]["name"], "the internet reaches that same pod on IPv6, on the public card", out.strip()[-120:])
             print("NATIVE_HCLOUD_PODS_OK")
 
         with subtest("without the provider's route a node's IPv4 pods are cut off: the provider drops their packets"):
@@ -871,6 +886,9 @@ in {
                 check(code != 0, "the pod on alpha does not reach the pod on gamma on IPv4", out[-120:])
                 counters, sources = provider_drops()
                 check(counters.get("spoof_priv", 0) > 0 and web["gamma"]["v4"] in sources, "the provider dropped and counted the source of gamma's pod", f"{counters} {sorted(sources)}")
+                # the nodes' link rides the node addresses, not the block
+                code, out = fetch(web["gamma"]["name"], web["alpha"]["v6"], tries=3)
+                check(code == 0 and seen_address(out) == web["gamma"]["v6"], "the pod on gamma still reaches the pod on alpha on IPv6", out[-120:])
                 # the control: the nodes that kept their route still talk
                 code, out = fetch(web["alpha"]["name"], web["beta"]["v4"], tries=3)
                 check(code == 0 and seen_address(out) == web["alpha"]["v4"], "control: the pod on alpha still reaches the pod on beta on IPv4", out[-120:])
@@ -880,18 +898,13 @@ in {
             provider_forget()
             print("NATIVE_HCLOUD_ROUTE_OK")
 
-        with subtest("a Service answers a pod on every node through backends on other nodes, and the API refuses an IPv6 one (D232)"):
+        with subtest("a dual-stack Service answers a pod on every node, on both families, through backends on other nodes (D260)"):
             service = json.loads(alpha.succeed(f"{KUBECTL} get service web -o json"))["spec"]
             cluster_ips = service["clusterIPs"]
             empty_ips = json.loads(alpha.succeed(f"{KUBECTL} get service empty -o json"))["spec"]["clusterIPs"]
             names = {pod["name"]: node for node, pod in web.items()}
             with soft_checks("service") as check:
-                check(len(cluster_ips) == 1 and ":" not in cluster_ips[0], "the Service holds one IPv4 address", f"{cluster_ips}")
-                dual = {"apiVersion": "v1", "kind": "Service", "metadata": {"name": "dual", "namespace": "default"}, "spec": {"selector": {"app": "web"}, "ports": [{"port": 8080}]}}
-                for what, families, taken in [("a dual-stack Service", {"ipFamilyPolicy": "RequireDualStack"}, False), ("a Service that prefers both families", {"ipFamilyPolicy": "PreferDualStack"}, False), ("an IPv6 Service", {"ipFamilies": ["IPv6"]}, False), ("a normal Service", {}, True)]:
-                    body = json.dumps({**dual, "spec": {**dual["spec"], **families}})
-                    code, out = alpha.execute(f"echo '{body}' | {KUBECTL} apply --dry-run=server -f - 2>&1")
-                    check((code == 0) == taken and (taken or "on IPv4 only" in out), f"control: the API takes {what}" if taken else f"the API refuses {what}", out.strip()[-200:])
+                check(sorted(":" in ip for ip in cluster_ips) == [False, True], "the Service holds one address of each family", f"{cluster_ips}")
                 for source in sorted(web):
                     for ip in cluster_ips:
                         family = "v6" if ":" in ip else "v4"
@@ -1016,16 +1029,16 @@ in {
                     code6, out6 = in_pod(by_name[name], web[name]["v4"], "ip -6 route show")
                     out = out4 + out6
                     limits = [set(re.findall(r"mtu (\d+)", part)) for part in (out4, out6)]
-                    check(code == 0 and code6 == 0 and limits == [{str(POD_MTU)}, {str(POD_MTU)}], f"the pod on {name} has the MTU {POD_MTU} on its routes of both families (16 under the private card, DP-F16)", out.strip())
+                    check(code == 0 and code6 == 0 and limits == [{str(POD_MTU)}, {str(POD_MTU)}], f"the pod on {name} has the MTU {POD_MTU} on its routes of both families (16 under the nodes' link, DP-F16)", out.strip())
                 # between two nodes, through the provider: 28 bytes of
                 # IPv4 and ICMP header
                 code, out = alpha.execute(f"ping -4 -M do -c 2 -W 2 -s {NODE_MTU - 28} {priv4['gamma']} 2>&1")
                 check(code == 0, f"a packet of {NODE_MTU} bytes passes from alpha to gamma with fragmentation forbidden", out.strip()[-160:])
                 code, out = alpha.execute(f"ping -4 -M do -c 2 -W 2 -s {NODE_MTU - 27} {priv4['gamma']} 2>&1")
                 check(code != 0 and "too long" in out, f"control: a packet of {NODE_MTU + 1} bytes is refused on alpha (message too long)", out.strip()[-160:])
-                # between two pods on two nodes: IPv4 only, no IPv6
-                # crosses a node (D232)
-                for family, flag, header in [("v4", "-4", 28)]:
+                # between two pods on two nodes: 28 bytes of IPv4 and
+                # ICMP header, 48 of IPv6 and ICMPv6
+                for family, flag, header in [("v4", "-4", 28), ("v6", "-6", 48)]:
                     target = web["gamma"][family]
                     code, out = in_pod(alpha, web["alpha"]["v4"], f"ping {flag} -M do -c 2 -W 2 -s {POD_MTU - header} {target}")
                     check(code == 0, f"a packet of {POD_MTU} bytes passes from alpha's pod to gamma's pod with fragmentation forbidden ({family})", out.strip()[-160:])
