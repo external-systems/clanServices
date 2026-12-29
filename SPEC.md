@@ -21,6 +21,7 @@ The index. Start here, then read the one file your change touches.
 | `attic`: a Nix binary cache behind the tailnet for CI and the fleet | `specs/attic.md` |
 | `wireguard-mesh`: hubs and peers over WireGuard, for services between places (D226, D227) | `specs/wireguard-mesh.md` |
 | `mdmesh`: an Android device manager for tests and demos, behind `ingress` (D212) | `specs/mdmesh.md` |
+| **The next generation (a plan, decided 2026-12-28):** the tailnet of Headscale as the base network of every service; what goes, the probes, the owner's answers | `specs/tailnet.md` |
 | The production target: what the owner wants before the first production cluster, what it changes, the open questions (a review, 2026-12-23) | `specs/production-target.md` |
 | `site`: the machines that reach each other without a tunnel, the second provider of `node_transport` (the kinds `lan` and `hcloud` proven with k3s, D162, D176, D177; its guards under attack, D178; the gateway, one WireGuard link between the sites of a mesh group, D180) | `specs/site.md` |
 | TopoLVM: node-local volumes with `lvmd` on the host, every feature, two scoring kinds (proven with k3s, D171, D175, D181; rke2 planned) | `specs/topolvm.md` |
