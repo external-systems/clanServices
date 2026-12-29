@@ -29,8 +29,8 @@
 
   python = name: file: pkgs.writers.writePython3 name {flakeIgnore = ["E501"];} (builtins.readFile file);
   settings = pkgs.writeText "public-entry.json" (builtins.toJSON {
-    inherit (cfg) name entry node pools podRanges;
-    inherit (c) tunnel replyLinks replyTable selfReplyTable selfLink selfCiliumLink selfHop selfHopPeer tailnet6 entryAsnBase;
+    inherit (cfg) name entry node pools podRanges uplink;
+    inherit (c) tunnel replyLinks replyTable selfReplyTable selfLink selfCiliumLink selfHop selfHopPeer selfSource4 selfSource6 tailnet6 entryAsnBase;
     mtu = entry.innerMtu cfg.tailnetMtu;
     preferences = [79 80 81 90 91 5280 5281];
     inherit table frrConfig;
@@ -207,6 +207,13 @@ in {
     };
 
     networking = {
+      # Its own pods' packets come from an address of this machine. The
+      # reverse-path check passes no such source, on any link, and drops it
+      # without a word.
+      firewall.extraReversePathFilterRules = lib.mkIf both ''
+        iifname "${c.selfLink}" ip saddr ${c.selfSource4} accept
+        iifname "${c.selfLink}" ip6 saddr ${c.selfSource6} accept
+      '';
       firewall.extraInputRules = ''
         iifname "${tailnetLink}" meta l4proto { 4, 41 } accept comment "public-entry: tunnelled packets, judged by the table ${table}"
         iifname "${tailnetLink}" tcp dport 179 accept
@@ -242,11 +249,22 @@ in {
               }
               chain requests {
                 type filter hook forward priority filter - 10; policy accept;
+                ${lib.optionalString both ''
+                ip daddr ${c.selfSource4} ct state != { established, related } counter drop comment "only answers to the pods"
+                ip6 daddr ${c.selfSource6} ct state != { established, related } counter drop comment "only answers to the pods"
+              ''}
                 oifname != ${quoted tunnels} accept
                 ${perFamily (family: pools: "${family} daddr ${pools} accept")}
                 ${lib.optionalString both (perFamily (family: pools: "${family} saddr ${pools} accept"))}
                 counter drop comment "no public address"
               }
+              ${lib.optionalString both ''
+                chain own-pods {
+                  type nat hook postrouting priority srcnat; policy accept;
+                  oifname "${cfg.uplink}" ip saddr ${c.selfSource4} masquerade
+                  oifname "${cfg.uplink}" ip6 saddr ${c.selfSource6} masquerade
+                }
+              ''}
             ''}
           '';
         };

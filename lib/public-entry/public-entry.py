@@ -129,6 +129,10 @@ def rules(settings, links, state):
     if both:
         for version in ("-4", "-6"):
             found.append((version, 80, ("iif", settings["selfLink"]), "main"))
+            # The answers to its own pods, before the kernel takes them for
+            # its own: the address is one of this machine's
+            source = settings["selfSource4"] + "/32" if version == "-4" else settings["selfSource6"] + "/128"
+            found.append((version, 80, ("to", source, "iif", settings["uplink"]), settings["selfReplyTable"]))
         for pods in settings["podRanges"]:
             version = f"-{ipaddress.ip_network(pods).version}"
             found.append((version, 5280, ("to", pods), "main"))
@@ -179,6 +183,15 @@ def self_link(settings):
     ip("-6", "neigh", "replace", hop, "lladdr", VETH_MACS[1], "dev", kernel, "nud", "permanent")
     ip("neigh", "replace", back4, "lladdr", VETH_MACS[0], "dev", cilium, "nud", "permanent")
     ip("-6", "neigh", "replace", back, "lladdr", VETH_MACS[0], "dev", cilium, "nud", "permanent")
+    # Its own pods' way out: Cilium gives them the address of its end, the
+    # uplink gives them its own, and the answers go back the same way
+    for version, source, length in (("-4", settings["selfSource4"], 32), ("-6", settings["selfSource6"], 128)):
+        ip(version, "addr", "replace", f"{source}/{length}", "dev", cilium, *(["nodad"] if version == "-6" else []))
+        ip(version, "neigh", "replace", source, "lladdr", VETH_MACS[1], "dev", kernel, "nud", "permanent")
+        ip(version, "route", "replace", f"{source}/{length}", "dev", kernel, "table", table)
+    # a packet from this machine's own address, on a link, is no forgery here
+    with open(f"/proc/sys/net/ipv4/conf/{kernel}/accept_local", "w") as file:
+        file.write("1")
     ip("route", "replace", "default", "via", back4, "dev", cilium, "onlink", "table", table)
     ip("-6", "route", "replace", "default", "via", back, "dev", cilium, "onlink", "table", table)
 

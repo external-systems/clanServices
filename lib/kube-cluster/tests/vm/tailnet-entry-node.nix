@@ -129,7 +129,14 @@ in {
                   print(f"{node} to {address}: {code} {out}")
                   if code != 0:
                       missing.append((node, address))
-          print(client.execute("journalctl -u outside --no-pager | tail")[1])
+          visitors = client.succeed("journalctl -u outside -o cat --no-pager")
+          print(visitors)
+          # each leaves with its own node's address, and no other
+          for machine, link in [(alpha, "public"), (beta, "public"), (gamma, "eth1")]:
+              for family, start in [("-4", "192"), ("-6", "2001")]:
+                  own = machine.succeed(f"ip {family} -o addr show {link} | grep -oE '{start}[0-9a-f.:]+' | head -1").strip()
+                  if own not in visitors:
+                      missing.append((machine.name, f"nobody saw {own}"))
           if missing:
               state()
               problems.append(f"no way out: {missing}")

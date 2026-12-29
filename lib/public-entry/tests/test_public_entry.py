@@ -23,6 +23,9 @@ NODE = {
     "replyTable": 7200,
     "selfReplyTable": 7300,
     "selfLink": "peo",
+    "selfSource4": "10.255.77.1",
+    "selfSource6": "fd00:5e1f::3",
+    "uplink": "public",
 }
 ENTRY = {**NODE, "node": False, "entry": True}
 BOTH = {**NODE, "entry": True}
@@ -87,6 +90,13 @@ class PublicEntry(unittest.TestCase):
     def test_rules_of_others_stay(self):
         others = [("-4", 5270, (), 52), ("-4", 0, (), "local")]
         self.assertEqual(program.rule_commands([], others, PREFERENCES), [])
+
+    def test_the_answers_to_own_pods_go_back_in(self):
+        """Before the kernel's own table (100), whoever holds the addresses."""
+        for state in program.METRICS:
+            found = program.rules(BOTH, ["pe0"], state)
+            self.assertIn(("-4", 80, ("to", "10.255.77.1/32", "iif", "public"), 7300), found)
+            self.assertIn(("-6", 80, ("to", "fd00:5e1f::3/128", "iif", "public"), 7300), found)
 
     def test_new_rules_come_before_old_ones_go(self):
         commands = program.rule_commands(program.rules(BOTH, ["pe0"], "held"), program.rules(NODE, ["pe0"], "held"), PREFERENCES)

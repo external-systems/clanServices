@@ -34,6 +34,10 @@
     # pair whose other end is a Cilium device
     selfHop = "fd00:5e1f::1";
     selfHopPeer = "fd00:5e1f::2";
+    # What the entry's own pods leave with: Cilium masquerades to an
+    # address of the link, and would take the tailnet's if it had none
+    selfSource4 = "10.255.77.1";
+    selfSource6 = "fd00:5e1f::3";
     selfLink = "peo";
     selfCiliumLink = "pei";
     # A next hop no route covers: what a node's Cilium announces is passed
