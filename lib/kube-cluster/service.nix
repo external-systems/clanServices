@@ -981,7 +981,10 @@
         others = lib.filter (m: m.machineName != machine.name) roleMembers;
         otherFacts = lib.filter (facts: facts != null) (map (m: allTransportFacts.${m.machineName}) others);
       in
-        if !onSite || nodeLink == null
+        # On the tailnet WireGuard proves every sender on its link, and the
+        # guard table (./tailnet.nix) refuses a tailnet source on any other
+        # one. No member's address is known here to let it pass.
+        if !onSite || onTailnet || nodeLink == null
         then {
           links = [];
           deny = [];
