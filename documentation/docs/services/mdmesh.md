@@ -31,6 +31,9 @@ inventory.instances = {
   hash only.
 - **Uploads** take up to `uploadSeconds`; the `ingress` instance must
   allow it (`limits.timeouts.read`), or the evaluation fails.
+- **`console.middlewares`** puts middlewares of the `ingress` instance, an
+  address list for example, in front of the console and the admin API.
+  Enrolled phones still reach the server from anywhere.
 - **`apks.directory`** is served at `/apks/`, with no listing.
 - **Start over:** `mdmesh-reset --yes` on the machine.
 
@@ -38,4 +41,5 @@ inventory.instances = {
 
 VM suite `mdmesh` (`vm-test mdmesh --remote`): the entry on another
 machine, the first login, the client's address, a slow upload, a quiet
-device socket, a restart and a reset.
+device socket, the console closed to other addresses while a phone there
+enrolls and downloads, a restart and a reset.

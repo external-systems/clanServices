@@ -6,7 +6,8 @@
 #           from a clan var
 #   server  the containers. Its name is also the alias of the API's
 #           container: the alias must win inside the network
-#   client  a browser and an enrolled device
+#   client  a browser at home and an enrolled device; `outside` is its
+#           second address, a client from anywhere else
 {lib, ...}: let
   number = {
     client = 1;
@@ -15,6 +16,7 @@
   };
   address = lib.mapAttrs (_: n: "192.168.1.${toString n}") number;
   host = "mdm.site.test";
+  outside = "192.168.1.77";
   certs = pkgs:
     pkgs.runCommand "mdmesh-certs" {nativeBuildInputs = [pkgs.openssl];} ''
       mkdir -p $out
@@ -115,6 +117,7 @@ in {
               addresses.ipv4 = [address.gate];
               certificates.default = "var";
               limits.timeouts.read = 1800;
+              middlewares.home.ipAllowList.sourceRange = ["${address.client}/32"];
             };
           };
         };
@@ -124,6 +127,7 @@ in {
           roles.server.machines.server.settings = {
             hostname = host;
             ingress.tag = "public";
+            console.middlewares = ["home"];
             apks.directory = "/etc/mdmesh/apks";
           };
         };
@@ -160,7 +164,16 @@ in {
 
     client = {pkgs, ...}: {
       security.pki.certificateFiles = ["${certs pkgs}/cert.pem"];
-      networking.hosts.${address.gate} = [host];
+      networking = {
+        hosts.${address.gate} = [host];
+        # after its own address, which stays the one it sends from
+        interfaces.eth1.ipv4.addresses = lib.mkAfter [
+          {
+            address = outside;
+            prefixLength = 24;
+          }
+        ];
+      };
       environment.systemPackages = [pkgs.curl pkgs.websocat];
     };
   };
@@ -172,6 +185,7 @@ in {
     SITE = "https://${host}"
     CLIENT = "${address.client}"
     SERVER = "${address.server}"
+    OUTSIDE = "${outside}"
     PASSWORD = "${fixed}"
 
 
@@ -185,6 +199,11 @@ in {
 
     def post(path, body, args="-b /tmp/jar -c /tmp/jar"):
         return client.succeed(f"curl -s --max-time 30 {args} -H 'Content-Type: application/json' --data '{json.dumps(body)}' {SITE}{path}")
+
+
+    def fetch(source, path, args=""):
+        """The status one address gets; the path goes out as written."""
+        return client.succeed(f"curl -s --max-time 30 --path-as-is --interface {source} {args} -o /tmp/body -w '%{{http_code}}' '{SITE}{path}'").strip()
 
 
     def login(user, password, args="-b /tmp/jar -c /tmp/jar"):
@@ -251,6 +270,51 @@ in {
         post(f"/rest/private/agent/v1/devices/{name}/commands", {"type": "apps.scan"})
         client.wait_until_succeeds("grep commands /tmp/wake", timeout=15)
         fact("MD10 a wake socket quiet for over a minute still delivers", early == "", client.succeed("cat /tmp/wake").strip())
+
+    with subtest("the console for one address, the devices from anywhere"):
+        console = ["/", "/login", "/rest/public/auth/login", "/rest/public/jwt/login", "/rest/private/configurations/search", "/update/status", "/update/apply", "/recovery", "/healthz"]
+        shut = {path: fetch(OUTSIDE, path, "-b /tmp/jar") for path in console}
+        verdict("MD14 from elsewhere the console, its sign-in and the admin API are closed, with a valid session too", set(shut.values()) == {"403"}, str(shut))
+        home = {path: fetch(CLIENT, path, "-b /tmp/jar") for path in ["/", "/login", "/rest/private/configurations/search", "/healthz"]}
+        control("MD14 the listed address gets them with the same session", set(home.values()) == {"200"}, str(home))
+
+        # ways through an open path into a closed one
+        search = "rest/private/configurations/search"
+        tricks = [f"{prefix}{step}{search}" for prefix, step in [
+            ("/files/", "../"), ("/files/", "%2e%2e/"), ("/files/", "..%2f"), ("/files/", "..;/"), ("/files/x/", "..//../"),
+            ("/rest/public/agent/", "../../../"), ("/rest/public/agent/", "%2e%2e/%2e%2e/%2e%2e/"), ("/rest/public/agent/", "..;/..;/..;/"),
+            ("/agent/ws/", "../../"), ("/agent/ws/", "%2e%2e/%2e%2e/"), ("/update/agent.apk/", "../../"),
+        ]] + ["/rest/public/agent/../../private/configurations/search", "/update/agent.apk/../apply", "/update/agent.apk/%2e%2e/status"]
+        leaked = {}
+        for path in tricks:
+            answer = fetch(OUTSIDE, path, "-b /tmp/jar")
+            body = client.succeed("head -c 300 /tmp/body | tr -d '\\0'")
+            if answer == "200":
+                leaked[path] = body
+        verdict("MD15 no spelling of a path leads from the devices' side to the console's", leaked == {}, str(leaked) or "none")
+        forged = {name: fetch(OUTSIDE, f"/{search}", f"-b /tmp/jar -H '{name}: {CLIENT}'") for name in ["X-Forwarded-For", "X-Real-Ip", "Forwarded"]}
+        verdict("MD15 a claimed address opens nothing", set(forged.values()) == {"403"}, str(forged))
+        control("MD15 the same request from the listed address is answered", fetch(CLIENT, f"/{search}", "-b /tmp/jar") == "200", "200")
+
+        # a phone on another network, its whole life
+        far = f"--interface {OUTSIDE}"
+        token = json.loads(post("/rest/private/agent/v1/token", {}))["data"]["token"]
+        phone = json.loads(post("/rest/public/agent/v1/enroll", {"enrollToken": token}, far))["data"]
+        bearer = f"-H 'Authorization: Bearer {phone['deviceSecret']}'"
+        checkin = post("/rest/public/agent/v1/checkin", {"deviceId": phone["deviceId"]}, f"{far} {bearer}")
+        fact("MD16 a phone elsewhere enrolls and checks in", '"status":"OK"' in checkin, checkin[:160])
+        client.succeed("head -c 100000 /dev/urandom > /tmp/app.bin")
+        parsed = json.loads(client.succeed(f"curl -s --max-time 30 -b /tmp/jar -F file=@/tmp/app.bin {SITE}/rest/private/web-ui-files"))["data"]
+        hosted = json.loads(post("/rest/private/web-ui-files/update", {"tmpPath": parsed["serverPath"], "fileName": "app.bin", "filePath": "app.bin", "external": False}))["data"]
+        got = fetch(OUTSIDE, hosted["url"].removeprefix(SITE))
+        same = client.execute("cmp /tmp/body /tmp/app.bin")[0] == 0
+        fact("MD17 it downloads a hosted file, whole", got == "200" and same, f"{got}, same bytes: {same}")
+        rest = {path: fetch(OUTSIDE, path) for path in ["/apks/test.apk", "/update/agent.apk", "/files/agent.apk"]}
+        # no internet here: the supervisor has no agent to serve, and says so itself
+        fact("MD18 the agent's APK and the files beside the app are not closed to it", rest["/apks/test.apk"] == "200" and "403" not in rest.values(), str(rest))
+        upgrade = "-H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ=='"
+        woken = client.execute(f"curl -s --http1.1 --max-time 5 {far} {bearer} {upgrade} -o /dev/null -w '%{{http_code}}' {SITE}/agent/ws/{phone['deviceId']}")[1].strip()
+        fact("MD19 its wake socket opens", woken == "101", woken)
 
     with subtest("netif leaves the containers' bridge alone"):
         # the same configuration without the claim
