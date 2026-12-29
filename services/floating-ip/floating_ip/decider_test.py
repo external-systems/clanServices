@@ -313,6 +313,60 @@ def case_skew_control():
     result("control-dead-holder-expires-on-our-clock", early == "other" and late == "me", f"at 14 s {early}, at 20 s {late}")
 
 
+def takeover(blip, holder_lives):
+    """The holder's last renewal, then the API is away for `blip` seconds.
+    Returns the seconds from that renewal to this candidate's takeover."""
+    world, d = make()
+    world.ok = True
+    world.other_renews()
+    world.run(d, 5, between=world.other_renews)
+    renewed = world.now
+    world.lock_up = blip == 0
+    world.run(d, blip // 2)
+    world.lock_up = True
+    for tick in range(60):
+        # a live holder renews within a few seconds of the API's return
+        if holder_lives and tick >= 4:
+            world.other_renews()
+        world.run(d, 1)
+        if world.taken_at is not None:
+            return world.taken_at - renewed
+    return None
+
+
+def case_takeover_dead_holder():
+    """The holder dies and nothing else: after the lock's duration."""
+    took = takeover(0, False)
+    result("dead-holder-taken-over-at-once", took is not None and took <= 20, f"after {took} s")
+
+
+def case_takeover_dead_holder_and_api():
+    """The holder dies and takes etcd's leader with it (D283): the API is
+    away for some seconds, and the address must not wait a minute."""
+    took = takeover(10, False)
+    result("dead-holder-with-a-short-api-outage", took is not None and took <= 32, f"after {took} s")
+
+
+def case_takeover_api_outage():
+    """Only the API was away: the live holder keeps the address."""
+    got = [takeover(blip, True) for blip in (10, 30, 50)]
+    result("api-outage-moves-nothing", got == [None] * 3, f"taken after {got} s")
+
+
+def case_takeover_flapping_api():
+    """An API that fails every few seconds holds a takeover up for the
+    grace, not for ever."""
+    world, d = make()
+    world.other_renews()
+    world.run(d, 5, between=world.other_renews)
+    renewed = world.now
+    for tick in range(60):
+        world.lock_up = tick % 5 != 0
+        world.run(d, 1)
+    took = world.taken_at and world.taken_at - renewed
+    result("flapping-api-ends-with-the-grace", took is not None and 60 < took <= 90, f"after {took} s")
+
+
 def case_unhealthy_holder():
     """DP-K22: an unhealthy holder never moves the address to itself."""
     world, d = make({"addresses": ["203.0.113.10"]})
@@ -727,6 +781,10 @@ def main():
         case_fenced_bad_output,
         case_skew,
         case_skew_control,
+        case_takeover_dead_holder,
+        case_takeover_dead_holder_and_api,
+        case_takeover_api_outage,
+        case_takeover_flapping_api,
         case_unhealthy_holder,
         case_unhealthy_holder_control,
         case_deadline,

@@ -70,9 +70,11 @@ Rules:
   alert: every candidate looks bad and the address stays (D247).
 - The incumbent first: the holder records where the provider points
   (`placedOn` in the lock). A lease that EXPIRED (not
-  released) goes at once to a candidate that read it all along; a
-  candidate whose own API reads failed in the window waits
-  `takeover_grace` seconds more (an API outage moves nothing).
+  released) goes at once to a candidate that read it all along. A
+  candidate whose own API reads failed in the window waits until it has
+  read the lock for `duration` seconds without a failure: a live holder
+  renews in that time, so an API outage moves nothing. It waits
+  `takeover_grace` seconds more than the lock's duration at most.
 - The entry's anchor follows the provider (specs/edge-ecmp.md section 5):
   this border holds the entry (`hold`) while the provider points at it,
   and releases it once the Lease says the provider points elsewhere.
@@ -622,7 +624,9 @@ class Decider:
                 # itself (it keeps the Lease only to ride out a blip)
                 return
         elif ok and t - self.good_since >= self.healthy_for and (not holder or expired):
-            outage = since(self.last_read_fail, t) <= self.duration + self.takeover_grace
+            # from the API's return, not from the last renewal: a holder that
+            # dies often takes etcd's leader with it (D283)
+            outage = since(self.last_read_fail, t) <= self.duration
             if holder and placed != self.me and outage and age <= self.duration + self.takeover_grace:
                 return
             prev = holder or "-"

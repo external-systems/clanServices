@@ -68,8 +68,11 @@ decides anything.
    provider points in the lock's data key `placedOn`.
    A candidate that read the Lease all along takes an expired Lease at
    once (the holder died: failover = lease duration + one move). A
-   candidate whose own API reads failed in the window waits
-   `takeover_grace` (60 s): an API outage must not move the address.
+   candidate whose own API reads failed in the window waits until it has
+   read the Lease for the lock's duration (15 s) without a failure, and
+   `takeover_grace` (60 s) more than that duration at most: an API
+   outage must not move the address, and a live holder renews within
+   seconds of the API's return. Before D283 it always waited the 60 s.
    A new holder clears the record when it takes the Lease and writes
    itself only after it verified or moved the provider (run Q7: a stale
    record caused an extra move; run Q9: 0 moves).

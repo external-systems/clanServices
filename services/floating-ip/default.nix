@@ -165,7 +165,7 @@ in {
         takeoverGrace = mkOption {
           type = types.ints.between 0 3600;
           default = 60;
-          description = "Extra seconds a candidate waits whose own reads of the Lease failed: an API outage must not move the address.";
+          description = "The longest extra wait, in seconds, of a candidate whose own reads of the Lease failed: an API outage must not move the address. It ends earlier, once the candidate has read the Lease for the lock's duration (15 s) without a failure.";
         };
         verifyEvery = mkOption {
           type = types.ints.between 30 86400;
