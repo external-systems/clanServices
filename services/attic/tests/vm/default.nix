@@ -161,13 +161,12 @@ in {
 
     with subtest("the server joins its own tailnet, tagged, with no var"):
         server.wait_until_succeeds("tailscale status --json | jq -e '.BackendState == \"Running\"'", timeout=120)
-        me = next(n for n in nodes() if n["given_name"] == "server")
-        tags = me.get("tags") or me.get("forced_tags") or []
-        fact("AT01 the server joins its own tailnet with the key it made, tagged tag:cache", "tag:cache" in tags, json.dumps(me.get("tags")))
+        me = next(n for n in nodes() if n["name"] == "server")
+        tags = me["owner"]["tags"]
+        fact("AT01 the server joins its own tailnet with the key it made, tagged tag:cache", "tag:cache" in tags, json.dumps(tags))
 
-    uid = server.succeed("headscale users list -o json | jq -r '.[] | select(.name == \"tailnet\") | .id'").strip()
-    user_key = json.loads(server.succeed(f"headscale preauthkeys create --reusable --expiration 1h --user {uid} -o json"))["key"]
-    ci_key = json.loads(server.succeed(f"headscale preauthkeys create --reusable --ephemeral --tags tag:ci --expiration 1h --user {uid} -o json"))["key"]
+    user_key = server.succeed("headscale auth keys create tailnet --reusable --expiry 1h").strip()
+    ci_key = server.succeed("headscale auth keys create tag:ci --reusable --ephemeral --expiry 1h").strip()
     pull = server.succeed("cat /run/secrets/per-machine/server/attic-cache-tokens/pull-private").strip()
     push = server.succeed("cat /run/secrets/per-machine/server/attic-cache-tokens/ci-public").strip()
     dev = server.succeed("cat /run/secrets/per-machine/server/attic-cache-tokens/dev").strip()

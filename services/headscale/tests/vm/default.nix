@@ -152,8 +152,7 @@ in {
         owner = server.succeed("ss -Htlnp 'sport = :443'")
         fact("HS01 Headscale itself listens on 443 and serves a TLS client", "headscale" in owner and "nginx" not in owner, owner.strip())
 
-    uid = server.succeed("headscale users list -o json | jq -r '.[] | select(.name == \"tailnet\") | .id'").strip()
-    key = json.loads(server.succeed(f"headscale preauthkeys create --reusable --expiration 1h --user {uid} -o json"))["key"]
+    key = server.succeed("headscale auth keys create tailnet --reusable --expiry 1h").strip()
 
     with subtest("join: a wrong key stays out, the instance key joins"):
         login(client, "not-a-key")
@@ -162,7 +161,7 @@ in {
         login(client, key)
         login(router, key)
         server.wait_until_succeeds("test \"$(headscale nodes list -o json | jq length)\" = 2", timeout=120)
-        names = sorted(n["given_name"] for n in nodes())
+        names = sorted(n["name"] for n in nodes())
         control("HS02 the instance key joins", names == ["client", "router"], f"{names}")
         fact("HS03 both clients joined with the instance key", names == ["client", "router"], f"{names}")
 
@@ -228,20 +227,20 @@ in {
 
     with subtest("another fleet's machine: a restricted tag, an ephemeral key (D126)"):
         router_ip = router.succeed("tailscale ip -4").strip()
-        eph = json.loads(server.succeed(f"headscale preauthkeys create --ephemeral --tags tag:infra-test --expiration 1h --user {uid} -o json"))["key"]
+        eph = server.succeed("headscale auth keys create tag:infra-test --ephemeral --expiry 1h").strip()
         client.succeed("tailscale logout")
-        old = [n["id"] for n in nodes() if n["given_name"] == "client"]
+        old = [n["id"] for n in nodes() if n["name"] == "client"]
         for i in old:
-            server.succeed(f"headscale nodes delete -i {i} --force")
+            server.succeed(f"headscale nodes delete {i} --force")
         login(client, eph)
-        server.wait_until_succeeds("headscale nodes list -o json | jq -e 'any(.[]; (.tags // []) | index(\"tag:infra-test\"))'", timeout=120)
+        server.wait_until_succeeds("headscale nodes list -o json | jq -e 'any(.[]; .owner.tags | index(\"tag:infra-test\"))'", timeout=120)
         client_ip = client.succeed("tailscale ip -4").strip()
         router.wait_until_succeeds(f"ping -c1 -W2 {client_ip}", timeout=90)
         control("HS12 the instance's user reaches the restricted node", True, client_ip)
         rc, out = client.execute(f"ping -c2 -W2 {router_ip}")
         verdict("HS12 a restricted tag reaches nothing beyond its list", rc != 0, f"rc={rc}")
         client.succeed("systemctl stop tailscaled.service")
-        server.wait_until_succeeds("! headscale nodes list -o json | jq -e 'any(.[]; (.tags // []) | index(\"tag:infra-test\"))'", timeout=300)
+        server.wait_until_succeeds("! headscale nodes list -o json | jq -e 'any(.[]; .owner.tags | index(\"tag:infra-test\"))'", timeout=300)
         fact("HS13 an ephemeral node offline past ephemeralTimeout is deleted", True, "gone")
 
     hostile_finish()

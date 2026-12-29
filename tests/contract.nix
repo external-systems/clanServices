@@ -113,6 +113,9 @@
     "services/headscale/tests/vm/nginx.nix" = {
       "D128" = ["HN01" "HN02" "HN03" "HN04" "HN05" "HN06"];
     };
+    "services/headscale/tests/vm/state.nix" = {
+      "D265" = ["HS14" "HS15" "HS16"];
+    };
     "services/headscale/tests/vm/ingress.nix" = {
       "D196" = ["HI04"];
       "D212" = ["HI01" "HI02" "HI03" "HI05"];

@@ -421,11 +421,11 @@
         "zen-browser": "zen-browser"
       },
       "locked": {
-        "lastModified": 1798310069,
-        "narHash": "sha256-7zE+TTPSa8VgCwvr6uyqG+T8RnCMDN7jfT7g53QIJk8=",
+        "lastModified": 1798512058,
+        "narHash": "sha256-R7U1fwWom6lfPYoYyifomV9AomOr01C7SvuVbhq16vs=",
         "owner": "external-systems",
         "repo": "pkgs",
-        "rev": "c77de31bb36d7be37acf80333c465c3a548a6e30",
+        "rev": "f905fe86d37ccb50c55319f5ccb1660db8137620",
         "type": "github"
       },
       "original": {

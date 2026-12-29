@@ -147,8 +147,7 @@ in {
         verdict("HI01 Headscale's plain port is closed to another machine", rc != 0, f"rc={rc} {out!r}")
         control("HI01 the entry machine reaches it", gate.execute(f"curl -sf --max-time 5 http://{SERVER}:8085/health")[0] == 0, "8085")
 
-    uid = server.succeed("headscale users list -o json | jq -r '.[] | select(.name == \"tailnet\") | .id'").strip()
-    key = json.loads(server.succeed(f"headscale preauthkeys create --reusable --expiration 1h --user {uid} -o json"))["key"]
+    key = server.succeed("headscale auth keys create tailnet --reusable --expiry 1h").strip()
 
     with subtest("a join through Traefik"):
         client.succeed(f"mkdir -p /run/headscale-test && printf %s '{key}' > ${keyFile}")

@@ -10,6 +10,9 @@
 # The tailnet is also a clan network (D147): the clan CLI reaches a
 # machine at its MagicDNS name before any other address.
 {
+  # Headscale 0.30's own NixOS module, with its package (org-pkgs)
+  headscaleModule,
+}: {
   clanLib,
   config,
   lib,
@@ -81,7 +84,7 @@ in {
           backendPort = mkOption {
             type = types.port;
             default = 8085;
-            description = "nginx, ingress: the port Headscale listens on (plain HTTP, for the proxy only; on loopback unless an entry machine is another machine). Not 8080 (attic), 9090 (metrics) or 50443 (gRPC).";
+            description = "nginx, ingress: the port Headscale listens on (plain HTTP, for the proxy only; on loopback unless an entry machine is another machine). Not 8080 (attic) or 9090 (metrics).";
           };
           ingress = {
             instance = mkOption {
@@ -226,7 +229,7 @@ in {
           tag = mkOption {
             type = types.strMatching "tag:[a-z0-9-]+";
             default = "tag:ci";
-            description = "The tag of CI nodes. Their pre-auth key carries it (`headscale preauthkeys create --tags`).";
+            description = "The tag of CI nodes. Their pre-auth key carries it (`headscale auth keys create <tag>`).";
           };
           reach = mkOption {
             type = types.listOf (types.strMatching "tag:[a-z0-9-]+:([0-9]+|\\*)");
@@ -244,7 +247,7 @@ in {
           });
           default = {};
           example = {"tag:infra-test".reach = ["tag:cache:8080"];};
-          description = "Tags for machines of other fleets (an infra clan's test machines): their nodes reach `reach` and nothing else, like the CI tag. The key carries the tag (`headscale preauthkeys create --tags`); an ephemeral key (`--ephemeral`) makes the node leave after `ephemeralTimeout` offline.";
+          description = "Tags for machines of other fleets (an infra clan's test machines): their nodes reach `reach` and nothing else, like the CI tag. The key carries the tag (`headscale auth keys create <tag>`); an ephemeral key (`--ephemeral`) makes the node leave after `ephemeralTimeout` offline.";
         };
         ephemeralTimeout = mkOption {
           type = types.strMatching "[0-9]+[smh]";
@@ -333,44 +336,43 @@ in {
             // lib.optionalAttrs (routes != []) {
               autoApprovers.routes = lib.genAttrs routes (_: ["${instanceName}@"] ++ clientTags);
             };
-        policyFile = "/etc/headscale/${instanceName}-policy.json";
+        # in the store: `headscale check policy` runs while the system builds
+        policyFile = pkgs.writeText "headscale-${instanceName}-policy.json" (builtins.toJSON policy);
         viaNginx = settings.tls.mode == "nginx";
         behindProxy = viaNginx || viaIngress;
         # On another machine than its entry, STUN needs a name of its own
         # in the relay map: the region is written here, with one node for
         # the relay (through the proxy) and one for STUN (direct).
         apart = otherEntries != [] && settings.derp.enable;
-        relayMap = {
-          regions."999" = {
-            regionid = 999;
-            regioncode = instanceName;
-            regionname = "${instanceName} (Headscale)";
-            nodes = [
-              {
-                name = "999-relay";
-                regionid = 999;
-                hostname = host;
-                derpport = 443;
-                stunport = -1;
-              }
-              {
-                name = "999-stun";
-                regionid = 999;
-                hostname = host;
-                stunonly = true;
-                stunport = settings.derp.stunPort;
-                # "none": no lookup of the hostname, which is the proxy's
-                ipv4 =
-                  if wanted.stun.ipv4 != null
-                  then wanted.stun.ipv4
-                  else "none";
-                ipv6 =
-                  if wanted.stun.ipv6 != null
-                  then wanted.stun.ipv6
-                  else "none";
-              }
-            ];
-          };
+        relayMap.Regions."999" = {
+          RegionID = 999;
+          RegionCode = instanceName;
+          RegionName = "${instanceName} (Headscale)";
+          Nodes = [
+            {
+              Name = "999-relay";
+              RegionID = 999;
+              HostName = host;
+              DERPPort = 443;
+              STUNPort = -1;
+            }
+            {
+              Name = "999-stun";
+              RegionID = 999;
+              HostName = host;
+              STUNOnly = true;
+              STUNPort = settings.derp.stunPort;
+              # "none": no lookup of the hostname, which is the proxy's
+              IPv4 =
+                if wanted.stun.ipv4 != null
+                then wanted.stun.ipv4
+                else "none";
+              IPv6 =
+                if wanted.stun.ipv6 != null
+                then wanted.stun.ipv6
+                else "none";
+            }
+          ];
         };
         listenPort =
           if behindProxy
@@ -445,7 +447,10 @@ in {
           '')}
           }
         '';
-        headscale = "${pkgs.headscale}/bin/headscale";
+        headscale = lib.getExe config.services.headscale.package;
+        sqlite = lib.getExe pkgs.sqlite;
+        stateDir = "/var/lib/headscale";
+        backupDir = "/var/lib/headscale-backup";
         ephemeralSeconds = let
           m = builtins.match "([0-9]+)([smh])" settings.ephemeralTimeout;
         in
@@ -458,6 +463,8 @@ in {
             lib.last m
           };
       in {
+        imports = [headscaleModule];
+
         assertions = [
           {
             assertion = ephemeralSeconds > 65;
@@ -476,8 +483,8 @@ in {
             message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"nginx\" gets its certificate from Let's Encrypt: set security.acme.acceptTerms = true and security.acme.defaults.email on this machine";
           }
           {
-            assertion = !behindProxy || !(lib.elem settings.tls.backendPort [9090 50443]);
-            message = "headscale/${instanceName}: machine '${machine.name}': tls.backendPort ${toString settings.tls.backendPort} is Headscale's own metrics or gRPC port; pick another";
+            assertion = !behindProxy || settings.tls.backendPort != 9090;
+            message = "headscale/${instanceName}: machine '${machine.name}': tls.backendPort ${toString settings.tls.backendPort} is Headscale's own metrics port; pick another";
           }
           {
             assertion = !viaIngress || settings.port == 443;
@@ -507,23 +514,20 @@ in {
 
         services.headscale = {
           enable = true;
-          port = listenPort;
           settings = lib.mkMerge [
             {
               server_url = settings.serverUrl;
               # Both families: "[::]" is a dual-stack socket on Linux.
               # Behind a proxy on this machine: loopback only.
-              listen_addr = lib.mkForce (
+              listen_addr =
                 if behindProxy && otherEntries == []
                 then "127.0.0.1:${toString listenPort}"
-                else "[::]:${toString listenPort}"
-              );
+                else "[::]:${toString listenPort}";
               metrics_listen_addr = "127.0.0.1:9090";
-              grpc_listen_addr = "127.0.0.1:50443";
               prefixes = defaultPrefixes;
               policy = {
                 mode = "file";
-                path = policyFile;
+                path = "${policyFile}";
               };
               dns = {
                 magic_dns = true;
@@ -545,12 +549,16 @@ in {
               };
             }
             (lib.mkIf (settings.tls.mode == "letsencrypt") {
-              tls_letsencrypt_hostname = host;
-              tls_letsencrypt_challenge_type = "TLS-ALPN-01";
+              tls.acme = {
+                hostname = host;
+                challenge_type = "TLS-ALPN-01";
+              };
             })
             (lib.mkIf (settings.tls.mode == "files") {
-              tls_cert_path = settings.tls.certFile;
-              tls_key_path = settings.tls.keyFile;
+              tls = {
+                cert_path = settings.tls.certFile;
+                key_path = settings.tls.keyFile;
+              };
             })
             # The proxy terminates TLS; Headscale believes X-Forwarded-For
             # from it only (read from the right, so a client's own entry
@@ -566,15 +574,8 @@ in {
             })
             (lib.mkIf apart {
               derp = {
-                server = {
-                  automatically_add_embedded_derp_region = false;
-                  private_key_path = "/var/lib/headscale/derp_server_private.key";
-                };
-                paths = [
-                  (pkgs.writeText "headscale-${instanceName}-derp.yaml"
-                    # Headscale reads the region's key as a number only
-                    (lib.replaceStrings [''"999":''] ["999: "] (builtins.toJSON relayMap)))
-                ];
+                server.add_region_to_map = false;
+                paths = ["${pkgs.writeText "headscale-${instanceName}-derp.json" (builtins.toJSON relayMap)}"];
               };
             })
           ];
@@ -619,7 +620,6 @@ in {
             Group = "headscale";
           };
           script = ''
-            for _ in $(seq 60); do ${headscale} users list -o json >/dev/null 2>&1 && break; sleep 1; done
             for user in ${lib.escapeShellArgs users}; do
               if ! ${headscale} users list -o json | jq -e --arg u "$user" 'any(.[]?; .name == $u)' >/dev/null; then
                 ${headscale} users create "$user"
@@ -628,12 +628,37 @@ in {
           '';
         };
 
-        environment = {
-          systemPackages = [pkgs.headscale];
-          # readable as text by the eval tests; restart on change below
-          etc."headscale/${instanceName}-policy.json".text = builtins.toJSON policy;
+        # readable as text by the eval tests and by an admin
+        environment.etc."headscale/${instanceName}-policy.json".text = builtins.toJSON policy;
+
+        # What a backup must hold (R3-6): the database, with every node's
+        # address, and the keys clients know this server by. A backup
+        # service of the clan (clan-core's borgbackup) takes it; without
+        # one nothing happens.
+        clan.core.state.headscale = {
+          folders = [backupDir];
+          preBackupScript = ''
+            export PATH=${lib.makeBinPath [pkgs.coreutils]}
+            umask 077
+            mkdir -p ${backupDir}
+            ${sqlite} ${stateDir}/db.sqlite ".backup '${backupDir}/db.sqlite.tmp'"
+            mv ${backupDir}/db.sqlite.tmp ${backupDir}/db.sqlite
+            for key in noise_private.key derp_server_private.key; do
+              if [ -e ${stateDir}/$key ]; then cp ${stateDir}/$key ${backupDir}/$key; fi
+            done
+          '';
+          postRestoreScript = ''
+            export PATH=${lib.makeBinPath [pkgs.coreutils config.systemd.package]}
+            systemctl stop headscale.service
+            rm -f ${stateDir}/db.sqlite-wal ${stateDir}/db.sqlite-shm
+            for file in db.sqlite noise_private.key derp_server_private.key; do
+              if [ -e ${backupDir}/$file ]; then
+                install -m 0600 -o headscale -g headscale ${backupDir}/$file ${stateDir}/$file
+              fi
+            done
+            systemctl start headscale.service headscale-${instanceName}-users.service
+          '';
         };
-        systemd.services.headscale.restartTriggers = [(builtins.toJSON policy)];
 
         networking = lib.mkMerge [
           # behind `ingress` the port is the entry machines' only
@@ -858,7 +883,7 @@ in {
         clan.core.vars.generators."headscale-${instanceName}-authkey" = lib.mkIf (settings.authKeyFile == null && !onServer) {
           share = true;
           prompts.authkey = {
-            description = "Reusable pre-auth key of the ${instanceName} user (headscale preauthkeys create --reusable)";
+            description = "Reusable pre-auth key of the ${instanceName} user (headscale auth keys create ${instanceName} --reusable)";
             type = "hidden";
             persist = true;
           };
@@ -895,8 +920,8 @@ in {
             after = lib.optional selfKey "headscale-${instanceName}-self-key.service";
             wants = lib.optional selfKey "headscale-${instanceName}-self-key.service";
           };
-          # A single-use key of the instance's user, valid one hour, with
-          # the node's tags (Headscale takes tags from the key only): made
+          # A single-use key valid one hour, of the node's tags (Headscale
+          # takes tags from the key only) or else of the instance's user: made
           # at every boot, used only while the node is not logged in.
           "headscale-${instanceName}-self-key" = lib.mkIf selfKey {
             description = "Headscale ${instanceName}: the server's own pre-auth key";
@@ -904,7 +929,7 @@ in {
             after = ["headscale-${instanceName}-users.service"];
             requires = ["headscale-${instanceName}-users.service"];
             before = ["tailscaled-autoconnect.service"];
-            path = [pkgs.headscale pkgs.jq];
+            path = [config.services.headscale.package];
             serviceConfig = {
               Type = "oneshot";
               RemainAfterExit = true;
@@ -913,9 +938,13 @@ in {
               UMask = "0077";
             };
             script = ''
-              uid=$(headscale users list -o json | jq -r --arg u ${lib.escapeShellArg instanceName} '.[] | select(.name == $u) | .id')
-              headscale preauthkeys create --expiration 1h --user "$uid" ${lib.optionalString (settings.tags != []) "--tags ${lib.concatStringsSep "," settings.tags}"} -o json \
-                | jq -r .key > ${selfKeyFile}.tmp
+              headscale auth keys create ${
+                lib.escapeShellArg (
+                  if settings.tags != []
+                  then lib.concatStringsSep "," settings.tags
+                  else instanceName
+                )
+              } --expiry 1h > ${selfKeyFile}.tmp
               mv ${selfKeyFile}.tmp ${selfKeyFile}
             '';
           };
