@@ -128,7 +128,8 @@ def main(settings, run=subprocess.run):
     with open(settings["haproxyTemplate"]) as file:
         template = file.read()
     if write(settings["haproxyConfig"], haproxy_config(template, own, servers, is_server, settings["ports"])):
-        run([settings["systemctl"], "--no-block", "reload-or-restart", "haproxy.service"], check=True)
+        # not HAProxy itself: systemd drops a reload while a unit still starts
+        run([settings["systemctl"], "--no-block", "restart", settings["haproxyReload"]], check=True)
     return 0
 
 

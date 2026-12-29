@@ -200,6 +200,7 @@ in {
       haproxyTemplate = pkgs.writeText "${name}-haproxy.cfg" haproxyTemplate;
       nft = lib.getExe pkgs.nftables;
       systemctl = "${pkgs.systemd}/bin/systemctl";
+      haproxyReload = "${name}-haproxy.service";
     });
     run = pkgs.writeShellScript "${name}-tailnet-node" "exec ${program} ${settings}";
   in {
@@ -226,6 +227,18 @@ in {
     };
 
     systemd.services = {
+      # Its order behind HAProxy makes the reload wait until HAProxy has
+      # started. A change during a reload restarts this unit, so the last
+      # file always counts.
+      "${name}-haproxy" = {
+        description = "Give HAProxy the servers of the tailnet";
+        after = ["haproxy.service"];
+        startLimitIntervalSec = 0;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${config.systemd.package}/bin/systemctl reload-or-restart haproxy.service";
+        };
+      };
       "${name}-pod-routes" = {
         description = "Announce this node's pod blocks on the tailnet";
         wantedBy = ["multi-user.target"];
