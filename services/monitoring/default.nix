@@ -569,13 +569,13 @@ in {
                     ExecStart = lib.getExe addAddress;
                   };
                 };
-                # tailscaled-set writes the routes of the configuration:
-                # again after it
+                # the login and tailscaled-set both write the routes of the
+                # configuration: after each of them, every time
                 monitoring-announce = {
                   description = "Announce the monitoring server's addresses on the tailnet";
                   wantedBy = ["multi-user.target"];
-                  after = ["tailscaled.service" "tailscaled-set.service" "monitoring-address.service"];
-                  partOf = ["tailscaled-set.service"];
+                  after = ["tailscaled.service" "tailscaled-autoconnect.service" "tailscaled-set.service" "monitoring-address.service"];
+                  partOf = ["tailscaled-autoconnect.service" "tailscaled-set.service"];
                   serviceConfig = {
                     Type = "oneshot";
                     RemainAfterExit = true;

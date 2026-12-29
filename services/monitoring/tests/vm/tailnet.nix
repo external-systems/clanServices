@@ -231,8 +231,8 @@ in {
                   mon.wait_until_succeeds(f"curl -s -G --data-urlencode 'query=up{{job=\"{job}\",cluster=\"k3s\"}}' {API}/query | jq -e '.data.result | length == 1'", timeout=180)
               except Exception:
                   print(alpha.execute(f"{KUBECTL} -n monitoring logs {job} --tail=8")[1])
-                  print(mon.execute("ip route show table 52; ip -6 route show table 52; tailscale debug prefs | jq -c '[.AdvertiseRoutes, .RouteAll]'; journalctl -b -u nginx --no-pager | tail; tail -5 /var/log/nginx/access.log")[1])
-                  print(head.execute("headscale nodes list-routes")[1])
+                  print(mon.execute("systemctl status monitoring-announce --no-pager | tail -5; ip route show table 52; ip -6 route show table 52; tailscale debug prefs | jq -c '[.AdvertiseRoutes, .RouteAll]'; journalctl -b -u nginx --no-pager | tail; tail -5 /var/log/nginx/access.log")[1])
+                  print(head.execute("headscale nodes routes list || headscale nodes --help")[1])
                   raise
           assert query("up{cluster=\"other\"}") == [], "a forged label stands"
 
