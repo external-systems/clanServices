@@ -37,7 +37,7 @@
         fake-ingress = fakeIngressModule;
         k3s = k3sModule;
         modes = ../../modes/default.nix;
-        inherit (self.clan.modules) headscale netif router routed-fabric;
+        inherit (self.clan.modules) edge headscale netif router routed-fabric;
       };
       machines = machineConfigs;
       inherit inventory;
@@ -2087,6 +2087,97 @@ in {
       inside = true;
       refusedWithout = true;
       acceptedWith = false;
+    };
+  };
+
+  # D274: an entry reads the addresses from its cluster, a node of the
+  # cluster takes its part with no setting, and FRR is not ordered before
+  # the network (tailscaled would never start).
+  test_tailnetEntry = let
+    configOf = {
+      entry ? "gamma",
+      cluster ? "k3s",
+      public ? true,
+    }:
+      (mkEvaled {
+        instances = {
+          net = {
+            module.name = "headscale";
+            module.input = "self";
+            roles.client = {
+              settings.loginServer = "https://hs.test";
+              machines = lib.genAttrs ["alpha" "gamma"] (_: {});
+            };
+          };
+          wan = {
+            module.name = "netif";
+            module.input = "self";
+            roles.default.machines.alpha.settings.links.wan = {
+              interface = "eth7";
+              static.ipv4 = ["192.0.2.2/24"];
+              gateway.ipv4 = "192.0.2.1";
+            };
+          };
+          k3s = {
+            module.name = "k3s";
+            module.input = "self";
+            roles.server = {
+              settings = {
+                network.tailnet = "net";
+                pools.web = {
+                  blocks = ["203.0.113.10/32" "2001:db8:f::10/128"];
+                  delivery = "shared-bgp";
+                  inherit public;
+                };
+              };
+              machines.alpha.settings.clusterInit = true;
+            };
+          };
+          edge = {
+            module.name = "edge";
+            module.input = "self";
+            roles.entry.machines.${entry}.settings = {
+              inherit cluster;
+              uplink = "eth0";
+            };
+          };
+        };
+      }).config.nixosConfigurations;
+    good = configOf {};
+    part = machine: {inherit (good.${machine}.config.clanServices.publicEntry) role pools peerTags;};
+    pools = ["203.0.113.10/32" "2001:db8:f::10/128"];
+  in {
+    expr = {
+      entry = part "gamma";
+      node = part "alpha";
+      frrBefore = map (name: good.${name}.config.systemd.services.frr.before) ["alpha" "gamma"];
+      refusedAsNode = failedAssertion (configOf {entry = "alpha";}).alpha.config "is a node of 'k3s'";
+      # with a public pool the fleet check `edge-entry-public-pool` stops it first
+      refusedCluster =
+        failedAssertion
+        (configOf {
+          cluster = "other";
+          public = false;
+        }).gamma.config "there is no cluster 'other'";
+      refusedPool = failedAssertion (configOf {public = false;}).gamma.config "has no pool with 'public = true'";
+      accepted = lib.any (failedAssertion good.gamma.config) ["is a node of" "there is no cluster" "has no pool"];
+    };
+    expected = {
+      entry = {
+        role = "entry";
+        inherit pools;
+        peerTags = ["tag:k3s-server" "tag:k3s-worker"];
+      };
+      node = {
+        role = "node";
+        inherit pools;
+        peerTags = ["tag:k3s-entry"];
+      };
+      frrBefore = [[] []];
+      refusedAsNode = true;
+      refusedCluster = true;
+      refusedPool = true;
+      accepted = false;
     };
   };
 

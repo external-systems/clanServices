@@ -60,7 +60,8 @@ in {
         message = "edge/${instanceName}: the role 'entry' is for a cluster on the tailnet, 'border' and 'backend' for one on a fabric or a site. An instance has one kind";
       }
     ];
-    clanServices.publicEntry = {
+    # a node of the cluster has a part already: let the assertion speak
+    clanServices.publicEntry = lib.mkIf (!isMember) {
       role = "entry";
       inherit pools;
       inherit (settings) uplink;

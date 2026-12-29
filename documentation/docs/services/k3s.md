@@ -102,11 +102,13 @@ inventory.instances = {
   found by tag.
 - **One cluster is one trust zone.** A worker that somebody took over can
   claim the address of a pod on another node and get its traffic.
-- Public addresses on Services do not work on the tailnet yet, and `rke2`
-  refuses `network.tailnet`.
+- **Public addresses** need an `entry` machine and a pool with
+  `public = true`: see [edge](edge.md#on-the-tailnet). A node needs no
+  setting for it.
+- `rke2` refuses `network.tailnet` for now.
 
-The suites `k3s-tailnet-join`, `k3s-tailnet-hostile` and `k3s-tailnet-ha`
-prove it.
+The suites `k3s-tailnet-join`, `k3s-tailnet-hostile`, `k3s-tailnet-ha` and
+`k3s-tailnet-entry` prove it.
 
 ## Hardening
 
