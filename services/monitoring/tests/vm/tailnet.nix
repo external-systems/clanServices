@@ -16,8 +16,9 @@
     guests = ["mon" "other"];
     outsiders = ["client"];
   };
+  # outside the ranges a pod keeps its address toward anyway (10.0.0.0/8)
   own = {
-    ipv4 = "10.90.0.1";
+    ipv4 = "192.168.90.1";
     ipv6 = "fd00:90::1";
   };
   port = 8091;

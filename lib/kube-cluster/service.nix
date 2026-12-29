@@ -1334,6 +1334,9 @@
           ++ siteRemote.nodes
           ++ siteRemote.pods
           ++ map (vip: "${vip}/32") meshResolved.peerVips
+          # D284: a host service on the tailnet knows a pod by its address,
+          # and the policy there lets no node in its place
+          ++ lib.optionals onTailnet (lib.concatMap (endpoint: ["${endpoint.address.ipv4}/32" "${endpoint.address.ipv6}/128"]) (builtins.filter (endpoint: endpoint.address != null) hostServices.endpoints))
         );
         inherit (ciliumLib) ipMasqConfigMap;
       };
