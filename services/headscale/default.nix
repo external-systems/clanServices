@@ -716,9 +716,13 @@ in {
             name = "headscale-${instanceName}-key";
             runtimeInputs = [config.services.headscale.package];
             text = ''
+              flags=(--expiry 168h)
               case "''${1:-}" in
               ${lib.concatStrings (lib.mapAttrsToList (name: own: ''
-                  ${lib.escapeShellArg name}) tags=${lib.escapeShellArg (lib.concatStringsSep "," own)} ;;
+                  ${lib.escapeShellArg name}) tags=${lib.escapeShellArg (lib.concatStringsSep "," own)}${
+                    # one machine each, forgotten when it is gone
+                    lib.optionalString (roles.client.machines.${name}.settings.elastic or false) " flags=(--ephemeral --expiry 1h)"
+                  } ;;
                 '')
                 taggedClients)}
               *)
@@ -726,7 +730,7 @@ in {
                 exit 1
                 ;;
               esac
-              headscale auth keys create "$tags" --expiry 168h
+              headscale auth keys create "$tags" "''${flags[@]}"
             '';
           })
         ];
@@ -1004,6 +1008,11 @@ in {
           default = null;
           description = "File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; on a machine that carries tags, its own clan var headscale-<instance>-machine-authkey, filled from `headscale-<instance>-key <machine>` on the server; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once).";
         };
+        elastic = mkOption {
+          type = types.bool;
+          default = false;
+          description = "The machine is the image of elastic workers (the role `elastic` of `k3s`): its key and its name come from the provider at boot, and it is no peer of the clan network.";
+        };
         mtu = mkOption {
           type = types.ints.between 1280 1420;
           default = 1360;
@@ -1114,7 +1123,7 @@ in {
               else null;
           };
         }
-        // lib.optionalAttrs (settings.clanNetwork.enable && peerDomain != null) {
+        // lib.optionalAttrs (settings.clanNetwork.enable && !settings.elastic && peerDomain != null) {
           peer = {
             hosts = [{plain = "${machine.name}.${peerDomain}";}];
             inherit (settings.clanNetwork) port user;
@@ -1162,7 +1171,9 @@ in {
           else "headscale-${instanceName}-authkey";
         selfKeyFile = "/run/headscale-${instanceName}/self-authkey";
         authKeyFile =
-          if settings.authKeyFile != null
+          if settings.elastic
+          then (import ../../lib/elastic {}).files.authKey
+          else if settings.authKeyFile != null
           then settings.authKeyFile
           else if selfKey
           then selfKeyFile
@@ -1200,7 +1211,7 @@ in {
           }
         ];
 
-        clan.core.vars.generators.${keyVar} = lib.mkIf (settings.authKeyFile == null && !onServer) {
+        clan.core.vars.generators.${keyVar} = lib.mkIf (settings.authKeyFile == null && !onServer && !settings.elastic) {
           share = tags == [];
           prompts.authkey = {
             description =
@@ -1222,7 +1233,7 @@ in {
           # applied one, an `up` that leaves it out is refused, and the
           # refusal prints the whole command, auth key included, into
           # the journal.
-          extraUpFlags = ["--login-server=${toString loginServer}" "--hostname=${machine.name}"] ++ setFlags;
+          extraUpFlags = (["--login-server=${toString loginServer}"] ++ lib.optional (!settings.elastic) "--hostname=${machine.name}") ++ setFlags;
           extraSetFlags = setFlags;
         };
 
