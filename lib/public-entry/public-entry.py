@@ -226,7 +226,8 @@ def main(settings):
             config = frr_config(file.read(), own4, peers)
         if write(settings["frrConfig"], config):
             print(f"public-entry: {len(peers)} entries")
-            subprocess.run([settings["systemctl"], "--no-block", "reload-or-restart", "frr.service"], check=True)
+            # not FRR itself: systemd drops a reload while a unit still starts
+            subprocess.run([settings["systemctl"], "--no-block", "restart", "public-entry-frr.service"], check=True)
 
 
 if __name__ == "__main__":

@@ -218,6 +218,17 @@ in {
         wants = lib.optional (!isEntry) "tailnet-peers.service";
         startLimitIntervalSec = lib.mkForce 0;
       };
+      # Its order behind FRR makes the reload wait until FRR has started. A
+      # change during a reload restarts this, so the last file always counts.
+      public-entry-frr = lib.mkIf (!isEntry) {
+        description = "Give FRR the entries of the tailnet";
+        after = ["frr.service"];
+        startLimitIntervalSec = 0;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${config.systemd.package}/bin/systemctl reload-or-restart frr.service";
+        };
+      };
       public-entry-flows = lib.mkIf isEntry {
         description = "Keep long connections on their node (flow keeper)";
         wantedBy = ["multi-user.target"];

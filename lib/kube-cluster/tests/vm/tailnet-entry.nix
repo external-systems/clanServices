@@ -215,6 +215,20 @@ in
                 beta.wait_until_succeeds(f"timeout 5 tcpdump -ni pr0 -c 1 '{request}'", timeout=60)
             client.succeed("sleep 20")
             expect_only(stop_asking("the worker comes back"), back, 0)
+
+        with subtest("a node learns an entry while its FRR still starts"):
+            # FRR has read its file, and systemd still calls it `activating`.
+            gamma.succeed("mkdir -p /run/systemd/system/frr.service.d && printf '[Service]\\nExecStartPost=/run/current-system/sw/bin/sleep 8\\n' > /run/systemd/system/frr.service.d/slow.conf && systemctl daemon-reload")
+            gamma.succeed("systemctl stop frr; sed -i '/peer-group ENTRIES$/{/fd7a/d}' /run/public-entry/frr.conf; ! grep -q 'fd7a.*peer-group ENTRIES' /run/public-entry/frr.conf")
+            gate.wait_until_succeeds("test $(ip -4 route show ${vip4} proto bgp | grep -c 'dev pe0') = 2", timeout=30)
+            gamma.succeed("systemctl start --no-block frr; sleep 4; test $(systemctl is-active frr) = activating")
+            gamma.succeed("systemctl restart --no-block tailnet-peers.service")
+            gamma.wait_until_succeeds("grep -q 'fd7a.*peer-group ENTRIES' /run/public-entry/frr.conf", timeout=30)
+            print(gamma.execute("systemctl is-active frr")[1])
+            try:
+                gate.wait_until_succeeds("test $(ip -4 route show ${vip4} proto bgp | grep -c 'dev pe0') = 3", timeout=60)
+            finally:
+                print(gamma.execute("systemctl status frr --no-pager | head -12; vtysh -c 'show bgp summary'; journalctl -b -u frr -u public-entry-frr -t systemd --no-pager | grep -i frr | tail -12")[1])
         print("TAILNET_ENTRY_OK")
       '';
   }
