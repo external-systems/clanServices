@@ -417,10 +417,18 @@ in {
               rules = [
                 {
                   alert = "TargetDown";
-                  expr = "up == 0";
+                  # the operator is on two nodes, whichever they are
+                  expr = "up{job!~\".+-cilium-operator\"} == 0";
                   "for" = "5m";
                   labels.severity = "critical";
                   annotations.summary = "{{ $labels.job }} on {{ $labels.instance }} is not answering";
+                }
+                {
+                  alert = "CiliumOperatorDown";
+                  expr = "sum by (cluster) (up{job=~\".+-cilium-operator\"}) == 0";
+                  "for" = "5m";
+                  labels.severity = "critical";
+                  annotations.summary = "No Cilium operator of the cluster {{ $labels.cluster }} is answering";
                 }
                 {
                   # 0 = down; 2 = administratively down (a drained member)

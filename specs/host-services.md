@@ -399,7 +399,8 @@ endpoint is now a write-only front on its own port.
 ### 9.7 Alerts and the clan state probe (review 2026-12-08, R33)
 
 - `defaultRules` (on): a minimal rule set. `TargetDown` (`up == 0`,
-  5 min), `BgpSessionDown` (`frr_bgp_peer_state == 0`, 2 min; 2 is a
+  5 min; not for the Cilium operator, which runs on two nodes),
+  `CiliumOperatorDown` (none of a cluster answers, 5 min), `BgpSessionDown` (`frr_bgp_peer_state == 0`, 2 min; 2 is a
   drained member), `GuardLockdown`, `SourceFilterMissing` (1 min),
   `CiliumDrift`, `ClanProbeStale`, `FloatingIpNoHolder` (1 min; no
   candidate of a `floating-ip` instance holds its lock, D247).

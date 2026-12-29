@@ -47,7 +47,7 @@ pushes (below).
 | `wireguard` | 9586 (one series set per peer) | every target |
 | `systemd` | 9558 (services and timers only) | every target |
 | `<cluster>-cilium-agent` | 9962 | every node of `clusters` |
-| `<cluster>-cilium-operator` | 9963 | every node of `clusters` |
+| `<cluster>-cilium-operator` | 9963 | every node of `clusters`; two of them run it |
 | `<cluster>-cilium-envoy` | 9964 | every node of `clusters` |
 | `<cluster>-hubble` | 9965 (workload labels only) | every node of `clusters` |
 | `<cluster>-etcd` | 2381 | every server of `clusters` |
@@ -189,8 +189,8 @@ Pods never reach Prometheus. They write to the push port, 9201:
 
 ## Alerts
 
-`defaultRules` (on) loads a minimal rule set: a target down, a BGP
-session down, a guard lockdown, a source filter missing, Cilium drift
+`defaultRules` (on) loads a minimal rule set: a target down, no
+Cilium operator of a cluster (it runs on two nodes only), a BGP session down, a guard lockdown, a source filter missing, Cilium drift
 (`CILIUM DRIFT` in a node's journal) and a stale probe. Every target runs the clan state probe
 every 30 s; the node exporter serves what it saw (`clan_*` series).
 

@@ -166,8 +166,9 @@ in {
 
       def expected(nodes):
           jobs = {job: nodes | {"mon"} for job in ("node", "frr", "systemd")}
-          jobs |= {f"k3s-{job}": nodes for job in ("cilium-agent", "cilium-operator", "cilium-envoy", "hubble", "kubelet", "cadvisor", "kubelet-resource", "kubelet-probes")}
-          return jobs | {"k3s-etcd": {"alpha"}, "k3s-apiserver": {"alpha"}}
+          jobs |= {f"k3s-{job}": nodes for job in ("cilium-agent", "cilium-envoy", "hubble", "kubelet", "cadvisor", "kubelet-resource", "kubelet-probes")}
+          # the operator has two replicas, and they stay where they are
+          return jobs | {"k3s-cilium-operator": {"alpha", "beta"}, "k3s-etcd": {"alpha"}, "k3s-apiserver": {"alpha"}}
 
       def wait_up(nodes, limit):
           """Until every job reads every machine; the seconds it took."""
@@ -269,6 +270,8 @@ in {
           gamma.start()
           alpha.wait_until_succeeds(f"{KUBECTL} get node k3s-4711 | grep -w Ready", timeout=420)
           print(f"the new worker: every job is up {wait_up(NODES | {'k3s-4711'}, 180):.0f} s after it is Ready")
+          # a node without the operator is no fault
+          mon.wait_until_succeeds(f"curl -s -G --data-urlencode 'query=ALERTS{{alertname=~\"TargetDown|CiliumOperatorDown\"}}' {API}/query | jq -e '.data.result | length == 0'", timeout=90)
 
       with subtest("the server comes back from a reboot by itself"):
           mon.shutdown()
