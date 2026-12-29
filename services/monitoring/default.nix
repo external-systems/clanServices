@@ -586,6 +586,21 @@ in {
                 };
               };
             };
+            # Grafana at the machine's own name in the tailnet too: a machine
+            # that accepts no routes knows no way to the declared address
+            networking.nftables = lib.mkIf settings.grafana.enable {
+              enable = true;
+              tables."monitoring-${instanceName}-grafana" = {
+                family = "inet";
+                content = ''
+                  chain prerouting {
+                    type nat hook prerouting priority dstnat; policy accept;
+                    iifname "${tailnetLink}" fib daddr type local tcp dport 3000 dnat ip to ${own.ipv4}
+                    iifname "${tailnetLink}" fib daddr type local tcp dport 3000 dnat ip6 to ${own.ipv6}
+                  }
+                '';
+              };
+            };
             # The pods' pushes, and Grafana for whom the policy lets in: it
             # asks for a password. Prometheus and Alertmanager ask nobody,
             # so they answer on this machine only.

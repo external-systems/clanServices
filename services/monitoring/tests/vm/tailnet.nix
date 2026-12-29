@@ -251,7 +251,13 @@ in {
           assert not answers(client, "192.168.1.6", 9100), "the underlay reaches an exporter"
           # Grafana has a login, and `other` is an untagged machine of the
           # owner's; the two without a login answer nobody
-          assert answers(other, "${own.ipv4}", 3000) and answers(other, "${own.ipv6}", 3000), "the owner does not reach Grafana"
+          assert all(answers(other, address, 3000) for address in at["mon"]), "the owner does not reach Grafana by the server's name"
+          for port in (9090, 9093, 9201):
+              assert not answers(other, at["mon"][0], port), f"other reaches {port} at the server's tailnet address"
+          # with the route, or what follows proves nothing
+          other.succeed("tailscale set --accept-routes")
+          other.wait_until_succeeds("curl -s -m 4 -o /dev/null http://${own.ipv4}:3000/", timeout=30)
+          assert answers(other, "${own.ipv6}", 3000), "the owner does not reach Grafana at its address"
           for port in (9090, 9093, 9201):
               assert not answers(other, "${own.ipv4}", port), f"other reaches {port}"
 

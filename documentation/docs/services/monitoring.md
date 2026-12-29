@@ -100,8 +100,8 @@ inventory.instances.monitoring = {
   join key only.** A machine that joined before needs a new key.
 - A target is a tagged machine: it no longer reaches everything its owner
   does. Make servers targets, not the laptop you work on.
-- Grafana answers on port 3000 of the server's address for whom
-  Headscale's policy lets in. Prometheus and Alertmanager have no login
+- Open Grafana at `http://<the server's name in the tailnet>:3000`. It
+  answers whom Headscale's policy lets in. Prometheus and Alertmanager have no login
   and answer on the server only.
 - Not there: the WireGuard exporter (tailscaled holds its own WireGuard)
   and a router's CoreDNS and CoreRAD metrics.
