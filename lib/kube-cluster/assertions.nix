@@ -143,6 +143,7 @@ in {
       // {
         networkFabric = rs.network.fabric or null;
         networkSite = rs.network.site or null;
+        networkTailnet = rs.network.tailnet or null;
         nativeRouting = [(rs.network.nativeRoutingCIDRv4 or null) (rs.network.nativeRoutingCIDRv6 or null)];
       };
     roleDrift =
@@ -220,7 +221,9 @@ in {
       {
         assertion = membersMissingFacts == [];
         message = "kube-cluster/${instanceName}: these members have no node_transport export from ${
-          if (settings.network.site or null) != null
+          if (settings.network.tailnet or null) != null
+          then "network.tailnet (give them the role `client` of that headscale instance)"
+          else if (settings.network.site or null) != null
           then "network.site (give them the role `node` of that site instance)"
           else "network.fabric (add them to that routed-fabric instance)"
         }: ${

@@ -214,16 +214,22 @@
     serverMembers = lib.filter (m: m.role == "server") roleMembers;
     # the static values of the profile this cluster runs
     ciliumStatic =
-      if settings.network.site != null
+      if onSite
       then ciliumLib.profiles.native.values
       else ciliumFabricStatic;
 
     # The cluster's transport: a site (specs/site.md) or a fabric,
     # exactly one (asserted). Both give `node_transport`; the instance's
     # name is the only thing read of either (D58).
-    onSite = settings.network.site != null;
+    # The tailnet is a site of its own kind (specs/tailnet-services.md
+    # §5): the native profile, and no address at evaluation.
+    onTailnet = settings.network.tailnet != null;
+    onSite = settings.network.site != null || onTailnet;
+    tailnetTags = kube.tailnet.tags instanceName;
     transportInstance =
-      if onSite
+      if onTailnet
+      then settings.network.tailnet
+      else if onSite
       then settings.network.site
       else settings.network.fabric;
 
@@ -240,20 +246,42 @@
 
     # Per-machine resolved transport facts (null = the member has no
     # export from network.fabric; mkClusterAssertions names it).
-    allTransportFacts =
-      lib.mapAttrs (
-        name: exportValue:
-          memberTransport {
-            inherit instanceName;
-            machineName = name;
-            inherit exportValue;
-            expect =
-              if onSite
-              then "site"
-              else "fabric";
+    # On the tailnet the headscale client's export names the link and its
+    # MTU.
+    tailnetFacts = lib.genAttrs members (
+      machineName: let
+        clients = builtins.filter (network: network != null) (
+          map (value: value.private_network or null) (
+            lib.attrValues (clanLib.selectExports (scope: scope.instanceName == transportInstance && scope.machineName == machineName) exports)
+          )
+        );
+      in
+        if clients == []
+        then null
+        else
+          kube.transport.tailnet {
+            link = (builtins.head clients).interface;
+            inherit (builtins.head clients) mtu;
+            insideRanges = lib.attrValues kube.tailnet.ranges;
           }
-      )
-      allTransportExports;
+    );
+    allTransportFacts =
+      if onTailnet
+      then tailnetFacts
+      else
+        lib.mapAttrs (
+          name: exportValue:
+            memberTransport {
+              inherit instanceName;
+              machineName = name;
+              inherit exportValue;
+              expect =
+                if onSite
+                then "site"
+                else "fabric";
+            }
+        )
+        allTransportExports;
 
     # SPEC.md D71: the default-route link and a router's WAN of every
     # member, from the netif and router exports (lib/kube-cluster/devices.nix).
@@ -338,6 +366,10 @@
       clusterName = instanceName;
     };
     apiUsers = ingresses ++ logReaders;
+
+    # The state beacon (D78): one word about this member's data, for
+    # the init decider of the clusterInit server.
+    beaconPort = 9442 + resolvedCiliumId;
 
     initMember = lib.findFirst (m: m.settings.clusterInit) null serverMembers;
 
@@ -575,6 +607,21 @@
       resolvedPools;
   in {
     exports = mkExports {
+      # Its tags, and what the members need of each other. Pods reach
+      # pods and nodes by their own address: no source NAT between nodes.
+      ${
+        if onTailnet
+        then "tailnet"
+        else null
+      } = kube.tailnet.export {
+        tags = tailnetTags;
+        isServer = (roles.server.machines or {}) ? ${machine.name};
+        inherit kubeapiPort beaconPort resolvedCidrs;
+        supervisorPort =
+          if distro.supervisor
+          then supervisorPort
+          else null;
+      };
       kube_cluster = {
         schemaVersion = 1;
         name = instanceName;
@@ -635,9 +682,6 @@
       # front.
       kubeapiAddr = "kubeapi-${instanceName}.${domain}";
       haproxyKubeapiPort = 7442 + resolvedCiliumId;
-      # The state beacon (D78): one word about this member's data, for
-      # the init decider of the clusterInit server.
-      beaconPort = 9442 + resolvedCiliumId;
       # rke2: an agent's tunnel to the servers (`kubectl logs` and `exec`
       # ride it) dials every server's node address on the PORT of the
       # agent's join URL (`rke2-hostile` on the prototype: `Connecting
@@ -768,10 +812,15 @@
         nonNull = lib.filter (x: x != null);
         addrs = ms: let
           all = map (m: memberAddr m.machineName) ms;
-        in {
-          v4 = nonNull (map (a: a.ipv4) all);
-          v6 = nonNull (map (a: a.ipv6) all);
-        };
+        in
+          # found at run time: the guard table of ./tailnet.nix holds them
+          # and drops every other sender first
+          if onTailnet
+          then lib.mapAttrs (_: range: [range]) kube.tailnet.ranges
+          else {
+            v4 = nonNull (map (a: a.ipv4) all);
+            v6 = nonNull (map (a: a.ipv6) all);
+          };
       in
         {
           members = addrs roleMembers;
@@ -1328,6 +1377,7 @@
         lbSupervisorPort = haproxySupervisorPort;
         enableSupervisor = distro.supervisor;
         backends = haproxyBackends;
+        runtimeServers = onTailnet;
         caCrtPath = haproxyHealthcheckFiles."kubeapi-ca.crt".path;
         clientPemPath = haproxyHealthcheckFiles."kubeapi-client.pem".path;
         healthCheckSni = kubeapiAddr;
@@ -1427,15 +1477,15 @@
               kubeapiAddr
             ]
             ++ lib.unique (
-              lib.concatMap (
-                m: let
-                  addr = memberAddr m.machineName;
-                in [
-                  addr.ipv4
-                  addr.ipv6
-                ]
-              )
-              roleMembers
+              lib.filter (address: address != null) (lib.concatMap (
+                  m: let
+                    addr = memberAddr m.machineName;
+                  in [
+                    addr.ipv4
+                    addr.ipv6
+                  ]
+                )
+                roleMembers)
             );
           cluster-cidr = resolvedCidrs.clusterCidr;
           service-cidr = resolvedCidrs.serviceCidr;
@@ -1444,7 +1494,12 @@
           # D97 (tier A): etcd's metrics on loopback and the node's fabric
           # addresses, never the wildcard. The node firewall opens 2381
           # to a scraper's row only.
-          etcd-arg = [
+          # On the tailnet the run-time drop-in names them.
+          ${
+            if onTailnet
+            then null
+            else "etcd-arg"
+          } = [
             "listen-metrics-urls=${lib.concatStringsSep "," (
               ["http://127.0.0.1:2381"]
               ++ lib.optional (nodeIPv4 != null) "http://${nodeIPv4}:2381"
@@ -1559,6 +1614,7 @@
         ../../lib/modes.nix
         # the forward table, the source filter and the guard verifier
         ../../lib/guards
+        ../../lib/tailnet-peers
       ];
 
       # D19: the ONE host routing stack (FRR) is owned by
@@ -1693,7 +1749,9 @@
             }) (
               kube.devices.vpnViolations {
                 inherit clanLib exports members;
-                devices = lib.splitString " " (ciliumProfile.devices or "");
+                # on the tailnet its link is the transport; any other VPN
+                # link stays refused
+                devices = lib.subtractLists (lib.optionals onTailnet transportInterfaces) (lib.splitString " " (ciliumProfile.devices or ""));
               }
               ++ kube.devices.routerViolations {
                 inherit clanLib exports members;
@@ -1716,8 +1774,8 @@
             # specs/site.md §7, "Not both transports"
             ++ [
               {
-                assertion = (settings.network.site != null) != (settings.network.fabric != null);
-                message = "${name}/${instanceName}: a cluster names a site or a fabric, exactly one (specs/site.md §7): network.site is ${builtins.toJSON settings.network.site}, network.fabric is ${builtins.toJSON settings.network.fabric}";
+                assertion = lib.count (transport: transport != null) [settings.network.site settings.network.fabric settings.network.tailnet] == 1;
+                message = "${name}/${instanceName}: a cluster names a site or a fabric or a tailnet, exactly one (specs/site.md §7): network.site is ${builtins.toJSON settings.network.site}, network.fabric is ${builtins.toJSON settings.network.fabric}, network.tailnet is ${builtins.toJSON settings.network.tailnet}";
               }
             ]
             # D166: the mesh group is a site cluster's; a fabric is its
@@ -2210,14 +2268,36 @@
             startedMark = "${dataDir}/server/started-${instanceName}";
             rejoinDropin = "/etc/rancher/${name}/config.yaml.d/90-rejoin-${instanceName}.yaml";
             inherit (distro) clusterInitKey;
-            peers = map (
+            peersFile =
+              if onTailnet
+              then "/run/tailnet-peers/${name}-${instanceName}-members.json"
+              else null;
+            peers = lib.optionals (!onTailnet) (map (
               m: let
                 addr = memberAddr m.machineName;
               in
                 if addr.ipv4 != null
                 then addr.ipv4
                 else addr.ipv6
-            ) (builtins.filter (m: m.machineName != machine.name) roleMembers);
+            ) (builtins.filter (m: m.machineName != machine.name) roleMembers));
+          }
+        ))
+
+        # Its addresses, API servers and guard, found at run time
+        (lib.mkIf (modeActive && onTailnet) (
+          kube.tailnet.mkNode {
+            inherit pkgs instanceName isServer podSources;
+            distroName = name;
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+            rows = firewallRows;
+            haproxyTemplate = haproxyConfig;
+            ports =
+              {api = kubeapiPort;}
+              // lib.optionalAttrs distro.supervisor {supervisor = supervisorPort;};
+            tags = tailnetTags;
           }
         ))
 
@@ -2572,6 +2652,8 @@ in {
       # schemaVersion 1 export only — never provider-specific exports.
       inputs = [
         "node_transport"
+        # the tailnet link of a headscale client
+        "private_network"
         # D71: the default-route link of each member
         "netif"
         # D71: the WAN of a member that is a router
@@ -2587,7 +2669,7 @@ in {
         # specs/ingress.md §9.1: who reads the logs of proxies here
         "ingress_logs"
       ];
-      out = ["kube_cluster"];
+      out = ["kube_cluster" "tailnet"];
     };
   };
 

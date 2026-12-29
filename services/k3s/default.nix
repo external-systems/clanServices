@@ -5,7 +5,12 @@
   # `node-ip` for a dual-stack node, and the kubelet then picks one
   # address of its own: the underlay's, IPv4 only (`k3s-single`,
   # 2026-12-03). So the service passes both node addresses itself.
-  nodeAddressFlag = ipv4: ipv6: {kubelet-arg = ["node-ip=${ipv4},${ipv6}"];};
+  # On a tailnet they are known at run time only: a drop-in names them
+  # (lib/kube-cluster/tailnet.nix).
+  nodeAddressFlag = ipv4: ipv6:
+    if ipv4 == null
+    then {kubelet-arg = [];}
+    else {kubelet-arg = ["node-ip=${ipv4},${ipv6}"];};
 in
   import ../../lib/kube-cluster/service.nix {
     inherit inputs;
@@ -135,7 +140,10 @@ in
             then serverTokenPath
             else agentTokenPath;
           agentTokenFile = lib.mkIf isServer agentTokenPath;
-          nodeIP = "${nodeIPv4},${nodeIPv6}";
+          nodeIP =
+            if nodeIPv4 == null
+            then null
+            else "${nodeIPv4},${nodeIPv6}";
           nodeLabel = computedNodeLabels;
           images = effectiveImages;
           # NO services.k3s.manifests / services.k3s.charts: clan

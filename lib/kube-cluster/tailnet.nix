@@ -15,18 +15,11 @@
     v4 = "100.64.0.0/10";
     v6 = "fd7a:115c:a1e0::/48";
   };
-in {
-  inherit link ranges;
-
-  tags = instanceName: {
-    server = "tag:${instanceName}-server";
-    worker = "tag:${instanceName}-worker";
-  };
 
   # rows: the matrix of ./firewall.nix. A row's classes `members` and
   # `servers` are sets filled at run time; `pods` and `meshPods` are the
   # ranges of `podSources`. A class this table does not know fails.
-  guardTable = {
+  mkGuardTable = {
     rows,
     podSources,
   }: let
@@ -62,6 +55,77 @@ in {
       ${lib.concatMapStringsSep "\n  " jump rows}
     }
   '';
+in {
+  inherit link ranges;
+
+  tags = instanceName: {
+    server = "tag:${instanceName}-server";
+    worker = "tag:${instanceName}-worker";
+  };
+
+  # What a member asks of the tailnet's policy (lib/tailnet-interface.nix)
+  export = {
+    tags,
+    isServer,
+    kubeapiPort,
+    # null: the distro has none
+    supervisorPort,
+    beaconPort,
+    resolvedCidrs,
+  }: let
+    nodes = lib.attrValues tags;
+    pods = [resolvedCidrs.podCIDRv4 resolvedCidrs.podCIDRv6];
+    tcp = map (port: "tcp:${toString port}");
+  in {
+    tags = [
+      (
+        if isServer
+        then tags.server
+        else tags.worker
+      )
+    ];
+    grants = [
+      {
+        src = nodes;
+        dst = [tags.server];
+        ip = tcp ([kubeapiPort] ++ lib.optional (supervisorPort != null) supervisorPort);
+      }
+      {
+        src = [tags.server];
+        dst = [tags.server];
+        ip = tcp [2379 2380];
+      }
+      {
+        src = [tags.server];
+        dst = nodes;
+        ip = tcp [10250 beaconPort];
+      }
+      {
+        src = nodes;
+        dst = nodes;
+        ip = tcp [4240 4244] ++ ["icmp:*"];
+      }
+      # a pod asks the API and Hubble's peers with its own address
+      {
+        src = pods;
+        dst = [tags.server];
+        ip = tcp [kubeapiPort];
+      }
+      {
+        src = pods;
+        dst = nodes;
+        ip = tcp [4244];
+      }
+      {
+        src = nodes ++ pods;
+        dst = pods;
+        ip = ["*"];
+      }
+    ];
+    routes = lib.genAttrs pods (_: nodes);
+  };
+
+  guardTable = mkGuardTable;
 
   mkNode = {
     pkgs,
@@ -77,7 +141,6 @@ in {
     haproxyTemplate,
     ports,
     tags,
-    guardTable,
   }: let
     name = "${distroName}-${instanceName}";
     table = "kube-${instanceName}-tailnet";
@@ -108,11 +171,14 @@ in {
       };
     };
 
+    # a link: the servers change without a deploy
+    environment.etc."haproxy.cfg".source = lib.mkForce haproxyConfig;
+
     networking.nftables = {
       enable = true;
       tables.${table} = {
         family = "inet";
-        content = guardTable {inherit rows podSources;};
+        content = mkGuardTable {inherit rows podSources;};
       };
     };
 

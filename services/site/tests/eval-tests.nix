@@ -24,6 +24,7 @@
         exportInterfaces
         // {
           kube_cluster = ../../../lib/kube-cluster/kube-cluster-interface.nix;
+          tailnet = ../../../lib/tailnet-interface.nix;
           router = ../../router/router-interface.nix;
           fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
           floating_ip = ../../floating-ip/floating-ip-interface.nix;

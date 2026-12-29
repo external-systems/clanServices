@@ -15,6 +15,7 @@ in rec {
       node_transport = ../../lib/node-transport-interface.nix;
       netif = ../netif/netif-interface.nix;
       kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+      tailnet = ../../lib/tailnet-interface.nix;
       fabric_origin = ./fabric-origin-interface.nix;
       # specs/host-services.md §8: what a service on a machine asks of
       # a cluster and offers to it

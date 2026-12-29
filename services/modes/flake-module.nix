@@ -30,6 +30,7 @@ in {
           // {
             node_transport = ../../lib/node-transport-interface.nix;
             kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+            tailnet = ../../lib/tailnet-interface.nix;
           };
       };
     };

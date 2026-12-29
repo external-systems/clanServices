@@ -19,6 +19,27 @@
 
   sorted = lib.sort builtins.lessThan;
 in {
+  # A member on the tailnet (specs/tailnet-services.md §5): one link, and
+  # no address at evaluation. The rest is a site's native profile.
+  tailnet = {
+    mtu,
+    link,
+    insideRanges,
+  }: {
+    directRoutingDevice = link;
+    mtu = fabric.podMtu mtu;
+    interfaces = [link];
+    inherit insideRanges;
+    asn = null;
+    ipv4 = null;
+    ipv6 = null;
+    site = {
+      kind = "tailnet";
+      role = "node";
+      prefix6 = null;
+    };
+  };
+
   # Validate one machine's node_transport export and derive the facts.
   # transport: the export value (node_transport subtree), or null.
   resolve = {

@@ -559,7 +559,11 @@
       description = "The cluster state beacon: one word about this member's data";
       wantedBy = ["sockets.target"];
       socketConfig = {
-        ListenStream = map (a: "${bracket a}:${toString port}") addresses;
+        # no address known (a tailnet): every one, the firewall limits it
+        ListenStream =
+          if addresses == []
+          then "[::]:${toString port}"
+          else map (a: "${bracket a}:${toString port}") addresses;
         # the node addresses live on the fabric loopback, which IfState
         # creates after the socket units start
         FreeBind = true;
@@ -635,6 +639,8 @@
     etcdDir,
     # every other member's address (servers and agents; plain)
     peers,
+    # members found at run time instead (lib/tailnet-peers)
+    peersFile ? null,
     beaconPort,
     # created by the operator to found a cluster without the answers
     foundMark,
@@ -663,6 +669,7 @@
         "network-online.target"
         "ifstate.service"
         "frr.service"
+        "tailnet-peers.service"
       ];
       wants = ["network-online.target"];
       # the suites override these in a drop-in to run the decider beside
@@ -708,6 +715,10 @@
           while :; do
             silent=""
             remembered=""
+            ${lib.optionalString (peersFile != null) ''
+            # unread, the list is no proof that nobody is there
+            INIT_GUARD_PEERS=$(${lib.getExe pkgs.jq} -er 'if .self.ipv4 then [.peers[].ipv4] | join(" ") else error("no answer") end' ${peersFile}) || silent=" ${peersFile}"
+          ''}
             for peer in $INIT_GUARD_PEERS; do
               answer=$(${bin}/timeout 5 ${pkgs.bash}/bin/bash -c 'exec 3<>"/dev/tcp/$1/$2" && read -r -t 4 a <&3 && echo "$a"' _ "$peer" "$INIT_GUARD_BEACON_PORT" 2>/dev/null)
               case "$answer" in

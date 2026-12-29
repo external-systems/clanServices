@@ -170,7 +170,8 @@ in rec {
       # the IPv6 pods are a private range and leave behind the node.
       // lib.optionalAttrs (native != null) {
         "auto-direct-node-routes" = boolStr (native.kind == "lan");
-        "enable-ipv6-masquerade" = boolStr (native.kind == "lan");
+        # on the tailnet tailscaled holds the routes to the other nodes' pods
+        "enable-ipv6-masquerade" = boolStr (native.kind != "hcloud");
       }
     );
     # KPR's API endpoint is passed to the agent and operator as env, not
@@ -401,10 +402,14 @@ in rec {
           ok =
             if native.kind == "lan"
             then on "auto-direct-node-routes" && on "enable-ipv6-masquerade"
+            else if native.kind == "tailnet"
+            then off "auto-direct-node-routes" && on "enable-ipv6-masquerade"
             else off "auto-direct-node-routes" && off "enable-ipv6-masquerade";
           msg = "a site of kind ${native.kind}: auto-direct-node-routes and enable-ipv6-masquerade are ${
             if native.kind == "lan"
             then "on (direct node routes on one L2; ULA pods leave behind the node, D134)"
+            else if native.kind == "tailnet"
+            then "off and on (tailscaled routes the blocks; ULA pods leave behind the node)"
             else "off (the provider routes the blocks; public IPv6 pods leave unchanged, D148)"
           }";
         }
