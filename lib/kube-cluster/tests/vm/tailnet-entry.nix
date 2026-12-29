@@ -124,6 +124,15 @@ in
                 state()
                 raise
 
+        with subtest("a Service is closed to the public until it says otherwise"):
+            code, out = client.execute("curl -s -m 5 http://${vip4}/cgi-bin/ip")
+            assert code != 0, out
+            ranges = json.dumps({"spec": {"loadBalancerSourceRanges": ["0.0.0.0/0", "::/0"]}})
+            alpha.succeed(f"{KUBECTL} patch svc web --type merge -p '{ranges}'")
+
+        with subtest("what else comes out of the tunnel"):
+            print(gate.execute("timeout 8 tcpdump -lnvi pe0 -c 12 -Q in 2>&1 | cut -c1-200")[1])
+
         with subtest("a request is answered, the client's address is kept"):
             for address, own in [("${vip4}", client4), ("${vip6}", client6)]:
                 try:
