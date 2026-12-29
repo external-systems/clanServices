@@ -304,6 +304,7 @@ which a machine may override.
 | `crowdsec.never` | `[]` | Addresses and networks that are never banned |
 | `crowdsec.neverFor.<hostname>` | `{}` | Addresses and networks whose requests to that site never count towards a ban (D259) |
 | `crowdsec.location.enable` | `false` | Alerts name the country and the network of the address (D259) |
+| `crowdsec.community.enable` | `false` | Bans the addresses of CrowdSec's community blocklist too (D262) |
 | `crowdsec.remediation` | `"firewall"` | `"plugin"` for a CDN instance: bans act in Traefik (§9). An instance with `trustedProxies` and `"firewall"` is an evaluation error |
 | `limits.rate` | `null` | `{ average; period; burst; }` per client (an IPv4 address or an IPv6 /64), over all HTTP sites of the instance. `null`: none |
 | `limits.timeouts` | Traefik's | `{ read; write; idle; }` of the instance's entry points: every site on them. A backend that needs more says so (§7.1) |
@@ -1208,12 +1209,13 @@ also for a CDN instance (step 10; `ingress-cdn`, below).
 | Part | Rule |
 | --- | --- |
 | Detection | The engine reads every instance's access log, also after a rotation. Its rules: the hub's Traefik collection, `crowdsecurity/syslog-logs` and `crowdsecurity/dateparse-enrich` |
-| The rules' source | `crowdsec-rules` of external-systems/pkgs, pinned with the lists they read. Nothing is fetched at run time. nixpkgs' module downloads them at every start, so it is not used |
+| The rules' source | `crowdsec-rules` of external-systems/pkgs, pinned with the lists they read. No rule is fetched at run time. nixpkgs' module downloads them at every start, so it is not used |
 | Remediation | The nftables bouncer in set-only mode: it fills two sets, the service owns the table, the chains and the rules. A ban lasts four hours |
 | Where | Prerouting, ahead of Traefik and of every forwarded packet. sshd's ports are exempt: a ban never locks the deploy path. `crowdsec.never` and the entry machines' own addresses are exempt too |
 | IPv6 | A client is its /64: counted, banned and matched as that. The firewall bouncer cuts the length off a range and bans the first address only, so the engine names the network's first address and the table matches by /64 |
 | By hostname | `crowdsec.neverFor.<hostname>`: the engine drops those lines before it counts (IC17). The ban has no hostname: a scan of another site bans the address on every site (IC18) |
 | Location | `crowdsec.location.enable`: DB-IP's City and ASN Lite databases from nixpkgs, under the file names the engine opens (IC19, IC20) |
+| Community blocklist | `crowdsec.community.enable` (D262): the machine of the Local API fetches it from CrowdSec's Central API every two hours, and every bouncer gets it like any ban. Nothing is sent there but the registration, a random name, and the engine's own metrics; so it is the "Lite" list, at most 3000 addresses. The engine (1.8.2) does not start when its login there fails: the unit tries the login first and starts without it, and a timer joins later (IC21 to IC24) |
 | Sharing | One Local API (`crowdsec.localApi`), on any machine with a role in the instance. Every entry machine's engine sends its alerts there, and every bouncer reads its decisions from there. No second Local API |
 
 - The parser `syslog-logs` is needed because its second half names the

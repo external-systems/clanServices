@@ -492,6 +492,11 @@ in {
           example = {"app.example.com" = ["198.51.100.0/24"];};
           description = "By hostname: addresses and networks whose requests to that site never count towards a ban. A ban itself has no hostname: who earns one on another site is dropped on all of them. `never` is for every site.";
         };
+        community.enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Ban the addresses of CrowdSec's community blocklist too, before they do anything here. The machine with the Local API registers at api.crowdsec.net under a random name and fetches the list every two hours; no attacker's address is sent, so it is the short list (at most 3000 addresses). While that service is away everything else works. A listed address is dropped on every port but sshd's: an innocent client behind a shared address can be on it (`never` exempts one).";
+        };
         location.enable = mkOption {
           type = types.bool;
           default = false;
@@ -1790,6 +1795,7 @@ in {
           inherit (s) localApi never;
           neverFor = {};
           location.enable = false;
+          community.enable = false;
         }) (settingsIn "reader" name);
       crowdsecOf = name:
         enginesOf name
@@ -1799,6 +1805,7 @@ in {
           never = [];
           neverFor = {};
           location.enable = false;
+          community.enable = false;
         }) (settingsIn "bouncer" name);
       # an address as CrowdSec and nftables write it; a network as it is
       plain = a:
@@ -1930,6 +1937,8 @@ in {
               clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
               logs = lib.optionals (lib.any (i: (settingsOf i).crowdsec.enable) (builtins.attrValues entries)) (builtins.attrNames entries);
               location = lib.any (c: c.location.enable) (crowdsecOf machine.name);
+              # the machine of the Local API may have no `entry` of its own
+              community = lib.any (c: c.community.enable) (lib.concatMap crowdsecOf crowdsecMachines);
               neverFor = lib.mapAttrs (_: lists: lib.unique (map plain (lib.concatLists lists))) (
                 lib.zipAttrs (map (c: c.neverFor) (lib.concatMap crowdsecOf crowdsecMachines))
               );

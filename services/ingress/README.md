@@ -406,7 +406,7 @@ shop.roles.entry.settings = {
 
 On by default: it reads the access logs of the machine's instances and
 bans a scanner for four hours, on every port but sshd's. Its rules are
-pinned in external-systems/pkgs; nothing is fetched at run time.
+pinned in external-systems/pkgs; no rule is fetched at run time.
 
 - `crowdsec.localApi = "<machine>"` shares bans between entry machines.
 - `crowdsec.never` lists addresses that are never banned: put your own
@@ -417,6 +417,14 @@ pinned in external-systems/pkgs; nothing is fetched at run time.
 - `crowdsec.location.enable = true` puts the country and the network into
   every alert, from DB-IP's free database ([DB-IP](https://db-ip.com),
   CC BY 4.0) in the closure.
+- `crowdsec.community.enable = true` also bans the addresses of CrowdSec's
+  community blocklist, before they do anything here. The machine of the
+  Local API registers at `api.crowdsec.net` under a random name and
+  fetches the list every two hours. No attacker's address is sent, so it
+  is CrowdSec's short list, at most 3000 addresses. An innocent client
+  behind a shared address can be on it: `never` exempts one. Is it on:
+  `ingress-cscli capi status`; what it holds: `ingress-cscli decisions
+  list -a --origin CAPI`.
 - An IPv6 client is counted and banned as its /64.
 
 | Task | Command, on any entry machine, as root |
