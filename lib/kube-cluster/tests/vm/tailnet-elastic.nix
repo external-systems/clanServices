@@ -52,6 +52,13 @@
                   image = "busybox:1.36.1";
                   imagePullPolicy = "IfNotPresent";
                   command = ["sleep" "86400"];
+                  # as slow as a real one: with a quick start the moment
+                  # without any pod is too short to be seen
+                  readinessProbe = {
+                    exec.command = ["true"];
+                    initialDelaySeconds = 10;
+                    periodSeconds = 1;
+                  };
                 }
               ];
             };
