@@ -76,6 +76,7 @@
   # the DNS server of the outside, on `head`
   dnsServer = "192.168.1.${number "head"}";
 in {
+  inherit busybox certs;
   serverUnit =
     if k3s
     then "k3s.service"
