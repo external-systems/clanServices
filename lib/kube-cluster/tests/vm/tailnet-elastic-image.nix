@@ -103,6 +103,7 @@ in {
     base.script
     + ''
       import os
+      import shlex
       import subprocess
       import time
 
@@ -131,7 +132,10 @@ in {
           except Exception:
               print(alpha.execute(f"{KUBECTL} get nodes,pods -A -o wide")[1])
               print(head.execute("headscale nodes list")[1])
-              print(alpha.execute(f"for pod in $({KUBECTL} get pods -A --field-selector spec.nodeName={node} -o jsonpath='{{range .items[*]}}{{.metadata.namespace}}/{{.metadata.name}} {{end}}'); do echo \"== $pod\"; {KUBECTL} -n ''${{pod%/*}} logs --previous --tail=5 ''${{pod#*/}}; {KUBECTL} -n ''${{pod%/*}} get pod ''${{pod#*/}} -o json | jq -c '.status.containerStatuses[]? | [.name, .lastState]'; done 2>&1")[1])
+              # the worker's own view, from a pod with the host's root
+              look = "export PATH=/run/current-system/sw/bin; grep ' / ' /proc/mounts; for f in /var/log/pods/*/*/*.log; do echo == $f; tail -n 4 $f; done; cd /var/lib/rancher/*/agent/containerd; echo empty programs:; ls -la io.containerd.snapshotter.v1.overlayfs/snapshots/*/fs/bin/busybox io.containerd.snapshotter.v1.overlayfs/snapshots/*/fs/bin/sh | head; md5sum io.containerd.snapshotter.v1.overlayfs/snapshots/*/fs/bin/sh; find io.containerd.snapshotter.v1.overlayfs/snapshots -type f -perm -100 -size 0 | head -20; echo log:; grep -iE 'level=(error|warn)' containerd.log | tail -n 25"
+              alpha.execute(f"{KUBECTL} -n kube-system debug node/{node} --profile=sysadmin --image=$({KUBECTL} -n kube-system get ds cilium -o jsonpath='{{.spec.template.spec.containers[0].image}}') --image-pull-policy=Never -- chroot /host /run/current-system/sw/bin/bash -c {shlex.quote(look)}; sleep 15")
+              print(alpha.execute(f"for pod in $({KUBECTL} -n kube-system get pods -o name | grep node-debugger); do {KUBECTL} -n kube-system logs $pod; {KUBECTL} -n kube-system describe $pod | tail -8; done 2>&1")[1])
               print(gate.execute("ip route show ${vip4}; vtysh -c 'show bgp summary' | tail -12")[1])
               print(client.execute("tail -20 /tmp/answers")[1])
               agent = alpha.execute(f"{KUBECTL} -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName={node} -o name")[1].strip()
