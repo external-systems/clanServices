@@ -219,7 +219,8 @@ The promises stay; what keeps them changes.
 4. k3s or RKE2 starts as an agent. The token can only add workers.
 5. FRR announces its pods' Services. About 65 s in the probe, 45 s of it BPF
    compiling and image pulls; an image with Cilium in it saves the pull.
-   **Built** (D280), all of this but the image file for a provider.
+   **Built** (D280), with the image file for Hetzner Cloud (org-pkgs'
+   `hcloud-image-build`). Not done yet: a boot at Hetzner.
 6. On shutdown it is cordoned and drained (R3-4), withdraws its routes, waits,
    and stops. Shown without the drain: 0 lost.
 7. When it dies: BFD removes its routes in under a second. Headscale forgets it
@@ -299,6 +300,8 @@ what it replaces.
    holds the addresses (D279). Suite: `k3s-tailnet-floating-ip`.
 6. **Elastic workers:** image, user data, clean-up. Suite: joins and leaves under
    load with no change on any other machine. **This is the promise of §1.2.**
+   **Built** (D280, D282). Suites: `k3s-tailnet-elastic`, `-elastic-image`,
+   and the same for `rke2`.
 7. **Move the consumer's cluster.** Its machines are reinstalled, not migrated.
 8. **Delete** `routed-fabric`, `site`, `wireguard-mesh` and what only they used.
 9. **`rke2`** (**built**, D281), **`monitoring`** (**built**, D284), then
