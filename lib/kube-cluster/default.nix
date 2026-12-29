@@ -20,6 +20,7 @@
   cidrLib = import ./cidr.nix {inherit lib;};
   bgp = import ./bgp.nix {inherit lib;};
   transport = import ./transport.nix {inherit lib;};
+  tailnet = import ./tailnet.nix {inherit lib;};
   devices = import ./devices.nix {inherit lib;};
   hostServices = import ./host-services.nix {inherit lib;};
   mesh = import ./mesh.nix {inherit lib;};
@@ -131,7 +132,7 @@ in {
 
   # The generic node_transport consumer (D58) and the ClusterMesh
   # placement/exposure resolution (D60).
-  inherit transport mesh;
+  inherit transport tailnet mesh;
   # specs/site.md §4.2: the pod blocks a node of an `hcloud` site writes
   # itself (D148).
   inherit podBlocks;

@@ -61,6 +61,53 @@ control domain is out of scope (D43). Every suite runs on
 cluster holding the routed-fabric `spine` topology role with
 `access = "admin"` (D56, D59).
 
+## On the tailnet
+
+A cluster can use the clan's [tailnet](headscale.md) as its only
+transport (D272, D273). It names the `headscale` instance, and every node
+is a client of it:
+
+```nix
+inventory.instances = {
+  uplink = {
+    module = { input = "clanServices"; name = "netif"; };
+    roles.default.machines.s0.settings.links.wan = {
+      interface = "eth0";
+      dhcp.ipv4 = true;
+    };
+  };
+  k3s = {
+    module = { input = "clanServices"; name = "k3s"; };
+    roles.server.settings.network.tailnet = "tailnet";   # the headscale instance
+    roles.server.machines.s0.settings.clusterInit = true;
+    roles.agent.settings.network.tailnet = "tailnet";
+  };
+};
+```
+
+- **No address is written down.** Headscale assigns them, and each node
+  finds the others by tag. A new server or worker needs no deploy on the
+  machines that are there.
+- **Every node names its uplink in [netif](netif.md).** Pods leave by it
+  behind their node's address. Without it they would reach nothing
+  outside, so the evaluation refuses the node.
+- **Every node needs a DNS server.** CoreDNS asks the servers its node
+  has, and exits when there is none: then no name resolves in the
+  cluster. The node itself still resolves names (systemd-resolved has
+  fallback servers), which hides the cause. With `headscale`'s default
+  (`overrideLocalDns = true`) MagicDNS is that server. With split DNS,
+  give the link `nameservers` or DHCP.
+- **Two gates** stand before a node's Kubernetes ports: Headscale's
+  policy by tag, and a table of the host that lets in only the nodes it
+  found by tag.
+- **One cluster is one trust zone.** A worker that somebody took over can
+  claim the address of a pod on another node and get its traffic.
+- Public addresses on Services do not work on the tailnet yet, and `rke2`
+  refuses `network.tailnet`.
+
+The suites `k3s-tailnet-join`, `k3s-tailnet-hostile` and `k3s-tailnet-ha`
+prove it.
+
 ## Hardening
 
 - **A machine holds only what its role reads.** An agent gets the agent
@@ -75,7 +122,7 @@ cluster holding the routed-fabric `spine` topology role with
   `::1`; the kubeapi name resolves there. No other host and no pod
   reaches them. Every backend connection leaves from the node's fabric
   address.
-- **A fabric or a site, exactly one (D76, D162).** `network.fabric`
+- **A fabric, a site or a tailnet, exactly one (D76, D162, D272).** `network.fabric`
   names the routed fabric this page describes; `network.site` names a
   [site](site.md) instead (pods routed natively on its network, no
   FRR on a node; the kinds `lan` and `hcloud` are built). There are no

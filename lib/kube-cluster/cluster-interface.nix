@@ -41,6 +41,19 @@ in {
           neither. A site holds one cluster.
         '';
       };
+      tailnet = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "tailnet";
+        description = ''
+          The headscale instance whose clients this cluster's nodes are
+          (specs/tailnet-services.md §5). Headscale assigns the node
+          addresses, and every node finds the others by tag at run time:
+          a new server or worker needs no deploy on the others. Pods are
+          routed over the tailnet without a second tunnel. Instead of a
+          fabric or a site, never beside one.
+        '';
+      };
       podCIDRv4 = lib.mkOption {
         type = lib.types.nullOr ip.types.ipv4Cidr;
         default = null;

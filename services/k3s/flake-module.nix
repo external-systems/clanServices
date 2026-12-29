@@ -15,6 +15,7 @@ in rec {
       # router) exports. k3s consumes ONLY this export.
       node_transport = ../../lib/node-transport-interface.nix;
       kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+      tailnet = ../../lib/tailnet-interface.nix;
     };
   };
 
@@ -46,6 +47,37 @@ in rec {
         // {
           modules = clan.modules // {inherit (self.clan.modules) netif;};
           exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+        };
+    };
+    # A cluster on the clan's tailnet (specs/tailnet-services.md §5):
+    # addresses found at run time, and a tailnet machine that is no member.
+    k3s-tailnet-join = {
+      imports = [(import ./tests/vm/tailnet-join.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # Its guards under attack (§8).
+    k3s-tailnet-hostile = {
+      imports = [(import ./tests/vm/tailnet-hostile.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # Three servers, the third added later, the first lost.
+    k3s-tailnet-ha = {
+      imports = [(import ./tests/vm/tailnet-ha.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
         };
     };
     # A cluster on a `lan` site (specs/site.md §9): three nodes on one

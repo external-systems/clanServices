@@ -16,6 +16,7 @@ in {
         host_service = ../../lib/host-service-interface.nix;
         node_transport = ../../lib/node-transport-interface.nix;
         kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+        tailnet = ../../lib/tailnet-interface.nix;
         router = ../router/router-interface.nix;
       };
     };
@@ -34,6 +35,7 @@ in {
         host_service = ../../lib/host-service-interface.nix;
         node_transport = ../../lib/node-transport-interface.nix;
         kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
+        tailnet = ../../lib/tailnet-interface.nix;
         router = ../router/router-interface.nix;
       };
     };

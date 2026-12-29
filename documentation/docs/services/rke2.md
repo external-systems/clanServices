@@ -83,7 +83,7 @@ behavior remain unchanged.
   names the routed fabric this page describes; `network.site` names a
   [site](site.md) instead (pods routed natively on its network, no
   FRR on a node; the kinds `lan` and `hcloud` are built, proven with
-  k3s only). There are no
+  k3s only). `network.tailnet` is refused here for now. There are no
   manual addresses. The README quick start is a one-machine fabric, and
   a test evaluates it.
 - **Pods and Services only over the fabric (D74).** The table

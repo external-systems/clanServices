@@ -130,10 +130,6 @@ def tcx_ingress():
     return found
 
 
-def present(link):
-    return os.path.exists(f"/sys/class/net/{link}")
-
-
 def bpf(cmd, attr):
     libc = ctypes.CDLL(None, use_errno=True)
     result = libc.syscall(SYS_BPF[platform.machine()], cmd, ctypes.byref(attr), ctypes.sizeof(attr))
@@ -258,13 +254,13 @@ def drop_link(link):
         os.unlink(pin)
 
 
-def create_link(link):
+def create_link(link, index):
     """Attach the program FIRST on a link's tcx ingress by a new link,
     and pin it in place of the link's old pin."""
     os.makedirs(LINKS, exist_ok=True)
     prog = obj_get(PROG)
     try:
-        fd = bpf(BPF_LINK_CREATE, LinkCreate(prog_fd=prog, target_ifindex=socket.if_nametoindex(link), attach_type=BPF_TCX_INGRESS, flags=BPF_F_BEFORE))
+        fd = bpf(BPF_LINK_CREATE, LinkCreate(prog_fd=prog, target_ifindex=index, attach_type=BPF_TCX_INGRESS, flags=BPF_F_BEFORE))
     finally:
         os.close(prog)
     try:
@@ -320,9 +316,39 @@ def key_of(network):
     return network.prefixlen.to_bytes(4, sys.byteorder) + network.network_address.packed
 
 
-def link_key_of(link, network):
+def link_key_of(index, network):
     """An allow entry: the link's index, matched in full, then the address."""
-    return (32 + network.prefixlen).to_bytes(4, sys.byteorder) + socket.if_nametoindex(link).to_bytes(4, sys.byteorder) + network.network_address.packed
+    return (32 + network.prefixlen).to_bytes(4, sys.byteorder) + index.to_bytes(4, sys.byteorder) + network.network_address.packed
+
+
+def indexes_of(config):
+    """The configured links that exist, with their index: taken ONCE per
+    run. A link that appears during an apply waits for the next one; it
+    would get the program without its entries (an inside link was then
+    filtered as an outside one, VM run 2026-12-29)."""
+    names = [*all_links(config), *config.get("allow", {})]
+    found = {link: index_of(link) for link in dict.fromkeys(names)}
+    return {link: index for link, index in found.items() if index is not None}
+
+
+def link_maps(config, indexes):
+    """The keys of every map that names links by their index."""
+
+    def entries(section, links):
+        found = [(indexes[link], ipaddress.ip_network(cidr, strict=False)) for link, cidrs in config.get(section, {}).items() if link in links for cidr in cidrs]
+        return [{link_key_of(index, n) for index, n in found if n.version == version} for version in (4, 6)]
+
+    outside = {link for link in config["links"] if link in indexes}
+    allow4, allow6 = entries("allow", indexes)
+    admit4, admit6 = entries("admit", outside)
+    return {
+        "allow4": allow4,
+        "allow6": allow6,
+        "admit4": admit4,
+        "admit6": admit6,
+        "admitting": {indexes[link].to_bytes(4, sys.byteorder) for link in config.get("admit", {}) if link in outside},
+        "inside": {indexes[link].to_bytes(4, sys.byteorder) for link in config.get("guard", {}).get("links", []) if link in indexes and link not in outside},
+    }
 
 
 def host_entry(key):
@@ -488,14 +514,15 @@ def apply(config):
     networks = [ipaddress.ip_network(cidr, strict=False) for cidr in config["deny"]]
     added4, removed4 = sync_map(f"{MAPS}/deny4", {key_of(n) for n in networks if n.version == 4})
     added6, removed6 = sync_map(f"{MAPS}/deny6", {key_of(n) for n in networks if n.version == 6})
-    # the allow sets follow the links' indexes of now: a link that was
-    # made again has a new index, and its old entries go
-    own = [(link, ipaddress.ip_network(cidr, strict=False)) for link, cidrs in config.get("allow", {}).items() if present(link) for cidr in cidrs]
+    # the entries of a link follow its index of now: a link that was made
+    # again has a new index, and its old entries go
+    indexes = indexes_of(config)
+    by_link = link_maps(config, indexes)
     # an exact host entry (value 1) passes ahead of the own-address rule
     # (the far end of an edge border's self link); a range never does
-    sync_map(f"{MAPS}/allow4", {link_key_of(link, n) for link, n in own if n.version == 4}, host_entry)
-    sync_map(f"{MAPS}/allow6", {link_key_of(link, n) for link, n in own if n.version == 6}, host_entry)
-    # the destination guard, and the inside links by their index of now
+    sync_map(f"{MAPS}/allow4", by_link["allow4"], host_entry)
+    sync_map(f"{MAPS}/allow6", by_link["allow6"], host_entry)
+    # the destination guard
     guard = config.get("guard", {})
     guarded = [ipaddress.ip_network(cidr, strict=False) for cidr in guard.get("destinations", [])]
     sources = [ipaddress.ip_network(cidr, strict=False) for cidr in guard.get("sources", [])]
@@ -503,13 +530,9 @@ def apply(config):
     sync_map(f"{MAPS}/gdst6", {key_of(n) for n in guarded if n.version == 6})
     sync_map(f"{MAPS}/gsrc4", {key_of(n) for n in sources if n.version == 4})
     sync_map(f"{MAPS}/gsrc6", {key_of(n) for n in sources if n.version == 6})
-    # the admitted destinations, by the links' indexes of now; a link
-    # enters `admitting` only with its entries in place
-    admitted = [(link, ipaddress.ip_network(cidr, strict=False)) for link, cidrs in config.get("admit", {}).items() if link in config["links"] and present(link) for cidr in cidrs]
-    sync_map(f"{MAPS}/admit4", {link_key_of(link, n) for link, n in admitted if n.version == 4})
-    sync_map(f"{MAPS}/admit6", {link_key_of(link, n) for link, n in admitted if n.version == 6})
-    sync_map(f"{MAPS}/admitting", {socket.if_nametoindex(link).to_bytes(4, sys.byteorder) for link in config.get("admit", {}) if link in config["links"] and present(link)})
-    sync_map(f"{MAPS}/inside", {socket.if_nametoindex(link).to_bytes(4, sys.byteorder) for link in guard.get("links", []) if link not in config["links"] and present(link)})
+    # a link enters `admitting` only with its admitted destinations in place
+    for name in ("admit4", "admit6", "admitting", "inside"):
+        sync_map(f"{MAPS}/{name}", by_link[name])
 
     ours = prog_id(PROG)
     report = []
@@ -522,7 +545,7 @@ def apply(config):
         drop_pins(f"{PIN}/old")
     programs = tcx_ingress()
     for link in all_links(config):
-        index = index_of(link)
+        index = indexes.get(link)
         if index is None:
             report.append(f"{link}: absent")
             continue
@@ -559,7 +582,7 @@ def apply(config):
                 time.sleep(0.05)
                 now = tcx_ingress().get(link, [])
             report.append(f"{link}: attached")
-        create_link(link)
+        create_link(link, index)
     for link in pinned_links():
         if link not in all_links(config):
             drop_link(link)
@@ -572,16 +595,18 @@ def apply(config):
 
 def check(config):
     """The filter is first on every configured link that exists, by its
-    own pinned link: a stat of each pin, its link's info and ONE bpftool
-    run for the order (DP-S5)."""
+    own pinned link, and holds each link's entries: a stat of each pin,
+    its link's info, ONE bpftool run for the order and one per map that
+    names links and is not empty (DP-S5)."""
     ours = prog_id(PROG)
     if ours is None:
         print("clan-source-filter: the program is not loaded")
         return 1
     programs = None
     missing = []
+    indexes = indexes_of(config)
     for link in all_links(config):
-        index = index_of(link)
+        index = indexes.get(link)
         if index is None:
             continue
         if link_info(link) != (ours, index):
@@ -594,6 +619,10 @@ def check(config):
     if missing:
         print(f"clan-source-filter: not first on {', '.join(missing)}")
         return 1
+    for name, wanted in link_maps(config, indexes).items():
+        if wanted and not wanted <= map_keys(f"{MAPS}/{name}"):
+            print(f"clan-source-filter: the map {name} lacks a link's entry")
+            return 1
     # the host's addresses move (DHCP, a new link): the own-address maps
     # follow at every full check; a failure here is no failed filter
     try:

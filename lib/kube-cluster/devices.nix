@@ -202,6 +202,15 @@ in {
   }:
     lib.unique (lib.concatMap (value: value.edge.sessionSources or []) (exportsOf clanLib exports "edge" machineName));
 
+  # The links by which a member's pods leave to the outside; empty when no
+  # export names one.
+  uplinks = {
+    clanLib,
+    exports,
+    machineName,
+  }:
+    lib.unique (memberDevices clanLib exports machineName);
+
   # The extra devices of the cluster: a sorted, unique list of names.
   extra = {
     clanLib,

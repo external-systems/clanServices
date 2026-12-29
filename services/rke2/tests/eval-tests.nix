@@ -1288,7 +1288,27 @@ in {
             roles.server.machines.alpha.settings.clusterInit = true;
           };
         };
-      }).config.nixosConfigurations.alpha.config "a cluster names a site or a fabric, exactly one";
+      }).config.nixosConfigurations.alpha.config "a cluster names a site, a fabric or a tailnet, exactly one";
+    expected = true;
+  };
+
+  # specs/tailnet-services.md §5: rke2 follows later
+  test_tailnetRefused = {
+    expr = let
+      inherit ((mkEvaled {
+        instances = {
+          rke2 = {
+            module.name = "rke2";
+            module.input = "self";
+            roles.server = {
+              settings.network.tailnet = "net";
+              machines.alpha.settings.clusterInit = true;
+            };
+          };
+        };
+      }).config.nixosConfigurations.alpha) config;
+    in
+      failedAssertion config "network.tailnet is not built for";
     expected = true;
   };
 

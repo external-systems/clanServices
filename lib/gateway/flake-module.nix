@@ -14,6 +14,7 @@
     exportInterfaces = {
       node_transport = ../node-transport-interface.nix;
       kube_cluster = ../kube-cluster/kube-cluster-interface.nix;
+      tailnet = ../tailnet-interface.nix;
     };
   };
   netif = lib.modules.importApply ../../services/netif/default.nix {
