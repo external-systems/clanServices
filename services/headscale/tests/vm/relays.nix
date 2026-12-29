@@ -245,25 +245,24 @@ in {
         a.wait_for_unit("multi-user.target")
         a.wait_until_succeeds("test \"$(tailscale ip | wc -l)\" = 2", timeout=60)
 
-        def tries(what):
-            rc = a.execute(f"for i in $(seq 8); do curl -sf --max-time 4 -o /dev/null http://{at['b'][0]}:8000/ && exit 0; sleep 1; done; exit 1")[0]
-            print(f"HR05 {what}: {'connected' if rc == 0 else 'cut off'}")
+        def connected():
+            return a.execute(f"for i in $(seq 8); do curl -sf --max-time 4 -o /dev/null http://{at['b'][0]}:8000/ && exit 0; sleep 1; done; exit 1")[0] == 0
 
-        # Without Headscale a node that knows it is gone keeps its relay. A
-        # server that vanishes is noticed after two minutes only: until then
-        # b may still move to r1, and a cannot learn it.
-        tries("meanwhile, with the other relay up")
+        # A server that vanishes is noticed after two minutes. Until then b
+        # still moves to r1, and a cannot learn it: it looks for b on r2.
+        home(b, "r1", 120)
+        print(f"HR05 meanwhile, with the other relay up: {'connected' if connected() else 'cut off'}")
+        # b keeps its old connection to r2 for a while, and a short loss
+        # ends by itself. The case here is the long one.
+        b.wait_until_succeeds("journalctl -b -u tailscaled | grep -F 'closing connection to derp-901 (idle)'", timeout=300)
         r2.start()
         r2.wait_for_unit("headscale-tailnet-relay.service")
-        tries("the relay is back, only the rebooted node sends")
-        # A measured limit, no promise: b may have moved to r1 before it
-        # noticed the loss, and the relay's return did not join them again
         b.succeed(f"systemd-run --unit=sender -- bash -c 'while :; do curl -s --max-time 4 -o /dev/null http://{at['a'][0]}:8000/; sleep 1; done'")
         b.sleep(30)
-        tries("the relay is back, both send")
+        control("HR05 the relay's return alone does not join them, also when both send", not connected(), "cut off")
         server.start()
         server.wait_for_unit("headscale-tailnet-users.service")
-        fact("HR05 Headscale's return joins them again", reaches(a, b, 120) and reaches(b, a, 120), "both ways, both families")
+        fact("HR05 Headscale's return joins them again", reaches(a, b, 180) and reaches(b, a, 180), "both ways, both families")
 
     hostile_finish()
     print("HEADSCALE_RELAYS_OK")

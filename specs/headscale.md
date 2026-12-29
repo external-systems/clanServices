@@ -413,11 +413,11 @@ suite boots a deploy over the tailnet.
 - Losing a relay is no problem while Headscale runs: clients move to
   another one (HR04).
 - With a relay **and** Headscale lost, a node that reboots can be cut off
-  from its peers until Headscale is back (HR05). A second relay does not
-  prevent it, and the lost relay's return alone did not end it in the
-  suite. So bring Headscale back first. A peer can change its relay in the
-  two minutes it takes to notice that Headscale vanished, and nobody can
-  tell the rebooted node.
+  from its peers, also with a second relay up: a peer may have moved to
+  that one, and nobody can tell the rebooted node. A short loss ends when
+  the relay is back. After some two minutes the peer has closed its old
+  connection to that relay, and only Headscale's return joins them again
+  (HR05). So bring Headscale back first.
 - **Chosen addresses (D270):** with `listen` the relay leaves the port on
   the machine's other addresses alone, a floating one for example. There
   is one `derper` per family, and the two forward to each other with a
