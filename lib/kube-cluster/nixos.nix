@@ -62,7 +62,8 @@
       export KUBECONFIG=${nodeKubeconfig}
       mkdir -p ${state}
       kubectl() { command kubectl --request-timeout=10s "$@"; }
-      node=${lib.escapeShellArg nodeName}
+      # quoted: a machine may be named like a command (shellcheck SC2209)
+      node="${nodeName}"
     '';
     stop = pkgs.writeShellApplication {
       name = "${namePrefix}-drain-stop";
@@ -198,7 +199,8 @@
       text = ''
         export KUBECONFIG=${dataDir}/agent/kubelet.kubeconfig
         kubectl() { command kubectl --request-timeout=10s "$@"; }
-        node=${lib.escapeShellArg nodeName}
+        # quoted: a machine may be named like a command (shellcheck SC2209)
+        node="${nodeName}"
         # the unit's environment: [ "<IPv4 block>", "<IPv6 block>" ]
         wanted=$(jq -c . <<<"$POD_BLOCKS")
         held=
