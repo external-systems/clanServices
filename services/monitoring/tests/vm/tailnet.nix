@@ -158,9 +158,13 @@ in {
       def query(expression):
           return json.loads(mon.succeed(f"curl -s -G --data-urlencode 'query={expression}' {API}/query"))["data"]["result"]
 
+      # Prometheus answers with a value of the last five minutes: after a
+      # reboot only what it read since then counts
+      since = 0
+
       def up():
           found = {}
-          for sample in query("up == 1"):
+          for sample in query(f"up == 1 and timestamp(up) > {since}"):
               found.setdefault(sample["metric"]["job"], set()).add(sample["metric"]["instance"])
           return found
 
@@ -276,9 +280,10 @@ in {
       with subtest("the server comes back from a reboot by itself"):
           mon.shutdown()
           mon.start()
-          mon.wait_until_succeeds(f"curl -s {API}/query?query=up", timeout=180)
+          since = int(mon.succeed("date +%s"))
+          mon.wait_until_succeeds(f"curl -sf {API}/query?query=up", timeout=180)
           print(f"after the reboot every job is up in {wait_up(NODES | {'k3s-4711'}, 240):.0f} s")
-          mon.wait_until_succeeds(f"curl -s -G --data-urlencode 'query=up{{job=\"agent4\"}}' {API}/query | jq -e '.data.result | length == 1'", timeout=180)
+          mon.wait_until_succeeds(f"curl -s -G --data-urlencode 'query=timestamp(up{{job=\"agent4\"}}) > {since}' {API}/query | jq -e '.data.result | length == 1'", timeout=180)
       print("MONITORING_TAILNET_OK")
     '';
 }
