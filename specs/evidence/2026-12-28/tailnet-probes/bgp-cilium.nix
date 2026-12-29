@@ -608,7 +608,7 @@ in
       finding(f"from nothing to fourth next hop: {time.time() - t:.0f} s ({state})"); lost("while it joins"); held("after the join"); ask()
       print("==== it leaves with notice: its pod goes first")
       hold_new(); load(20); time.sleep(2)
-      n1.succeed(kc + " patch daemonset who --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"affinity\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"kubernetes.io/hostname\",\"operator\":\"NotIn\",\"values\":[\"n4\"]}]}]}}}}}},\"updateStrategy\":{\"type\":\"OnDelete\"}}}'")
+      n1.succeed(kc + " patch daemonset who --type merge -p '{\"spec\":{\"template\":{\"spec\":{\"affinity\":{\"nodeAffinity\":{\"requiredDuringSchedulingIgnoredDuringExecution\":{\"nodeSelectorTerms\":[{\"matchExpressions\":[{\"key\":\"kubernetes.io/hostname\",\"operator\":\"NotIn\",\"values\":[\"n4\"]}]}]}}}}},\"updateStrategy\":{\"type\":\"OnDelete\"}}}'")
       finding(f"its route is gone after {until('b1', three, 40)}"); lost("while it leaves"); held("after it left (its own 1/4 must end)")
       print("==== a path that only the relay carries")
       provider.succeed("nft add table inet q; nft 'add chain inet q f { type filter hook forward priority -5; }'; nft add rule inet q f iifname eth7 udp dport != 3478 drop; nft add rule inet q f oifname eth7 udp sport != 3478 drop")

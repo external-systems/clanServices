@@ -20,10 +20,10 @@
       with no deploy, an entry on a cluster node, a silent death, the relay
       (`specs/evidence/2026-12-28/tailnet-bgp.md`).
 - [x] Native against tunnel mode on real servers: native is five to ten times
-      faster. The owner decides Q5 from the table there.
+      faster. Q5 is decided: native only.
 - [ ] The death of an entry, with BGP: in VMs (`bgp-cilium.nix`).
 - [ ] The other probes of "Steps", in that order.
-- [ ] Round 2 of the questions.
+- [ ] Round 2 of the questions: answered but for Q13 (the default) and how Q12 is enforced.
 - [ ] The new spec, the keep/change/delete list, the build order.
 
 ## The shape that works (2026-12-29)
@@ -151,9 +151,8 @@ to a machine with KVM and about 16 GiB free for each run:
 ❓ **Q4 - Headscale down:** is it fine that new nodes cannot join, as long as running nodes keep working and can reboot?
 ✅ **Decided: yes** (2026-12-28). New nodes may wait. Running nodes must keep working and must survive a reboot. If the reboot probe fails, we come back to this before building.
 
-❓ **Q5 - Cilium mode and pod addresses:** build tunnel mode with `multi-pool` IPAM only, and native mode only if the tests show a big gain?
-⏸ **Undecided** (2026-12-28). The numbers are in now (2026-12-29): native 4.3 to 5.2 Gbit/s between pods, VXLAN and Geneve 0.45 to 0.54, public traffic the same in both. The owner wants to see the results of the native against tunnel test first. Tunnel mode leads, because it is the more flexible one. Until then no mode is dropped, and the probes run both.
-- A limit of 30% (more speed, or less CPU) was proposed for building native mode. The owner has not accepted it: show the numbers, then ask.
+❓ **Q5 - Cilium mode and pod addresses:** native or tunnel?
+✅ **Decided: native mode only, tunnel mode is not built** (2026-12-29), after the numbers: 2.6 to 5.2 Gbit/s between pods against 0.45 to 0.54. With `kubernetes` IPAM: one fixed pod range per node, advertised as a subnet route. Text about tunnel mode above is history.
 
 ❓ **Q6 - Headscale version:** build on 0.30 beta directly?
 ✅ **Decided: yes** (2026-12-28). Build on 0.30 beta directly. The live server moves after the VM tests pass. No machine uses it yet, so it may start with an empty database: no backup, no restore. Backups start once cluster nodes join, because their IPs live in that database.
@@ -169,4 +168,23 @@ to a machine with KVM and about 16 GiB free for each run:
 ❓ **Q8 - Open PRs:** merge clanServices #158 and its consumer's PR first, as the last stable version of the old design?
 ✅ **Decided: yes** (2026-12-28). #158 merges first, then the consumer is locked to `main` and merges. The servers already run it, and we compare against it. The wireguard-go option is dropped, because Tailscale replaces it.
 
-Later rounds, once these are settled: tags and policy, MTU value, DERP role, elastic node lifetime, Cluster Mesh, `clan network`, and moving the live cluster.
+## Round 2: the owner's answers (2026-12-29)
+
+✅ **Q9 - FRR on every node: yes.** Cilium has no BFD and cannot bring the reply route.
+
+✅ **Q10 - The resilient group helper: yes.** The probe is a 19 line shell loop (`tailnet-probes/keep.sh`). Proposed for the real one, not decided: Python, like the helper programs of `floating-ip` and `netif`, in the service that owns the entry role. It must react to route events instead of polling, take its group over after a restart, and remove its rule when it stops, so that FRR's plain ECMP takes over.
+
+✅ **Q11 - Entries are static, workers are not.** Public addresses belong to chosen static machines, so entries are in the inventory. **Requirement: a worker that is not in the inventory joins without an update of any other machine.** Adding a worker must never deploy an entry.
+
+✅ **Q12 - Who may announce a public address: per cluster.** Open: how an entry tells clusters apart. All tailnet addresses come from one range and FRR takes a listen range once, so an address range or an AS number that the worker states itself proves nothing.
+
+⏸ **Q13 - Tailnet MTU:** an option per clan, one value for the whole tailnet. Default proposed: 1360, not confirmed.
+- WireGuard adds 60 bytes over IPv4 and 80 over IPv6. The entry's tunnel takes 40 more inside, and IPv6 needs 1280 there: **1320 is the minimum** with public addresses on Services.
+- 1360 is at most 1440 on the wire: fits 1450 and 1500, over both families. 1390 fits 1450 over IPv4 only, and 1500 over both. 1420 is the ceiling for 1500 over IPv6.
+- Evaluation refuses less than 1320 when a cluster has an entry.
+
+✅ **Q14 - Elastic workers: ephemeral keys, a new name for every join.**
+
+✅ **Q15 - Own DERP relays:** a role of the Headscale service makes chosen machines relays. No public Tailscale relays.
+
+Later rounds, once these are settled: tags and policy, how a worker outside the inventory gets its secrets, Cluster Mesh, `clan network`, and moving the live cluster.
