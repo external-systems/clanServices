@@ -18,6 +18,7 @@ Roles: `client`, `relay`, `server`. The service's own page: [headscale](../../se
 | `clanNetwork.enable` | boolean | `true` | Export this machine as a peer of the instance's clan network (D147): the clan CLI reaches it at its MagicDNS name, `<machine>.<domain>`, before any lower network and before `clan.core.networking.targetHost`. |
 | `clanNetwork.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `22` | SSH port the clan CLI connects to over the tailnet. |
 | `clanNetwork.user` | null or string | `null` | SSH user the clan CLI connects as over the tailnet. null: root. |
+| `elastic` | boolean | `false` | The machine is the image of elastic workers (the role `elastic` of `k3s`): its key and its name come from the provider at boot, and it is no peer of the clan network. |
 | `forwardTo` | list of string | `[ ]` | Guard groups (lib/guards) the routed traffic may enter: one forward pair tailscale -> group each. Nothing else is forwarded. |
 | `groForwarding` | null or boolean | `null` | UDP GRO forwarding on the default-route link (Tailscale's throughput tuning for forwarding nodes), set at boot and again whenever a link comes up. null: on a subnet router (`advertiseRoutes`). Leave it off on a Cilium device (host-tuning refuses it there). |
 | `loginServer` | null or string | `null` | URL to log in to. null: the instance's server's serverUrl; required in a client-only instance. |
