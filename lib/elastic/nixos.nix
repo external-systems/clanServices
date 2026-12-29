@@ -59,7 +59,8 @@ in {
     # files, and they come back empty for good. Without it ext4 writes the
     # files first.
     fileSystems."/" = {config, ...}: {
-      options = lib.mkIf (config.fsType == "ext4") ["nodelalloc"];
+      # `config`: a bare `options` would declare options here
+      config.options = lib.mkIf (config.fsType == "ext4") ["nodelalloc"];
     };
     systemd.services.clan-elastic = {
       description = "The name and the secrets of this elastic worker";

@@ -2098,7 +2098,17 @@ in {
   # member knows of it (specs/tailnet-services.md §9).
   test_elasticWorker = let
     configOf = elastic:
-      lib.mapAttrs (_: machine: machine.config)
+      lib.mapAttrs (_: machine:
+        (machine.extendModules {
+          modules = [
+            {
+              fileSystems."/" = {
+                device = "/dev/sda1";
+                fsType = "ext4";
+              };
+            }
+          ];
+        }).config)
       (mkEvaled {
         instances = {
           net = {
@@ -2155,6 +2165,8 @@ in {
       hostName = gamma.networking.hostName;
       first = gamma.systemd.services.clan-elastic.requiredBy;
       nodeName = map (config: config.clan.kubeClusters.k3s.renderedDistroConfig.node-name or null) [alpha beta gamma];
+      # D287: a power cut leaves no empty files
+      root = map (config: builtins.elem "nodelalloc" config.fileSystems."/".options) [beta gamma];
       # nobody else has the unit
       notOnMembers = alpha.systemd.services ? clan-elastic || beta.systemd.services ? clan-elastic;
       refused = failedAssertion (configOf false).gamma "with `elastic = true`";
@@ -2168,6 +2180,7 @@ in {
       named = false;
       hostName = "";
       first = ["tailscaled.service" "tailscaled-autoconnect.service" "haproxy.service" "k3s.service"];
+      root = [false true];
       nodeName = ["alpha" "beta" null];
       notOnMembers = false;
       refused = true;
