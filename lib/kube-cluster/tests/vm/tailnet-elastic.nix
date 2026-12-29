@@ -246,6 +246,7 @@ in {
           gate.wait_until_succeeds("test -s /tmp/left", timeout=10)
           off, left = (float(gate.succeed(f"cat /tmp/{name}")) for name in ("off", "left"))
           print(f"the entry sends the worker nothing more {left - off - 1:.1f} s after the power off")
+          assert left - off - 1 < 4, "the pause of a pod is 5 s"
           where = alpha.succeed(f"{KUBECTL} get pods -l app=app --field-selector status.phase=Running -o jsonpath='{{.items[*].spec.nodeName}}'").split()
           print(f"the app runs on {where}")
           client.succeed("sleep 10")

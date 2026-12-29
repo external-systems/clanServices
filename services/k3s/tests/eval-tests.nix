@@ -2274,6 +2274,9 @@ in {
           }).alpha.config "is no 'floating' entry";
       };
       frrBefore = map (name: good.${name}.config.systemd.services.frr.before) ["alpha" "gamma"];
+      # D288: a node moves its traffic away as a shutdown begins; an entry
+      # that is no node has none
+      drains = map (config: config.systemd.services ? public-entry-drain-watch) [good.alpha.config combined good.gamma.config];
       # with a public pool the fleet check `edge-entry-public-pool` stops it first
       refusedCluster =
         failedAssertion
@@ -2313,6 +2316,7 @@ in {
         refused = true;
       };
       frrBefore = [[] []];
+      drains = [true true false];
       refusedCluster = true;
       refusedPool = true;
       accepted = false;
