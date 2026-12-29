@@ -1296,8 +1296,8 @@ in {
     expected = true;
   };
 
-  # specs/tailnet-services.md §5: rke2 follows later
-  test_tailnetRefused = {
+  # specs/tailnet-services.md §5: the addresses are found at run time
+  test_tailnetAccepted = {
     expr = let
       inherit ((mkEvaled {
         instances = {
@@ -1311,9 +1311,14 @@ in {
           };
         };
       }).config.nixosConfigurations.alpha) config;
-    in
-      failedAssertion config "network.tailnet is not built for";
-    expected = true;
+    in {
+      refused = failedAssertion config "network.tailnet is not built for";
+      inherit (config.services.rke2) nodeIP;
+    };
+    expected = {
+      refused = false;
+      nodeIP = null;
+    };
   };
 
   # K-A7: addresses and the domain are typed; a prefix length in a

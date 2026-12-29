@@ -65,9 +65,25 @@
     if lib.elem name ownUplink
     then "public"
     else "wan";
+  k3s = distro == "k3s";
+  busybox = pkgs:
+    pkgs.dockerTools.pullImage {
+      imageName = "busybox";
+      imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
+      hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
+      finalImageTag = "1.36.1";
+    };
   # the DNS server of the outside, on `head`
   dnsServer = "192.168.1.${number "head"}";
 in {
+  serverUnit =
+    if k3s
+    then "k3s.service"
+    else "rke2-server.service";
+  agentUnit =
+    if k3s
+    then "k3s.service"
+    else "rke2-agent.service";
   clan = {
     directory = ./.;
     test.useContainers = false;
@@ -158,20 +174,21 @@ in {
       imports = [trust];
       virtualisation = {
         cores = 2;
-        memorySize = 3584;
+        # RKE2 needs 4 GiB (AGENTS.md)
+        memorySize =
+          if k3s
+          then 3584
+          else 4096;
         diskSize = 8192;
       };
       environment = {
         systemPackages = [pkgs.kubectl pkgs.tcpdump];
         etc."tailnet/web.json".text = web;
       };
-      services.${distro}.images = [
-        (pkgs.dockerTools.pullImage {
-          imageName = "busybox";
-          imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
-          hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
-          finalImageTag = "1.36.1";
-        })
+      services.${distro}.images = [(busybox pkgs)];
+      # RKE2 imports what lies at the top of its directory
+      systemd.tmpfiles.rules = lib.mkIf (!k3s) [
+        "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf (busybox pkgs))} - - - - ${busybox pkgs}"
       ];
     };
   in

@@ -26,11 +26,11 @@ in {
         at["beta"] = join(beta, key_of("beta"))
         at["delta"] = join(delta, key_of("delta"))
         ready(alpha, ["alpha", "beta", "delta"])
-        uptime = delta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${distro}.service")
-        assert gamma.execute("systemctl is-active ${distro}.service")[1].strip() != "active"
+        uptime = delta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${base.agentUnit}")
+        assert gamma.execute("systemctl is-active ${base.serverUnit}")[1].strip() != "active"
         at["gamma"] = join(gamma, key_of("gamma"))
         delta.wait_until_succeeds(f"grep -F '{at['gamma'][0]}:6443' /etc/haproxy.cfg", timeout=60)
-        fact("KA01 the worker found the new server, and its cluster unit kept running", delta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${distro}.service") == uptime, at["gamma"][0])
+        fact("KA01 the worker found the new server, and its cluster unit kept running", delta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${base.agentUnit}") == uptime, at["gamma"][0])
         ready(alpha, ["alpha", "beta", "gamma", "delta"])
         etcd = alpha.succeed(f"{KUBECTL} get nodes -l node-role.kubernetes.io/etcd=true -o name").split()
         fact("KA01 three servers hold etcd", len(etcd) == 3, f"{etcd}")

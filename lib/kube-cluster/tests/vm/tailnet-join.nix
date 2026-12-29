@@ -26,10 +26,10 @@ in {
     plain = head.succeed("headscale auth keys create tailnet --expiry 1h").strip()
 
     with subtest("the cluster comes up on addresses nobody wrote down"):
-        verdict("KT01 the server does not start without its address", alpha.execute("systemctl is-active ${distro}.service")[1].strip() != "active", alpha.execute("systemctl is-active ${distro}.service")[1].strip())
+        verdict("KT01 the server does not start without its address", alpha.execute("systemctl is-active ${base.serverUnit}")[1].strip() != "active", alpha.execute("systemctl is-active ${base.serverUnit}")[1].strip())
         at = {"alpha": join(alpha, keys["alpha"]), "beta": join(beta, keys["beta"])}
-        alpha.wait_for_unit("${distro}.service", timeout=600)
-        beta.wait_for_unit("${distro}.service", timeout=600)
+        alpha.wait_for_unit("${base.serverUnit}", timeout=600)
+        beta.wait_for_unit("${base.agentUnit}", timeout=600)
         ready(alpha, ["alpha", "beta"])
         for name in ["alpha", "beta"]:
             found = alpha.succeed(f"{KUBECTL} get node {name} -o jsonpath='{{.status.addresses[?(@.type==\"InternalIP\")].address}}'").split()
@@ -65,10 +65,10 @@ in {
         alpha.wait_until_succeeds(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{at['beta'][0]}/10250'", timeout=60)
 
     with subtest("the finder restarts"):
-        before = beta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${distro}.service")
+        before = beta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${base.agentUnit}")
         beta.succeed("systemctl restart tailnet-peers.service")
         beta.sleep(5)
-        after = beta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${distro}.service")
+        after = beta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${base.agentUnit}")
         fact("KT04 the cluster's unit keeps running", before == after, after.strip())
 
     with subtest("the servers become known while HAProxy still starts"):
@@ -113,13 +113,13 @@ in {
         # the Cilium operator on the worker loses its lease with the API: an
         # exit it means
         expect_daemon_abort(r"Leader election lost, shutting down")
-        alpha.succeed("systemctl stop ${distro}.service")
+        alpha.succeed("systemctl stop ${base.serverUnit}")
         beta.shutdown()
         beta.start()
         beta.wait_until_succeeds("test \"$(tailscale ip | wc -l)\" = 2", timeout=120)
         beta.wait_until_succeeds(f"tailscale debug prefs | jq -e '.AdvertiseRoutes | contains({json.dumps(block)})'", timeout=60)
-        fact("KT07 it announces its pod blocks from disk", alpha.execute("systemctl is-active ${distro}.service")[1].strip() == "inactive", f"{block}")
-        alpha.succeed("systemctl start ${distro}.service", timeout=600)
+        fact("KT07 it announces its pod blocks from disk", alpha.execute("systemctl is-active ${base.serverUnit}")[1].strip() == "inactive", f"{block}")
+        alpha.succeed("systemctl start ${base.serverUnit}", timeout=600)
         # the API still shows the worker as it was before the reboot
         alpha.wait_until_succeeds(f"test \"$({KUBECTL} get node beta -o jsonpath='{{.status.nodeInfo.bootID}}')\" != '{boot}' && {KUBECTL} wait --for=condition=Ready node/beta --timeout=10s", timeout=600)
         alpha.succeed(f"{KUBECTL} delete pod -l app=web --field-selector spec.nodeName=beta --wait=true --timeout=60s")
