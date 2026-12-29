@@ -20,5 +20,11 @@ in {
     nix-unit.tests.kube-cluster = import ./tests/eval-tests.nix {
       inherit lib inputs pkgs;
     };
+
+    checks.kube-tailnet-node = pkgs.runCommand "kube-tailnet-node-check" {nativeBuildInputs = [pkgs.python3];} ''
+      export TAILNET_NODE=${./tailnet-node.py}
+      python3 ${./tests/test_tailnet_node.py} -v
+      touch $out
+    '';
   };
 }
