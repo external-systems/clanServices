@@ -114,7 +114,9 @@ in {
       client.wait_for_open_port(${toString port})
       ranges = json.dumps({"spec": {"loadBalancerSourceRanges": ["0.0.0.0/0", "::/0"]}})
       alpha.succeed(f"{KUBECTL} patch svc web --type merge -p '{ranges}'")
-      client.wait_until_succeeds("curl -s -m 3 http://${vip4}/cgi-bin/ip", timeout=90)
+      # every node has to have read the change, and one answer is one node's:
+      # each connection may go to another
+      client.wait_until_succeeds("for i in $(seq 20); do for host in ${vip4} '[${base.vip6}]'; do curl -sf -m 2 -o /dev/null http://$host/cgi-bin/ip || exit 1; done; done", timeout=120)
 
       overlay = os.environ["TMPDIR"] + "/worker.qcow2"
       subprocess.run(["${qemu}/bin/qemu-img", "create", "-q", "-f", "qcow2", "-F", "raw", "-b", "${disk}", overlay, "20G"], check=True)
