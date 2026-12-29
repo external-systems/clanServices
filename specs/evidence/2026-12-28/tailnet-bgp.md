@@ -80,6 +80,26 @@ connection on a worker that did not change.
   are deleted. On an entry with the helper: `no zebra nexthop kernel enable`,
   and the helper's route in its own table, or FRR withdraws its own route.
 
+## The whole chain in VMs, native mode
+
+`bgp-cilium.nix`, `peering = "frr"`, two entries outside the cluster, plain
+ECMP, 20 requests a second. The run ended with rc 0.
+
+| Event | requests lost | route changed after |
+|---|---|---|
+| an ephemeral worker joins | 0 of 3600 | |
+| it leaves with notice | 0 of 400 | 0.6 s |
+| a worker crashes | 1 of 600 | 0.5 s |
+| an entry crashes, the address moves at once | 1 of 600 | |
+
+- After the entry's death the other entry answered 30 of 30 per family, with the
+  client's address. The test moved the public address itself, at the moment of the
+  crash: a provider's API adds its own time on top.
+- A worker reachable only through the relay kept serving, and went back to the
+  direct path by itself.
+- zebra logs `RTM_NEWNEIGH ... Invalid link address` for every next hop on the
+  `ip6tnl` device. No effect was seen; the service should not alert on it.
+
 ## What the service must set
 
 - Headscale's policy must name protocols 4 and 41: `"*"` means TCP, UDP and
@@ -109,7 +129,7 @@ FRR stays.
 
 ## Not shown
 
-- The move of a public address between entries on the servers, and long
-  connections through it.
+- The move of a public address between entries on the servers, and what long
+  connections do when an entry dies (not measured in the VMs either).
 - More than three workers, and traffic for hours.
 - What causes the factor of two in native speed.

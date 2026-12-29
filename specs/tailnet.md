@@ -21,7 +21,9 @@
       (`specs/evidence/2026-12-28/tailnet-bgp.md`).
 - [x] Native against tunnel mode on real servers: native is five to ten times
       faster. Q5 is decided: native only.
-- [ ] The death of an entry, with BGP: in VMs (`bgp-cilium.nix`).
+- [x] The death of an entry, with BGP, in VMs: 1 of 600 requests lost, plus the
+      time the provider needs to move the address.
+- [ ] The same on real servers, with long connections.
 - [ ] The other probes of "Steps", in that order.
 - [ ] Round 2 of the questions: answered but for Q13 (the default) and how Q12 is enforced.
 - [ ] The new spec, the keep/change/delete list, the build order.
