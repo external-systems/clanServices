@@ -32,6 +32,8 @@ Roles: `client`, `relay`, `server`. The service's own page: [headscale](../../se
 | Setting | Type | Default | Description |
 |---|---|---|---|
 | `hostname` | `string matching the pattern [a-z0-9.-]+` | **required** | The name clients dial, with a certificate for it. Its DNS records point straight at this machine. |
+| `listen.ipv4` | `null or string matching the pattern [0-9.]+` | `null` | The one IPv4 address of this machine the relay listens on, TLS and STUN. With `listen.ipv4` and `listen.ipv6` both null it listens on every address; with one of them it serves that family only. For a machine whose other addresses (a floating one) serve something else on the same port. The machine itself must hold the address. |
+| `listen.ipv6` | `null or string matching the pattern [0-9a-f:]+` | `null` | The one IPv6 address, like `listen.ipv4`. |
 | `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `443` | The relay's TCP port (TLS, both families). |
 | `region` | integer between 900 and 998 (both inclusive) | **required** | The relay's number in the relay map, one of its own per relay. 999 is Headscale's own relay. |
 | `stunPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `3478` | STUN port (UDP). |
