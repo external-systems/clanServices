@@ -16,6 +16,14 @@
   containers = ["postgres" "server" "supervisor" "web"];
   volumes = ["mdmesh-pgdata" "mdmesh-data" "mdmesh-caddy-data" "mdmesh-caddy-config" "mdmesh-backups"];
   bridge = "mdmesh0";
+  # What the agent of 0.6 calls (its AgentClient and WakeSocket) and
+  # downloads. Read them again at every update of the images.
+  devicePaths = {
+    api = "/rest/public/agent/";
+    wake = "/agent/ws/";
+    files = "/files/";
+    agent = "/update/agent.apk";
+  };
 in {
   _class = "clan.service";
   manifest = {
@@ -59,6 +67,12 @@ in {
             example = "home";
             description = "The network an entry machine on another machine comes over, by the name of its instance: a `site`, a fabric, a VPN. Null: the one both are in.";
           };
+        };
+        console.middlewares = mkOption {
+          type = types.listOf types.str;
+          default = [];
+          example = ["home"];
+          description = "Middlewares of the `ingress` instance (`middlewares.<name>`) in front of the console, its sign-in and the whole admin API. What enrolled devices need passes none of them: their API and wake socket, the hosted files, the agent's APK, and `apks.directory`. Empty: the console is as public as the rest.";
         };
         port = mkOption {
           type = types.port;
@@ -118,16 +132,33 @@ in {
       exports = mkExports {
         ingress_backend = {
           opensPorts = true;
-          endpoints =
+          endpoints = let
+            site = {
+              hostnames = [settings.hostname];
+              inherit (settings) port;
+              inherit (settings.ingress) instance tag network;
+              healthPath = "/healthz";
+            };
+          in
             {
-              "mdmesh-${instanceName}" = {
-                hostnames = [settings.hostname];
-                inherit (settings) port;
-                inherit (settings.ingress) instance tag network;
-                healthPath = "/healthz";
-                readTimeout = settings.uploadSeconds;
-              };
+              "mdmesh-${instanceName}" =
+                site
+                // {
+                  inherit (settings.console) middlewares;
+                  readTimeout = settings.uploadSeconds;
+                };
             }
+            # The device's side stays open. Named one by one: a path nobody
+            # thought of is the console's, and closed.
+            // (
+              if settings.console.middlewares == []
+              then {}
+              else
+                builtins.listToAttrs (map (name: {
+                  name = "mdmesh-${instanceName}-device-${name}";
+                  value = site // {path = devicePaths.${name};};
+                }) (builtins.attrNames devicePaths))
+            )
             // (
               if settings.apks.directory == null
               then {}

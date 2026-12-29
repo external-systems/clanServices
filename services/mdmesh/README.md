@@ -38,6 +38,28 @@ clan vars get apps mdmesh-demo/admin-password
 
 MDMesh asks for a new one at the first login.
 
+## The console for some addresses only
+
+Enrolled phones must reach the server from anywhere; the console need not
+be public. `console.middlewares` puts middlewares of the `ingress`
+instance in front of the console, its sign-in and the whole admin API:
+
+```nix
+front.roles.entry.machines.gate.settings.middlewares.home.ipAllowList.sourceRange = [
+  "198.51.100.7/32"
+  "2001:db8:1::/56"       # both families: a browser picks one
+];
+demo.roles.server.machines.apps.settings.console.middlewares = ["home"];
+```
+
+- Open to all, as before: the devices' API and wake socket, `/files/`
+  (hosted apps), the agent's APK and `/apks/`. Everything else is closed.
+- Scripts that use the admin API must come from a listed address too.
+- When your address changes you are out until the list is deployed again;
+  a deploy goes over SSH, which this does not touch.
+- A password instead: `logins.admin = {}` on the instance and
+  `console.middlewares = ["admin"]`.
+
 ## Files for "Use a link"
 
 `apks.directory` is served at `https://<hostname>/apks/<file>`, with no

@@ -26,6 +26,7 @@ D212). Status words: `planned`, `built`, `proven`
 | --- | --- | --- |
 | `hostname` | (required) | The console's and the device API's name; enrolled devices keep it |
 | `ingress.instance`, `ingress.tag` | `null` | Which instance fronts it; exactly one of the two |
+| `console.middlewares` | `[]` | Middlewares of the instance in front of the console, its sign-in and the admin API; the devices' paths pass none (D261) |
 | `port` | `8090` | The published port of MDMesh's edge |
 | `uploadSeconds` | `1800` | How long one upload may take; the instance's `limits.timeouts.read` must allow it |
 | `apks.directory` | `null` | A directory served at `/apks/`, with no listing |
@@ -42,6 +43,12 @@ D212). Status words: `planned`, `built`, `proven`
 
 - Both at once is an evaluation error: upstream's edge takes `host` with
   a loopback port only.
+- With `console.middlewares` the site is several endpoints of one port
+  (D261): `/rest/public/agent/`, `/agent/ws/`, `/files/` and
+  `/update/agent.apk` have no middleware, everything else has them. The
+  open paths are a list, so a path nobody thought of is closed. They are
+  what the agent of the pinned release calls: read them again at an
+  update.
 - `/apks/` is a second endpoint of the same hostname, with a file server
   of its own: Traefik serves no files.
 
@@ -77,6 +84,9 @@ entry on another machine, with podman:
 | MD09 | An upload that takes longer than Traefik's default 60 s |
 | MD10 | A device's wake socket, quiet for over a minute, still delivers |
 | MD11, MD12 | A restart keeps the data; `mdmesh-reset` starts over |
+| MD14 | The console, its sign-in and the admin API answer 403 to an address not listed, with a valid session too (control: the listed one) |
+| MD15 | No spelling of a path (`..`, `%2e`, `%2f`, `;`) leads from an open path to a closed one, and no forwarded header claims an address |
+| MD16 to MD19 | A phone at such an address enrolls, checks in, downloads a hosted file, and opens its wake socket |
 | MD13 | A netif apply keeps the containers' bridge (control: without the claim it would go) |
 
 Not proven: docker as the container backend, a real device, a socket
