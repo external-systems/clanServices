@@ -1,7 +1,7 @@
 # headscale: the current contract
 
 The contract of the `headscale` service, as built in
-`services/headscale/default.nix`. Decisions D102, D121, D123 to D128 and D147 (`specs/decisions.md`).
+`services/headscale/default.nix`. Decisions D102, D121, D123 to D128, D147, D264 and D265 (`specs/decisions.md`).
 Use case UC6 (`specs/use-cases.md`): Headscale is a systemd service on a
 machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
@@ -87,7 +87,7 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 - A Cloudflare Origin CA certificate is not an option: only Cloudflare's
   proxy trusts it, and Headscale (with its DERP relay) cannot sit behind
   that proxy. Its DNS records are DNS-only.
-- Below port 1024, nixpkgs' module grants `CAP_NET_BIND_SERVICE` and
+- Below port 1024, Headscale's module grants `CAP_NET_BIND_SERVICE` and
   nothing more.
 - `nginx` (D128): Headscale's own TLS takes 443 on every address, so a
   machine with other sites lets nginx terminate TLS instead. Headscale
@@ -120,8 +120,8 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 - Every client of an instance reads one shared clan var,
   `headscale-<instance>-authkey` (prompt `authkey`, hidden, persisted):
   a reusable pre-auth key of the instance's user. The owner creates it
-  once on the server (`headscale preauthkeys create --reusable
-  --expiration 8760h --user <id>`), stores it in 1Password, and fills the
+  once on the server (`headscale auth keys create <instance>
+  --reusable --expiry 8760h`), stores it in 1Password, and fills the
   var from there (`clan vars set`, stdin).
 - `tailscaled-autoconnect` logs in with it at boot when the node is not
   logged in, and only when the key file exists: without it nixpkgs'
@@ -136,21 +136,22 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 - The instance's server is also its client with no var (D121): a
   oneshot, `headscale-<instance>-self-key`, makes a single-use key of
   the instance's user, valid one hour and carrying the node's `tags`,
-  before `tailscaled-autoconnect`.
-- Tags come from the pre-auth key only. Headscale 0.29 refuses
+  before `tailscaled-autoconnect`. A key has one owner: the
+  tags if there are any, else the user.
+- Tags come from the pre-auth key only. Headscale refuses
   `--advertise-tags` on a key join ("requested tags are invalid or not
   permitted"; found in the suite), so the service never passes it. A
-  tagged client off the server needs a key made with `--tags`. A key that waits
+  tagged client off the server needs a key made for its tags. A key that waits
   for the server to exist is never needed (AT01).
 - CI runners (GitHub Actions) join with a reusable, ephemeral key
-  tagged `ci.tag`, made by hand (`headscale preauthkeys create
-  --reusable --ephemeral --tags tag:ci --expiration 2160h --user <id>`)
+  tagged `ci.tag`, made by hand (`headscale auth keys create tag:ci
+  --reusable --ephemeral --expiry 2160h`)
   and kept as the org secret `HEADSCALE_CI_AUTHKEY`. An ephemeral node
   leaves the tailnet when it logs out or goes away (AT10).
 - Machines of another fleet (an infra clan's terranix machines) join
   with a reusable, ephemeral key of a restricted tag (D126):
-  `headscale preauthkeys create --reusable --ephemeral --tags
-  tag:infra-test --expiration 2160h --user <id>`, kept in that fleet's
+  `headscale auth keys create tag:infra-test --reusable --ephemeral
+  --expiry 2160h`, kept in that fleet's
   1Password vault. The fleet's clan runs a client-only instance
   (`loginServer`) and fills the shared var from there. Headscale deletes
   such a node after `ephemeralTimeout` offline (HS13); a machine that
@@ -269,6 +270,14 @@ timeout of 5 s:
 The CI tag and the server's own join (D121) are proven by the `attic`
 suite (`specs/attic.md` §8: AT01 to AT04, AT10).
 
+`headscale-state` (`services/headscale/tests/vm/state.nix`), clause D265:
+
+| Id | Proves |
+| --- | --- |
+| HS14 | clan-core's `borgbackup` takes the state with nothing set in this service |
+| HS15 | On a disk that lost everything, the restore brings a machine back at its address, with no new key |
+| HS16 | Only root reads the copy a backup is made from: it holds the server's private keys |
+
 Not provable in VMs (field checks of the consumer): Let's Encrypt
 issuance (`TLS-ALPN-01` and nginx's `HTTP-01` need the internet), NAT traversal, DERP across
 real networks.
@@ -301,7 +310,20 @@ suite boots a deploy over the tailnet.
   names. Off the tailnet the peer does not answer and the next network
   or `targetHost` is used.
 
-## 10. Gaps
+## 10. The state (D265)
+
+- Every node's address is in the database, `/var/lib/headscale/db.sqlite`,
+  and clients know the server by `noise_private.key`. Losing them means
+  joining every machine again, at new addresses.
+- The server declares both as `clan.core.state.headscale`. Before a
+  backup a script copies them to `/var/lib/headscale-backup` (SQLite's
+  own backup, so a running server is no problem), readable by root only; after a restore a
+  script stops Headscale, puts them back and starts it.
+- With no backup provider in the clan nothing is copied. clan-core's
+  `borgbackup` needs a client role on the machine and a destination.
+- Clients need Tailscale 1.86 or newer.
+
+## 11. Gaps
 
 - Pre-auth keys are made by hand once per key lifetime (§4).
 - An ephemeral node deleted while its machine keeps running (offline

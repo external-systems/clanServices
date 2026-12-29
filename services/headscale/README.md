@@ -89,12 +89,31 @@ The hostname's DNS points at the entry machine; 3478/udp must reach
 Make a reusable key once on the server and keep it in 1Password:
 
 ```sh
-headscale users list                       # the id of the instance's user
-headscale preauthkeys create --reusable --expiration 8760h --user <id>
+headscale auth keys create <instance> --reusable --expiry 8760h   # a node of the instance's user
+headscale auth keys create tag:<name> --reusable --expiry 8760h   # a tagged node
 ```
 
 Then fill the shared var from 1Password on a branch:
 `op read 'op://<vault>/<item>/credential' | clan vars set <client> headscale-<instance>-authkey/authkey`.
+
+## Backups
+
+Every machine's address is in the server's database. The server declares
+it as clan state, and **nothing is backed up until you turn a provider
+on**. With clan-core's `borgbackup`:
+
+```nix
+inventory.instances.borgbackup = {
+  module.name = "borgbackup";
+  module.input = "clan-core";
+  roles.client.machines.s0.settings.destinations.storagebox = {
+    repo = "user@host:/./borgbackup";
+    rsh = "ssh -p 23 -i /run/secrets/vars/borgbackup/borgbackup.ssh";
+  };
+};
+```
+
+`clan backups create|list|restore` then cover it.
 
 ## The clan network
 

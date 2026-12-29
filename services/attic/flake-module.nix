@@ -1,5 +1,6 @@
 {
   inputs,
+  self,
   lib,
   ...
 }: let
@@ -21,7 +22,7 @@ in {
     imports = [./tests/vm/default.nix];
     clan.modules = {
       attic = module;
-      headscale = ../headscale/default.nix;
+      inherit (self.clan.modules) headscale;
     };
   };
 }

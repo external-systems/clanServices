@@ -123,15 +123,16 @@ in {
 
   test_serverServesTlsItself = {
     expr = {
-      inherit (hsSettings) listen_addr tls_letsencrypt_hostname tls_letsencrypt_challenge_type;
+      inherit (hsSettings) listen_addr;
+      inherit (hsSettings.tls.acme) hostname challenge_type;
       nginx = (cfg "hs").services.nginx.enable;
       tcp = lib.elem 443 (cfg "hs").networking.firewall.allowedTCPPorts;
       stun = lib.elem 3478 (cfg "hs").networking.firewall.allowedUDPPorts;
     };
     expected = {
       listen_addr = "[::]:443";
-      tls_letsencrypt_hostname = "hs.infra.example.org";
-      tls_letsencrypt_challenge_type = "TLS-ALPN-01";
+      hostname = "hs.infra.example.org";
+      challenge_type = "TLS-ALPN-01";
       nginx = false;
       tcp = true;
       stun = true;
@@ -160,8 +161,8 @@ in {
       inherit (root) proxyPass proxyWebsockets recommendedProxySettings;
       nginx = c.services.nginx.enable;
       noBuffering = lib.hasInfix "proxy_buffering off;" root.extraConfig;
-      # nixpkgs defaults: no ACME, no certificate (Headscale serves plain HTTP)
-      tls = [s.tls_letsencrypt_hostname s.tls_cert_path];
+      # defaults: no ACME, no certificate (Headscale serves plain HTTP)
+      tls = [s.tls.acme.hostname s.tls.cert_path];
       ports = lib.sort (a: b: a < b) c.networking.firewall.allowedTCPPorts;
       limit443 = lib.hasInfix "iptables -I nixos-fw -p tcp --dport 443 -m conntrack --ctstate NEW -m hashlimit" c.networking.firewall.extraCommands;
       noCapability = !(lib.elem "CAP_NET_BIND_SERVICE" (c.systemd.services.headscale.serviceConfig.AmbientCapabilities or []));
@@ -177,7 +178,7 @@ in {
       recommendedProxySettings = true;
       nginx = true;
       noBuffering = true;
-      tls = ["" null];
+      tls = ["" ""];
       ports = [80 443];
       limit443 = true;
       noCapability = true;
@@ -194,19 +195,19 @@ in {
       route = builtins.fromJSON c.environment.etc."ingress/front/backend-headscale-tailnet.yaml".source.text;
     in {
       inherit (s) listen_addr trusted_proxies;
-      tls = [s.tls_letsencrypt_hostname s.tls_cert_path];
+      tls = [s.tls.acme.hostname s.tls.cert_path];
       open = lib.elem 443 c.networking.firewall.allowedTCPPorts;
       stun = lib.elem 3478 c.networking.firewall.allowedUDPPorts;
       limit443 = lib.hasInfix "--dport 443" c.networking.firewall.extraCommands;
       # one address for both: Headscale's own relay region is right
-      ownRegion = s.derp.server.automatically_add_embedded_derp_region or true;
+      ownRegion = s.derp.server.add_region_to_map;
       servers = lib.concatMap (service: service.loadBalancer.servers) (lib.attrValues route.http.services);
       assertions = lib.filter (lib.hasPrefix "headscale/") (failed c);
     };
     expected = {
       listen_addr = "127.0.0.1:8085";
       trusted_proxies = ["127.0.0.1/32" "::1/128"];
-      tls = ["" null];
+      tls = ["" ""];
       open = false;
       stun = true;
       limit443 = false;
@@ -319,6 +320,21 @@ in {
       stun4 = true;
       noIptables = true;
       noWarning = true;
+    };
+  };
+
+  # D265: any backup provider of clan-core finds the server's state, and
+  # a machine that only joins has none
+  test_clanState = {
+    expr = {
+      inherit ((cfg "hs").clan.core.state.headscale) folders;
+      client = (cfg "laptop").clan.core.state ? headscale;
+      jobs = lib.attrNames (cfg "hs").services.borgbackup.jobs;
+    };
+    expected = {
+      folders = ["/var/lib/headscale-backup"];
+      client = false;
+      jobs = [];
     };
   };
 
@@ -492,7 +508,7 @@ in {
     expr = {
       key = (cfg "hs").services.tailscale.authKeyFile;
       generator = (cfg "hs").clan.core.vars.generators ? headscale-tailnet-authkey;
-      tags = lib.hasInfix "--tags tag:cache" (cfg "hs").systemd.services.headscale-tailnet-self-key.script;
+      tags = lib.hasInfix "headscale auth keys create tag:cache --expiry 1h" (cfg "hs").systemd.services.headscale-tailnet-self-key.script;
       order = lib.elem "headscale-tailnet-self-key.service" (cfg "hs").systemd.services.tailscaled-autoconnect.after;
       up = lib.any (lib.hasPrefix "--advertise-tags") (cfg "hs").services.tailscale.extraUpFlags;
     };

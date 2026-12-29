@@ -4,7 +4,9 @@
   lib,
   ...
 }: let
-  module = ./default.nix;
+  module = lib.modules.importApply ./default.nix {
+    headscaleModule = inputs.org-pkgs.nixosModules.headscale_0_30;
+  };
 in {
   clan = {
     modules.headscale = module;
@@ -37,6 +39,17 @@ in {
       clan = {
         inherit (self.lib) exportInterfaces;
         modules.headscale = module;
+      };
+    };
+    # D265: clan-core's borgbackup takes and restores the server's state
+    headscale-state = {
+      imports = [./tests/vm/state.nix];
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules = {
+          headscale = module;
+          borgbackup = "${inputs.clan-core}/clanServices/borgbackup";
+        };
       };
     };
     # D212: Headscale behind an `ingress` instance on another machine

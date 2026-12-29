@@ -87,8 +87,6 @@ in {
   };
 
   testScript = ''
-    import json
-
     start_all()
 
     def addr6(machine):
@@ -115,8 +113,7 @@ in {
         other = client.succeed("curl -sf --max-time 5 https://other/ --resolve other:443:" + f"[{server_ip6}]").strip()
         fact("HN05 a second site on the same nginx answers on 443", other == "other-site", other)
 
-    uid = server.succeed("headscale users list -o json | jq -r '.[] | select(.name == \"tailnet\") | .id'").strip()
-    key = json.loads(server.succeed(f"headscale preauthkeys create --reusable --expiration 1h --user {uid} -o json"))["key"]
+    key = server.succeed("headscale auth keys create tailnet --reusable --expiry 1h").strip()
 
     with subtest("join through nginx, the tailnet in both families"):
         client.succeed(f"mkdir -p /run/headscale-test && printf %s '{key}' > ${keyFile}")
