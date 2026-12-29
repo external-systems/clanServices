@@ -201,6 +201,13 @@ in {
           order(delta, "4712", user_data("delta"))
           joined(delta, "${distro}-4712")
 
+      with subtest("a worker whose Node was deleted joins with its token again"):
+          delta.succeed("systemctl stop ${base.agentUnit or "${distro}.service"}")
+          alpha.succeed(f"{KUBECTL} delete node ${distro}-4712 --timeout=60s")
+          delta.succeed("systemctl start --no-block ${base.agentUnit or "${distro}.service"}")
+          joined(delta, "${distro}-4712")
+          delta.succeed("journalctl -b --no-pager | grep -F 'joins with its token again'")
+
       with subtest("a worker reboots after its token is gone"):
           alpha.succeed("for id in $(${distro} token list | awk 'NR > 1 {print $1}'); do ${distro} token delete $id; done")
           assert len(alpha.succeed("${distro} token list").splitlines()) <= 1

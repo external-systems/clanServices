@@ -2506,6 +2506,17 @@
           }
         ))
 
+        # D282: a worker whose Node is gone joins again
+        (lib.mkIf (modeActive && !isServer) (
+          kube.nixos.mkRejoin {
+            inherit pkgs dataDir;
+            namePrefix = "${name}-${instanceName}";
+            nodeName = nodeNameInShell;
+            runtimeUnit = distro.agentUnit;
+            apiUrl = "https://${kubeapiAddr}:${toString haproxyKubeapiPort}";
+          }
+        ))
+
         # DP-K1, DP-K10: the guard policies as files, on every node
         (lib.mkIf modeActive (
           kube.nixos.mkStaticPolicies {
