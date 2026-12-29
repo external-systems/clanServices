@@ -10,49 +10,7 @@
   };
   inherit (base) vip4 vip6;
 in {
-  inherit (base) clan;
-  nodes =
-    base.nodes
-    // {
-      client = {pkgs, ...}: {
-        imports = [base.nodes.client];
-        environment.systemPackages = [
-          (pkgs.writeShellApplication {
-            name = "hold-all";
-            runtimeInputs = [pkgs.coreutils pkgs.curl];
-            text = ''
-              rm -rf /tmp/held; mkdir /tmp/held
-              for n in $(seq 40); do
-                host=${vip4}
-                if [ $((n % 2)) = 0 ]; then host='[${vip6}]'; fi
-                curl -sN "http://$host/cgi-bin/stream" > "/tmp/held/$n" &
-              done
-              wait
-            '';
-          })
-          (pkgs.writeShellApplication {
-            name = "ask-all";
-            # A transient unit has no path of its own.
-            runtimeInputs = [pkgs.coreutils pkgs.curl];
-            text = ''
-              port=20000
-              while [ ! -e /tmp/stop ]; do
-                port=$((port + 1))
-                host=${vip4}
-                if [ $((port % 2)) = 0 ]; then host='[${vip6}]'; fi
-                (
-                  at=$(date +%s.%N | cut -c1-14)
-                  code=$(curl -s -m 2 --local-port "$port" -o /dev/null -w '%{http_code}' "http://$host/cgi-bin/ip" || true)
-                  echo "$at $port $code" >> /tmp/answers
-                ) &
-                sleep 0.2
-              done
-              wait
-            '';
-          })
-        ];
-      };
-    };
+  inherit (base) clan nodes;
   testScript =
     base.script
     + ''
@@ -65,33 +23,9 @@ in {
               for command in commands:
                   print(f"--- {machine.name}: {command}\n{machine.execute(command + ' 2>&1')[1]}")
 
-      def ask(address, count):
-          """The client asks `count` times: how often it was answered, and
-          the addresses the pods saw."""
-          host = f"[{address}]" if ":" in address else address
-          out = client.succeed(f"for i in $(seq {count}); do curl -s -m 3 http://{host}/cgi-bin/ip || echo failed; done").split()
-          return [line.strip("[]").removeprefix("::ffff:") for line in out]
-
       def record(machine):
           """Record what this machine sees of the public addresses."""
           machine.succeed("rm -f /tmp/asked; (timeout 900 tcpdump -lntti any -s 160 'port 80 or port 8080 or ip6 proto 4 or ip6 proto 41 or icmp' > /tmp/asked 2>/dev/null &)")
-
-      def now():
-          return float(client.succeed("date +%s.%N"))
-
-      def start_asking():
-          """Five requests a second, both families in turn, none waits for
-          another. Each has a port of its own, so it can be followed."""
-          client.succeed("rm -f /tmp/stop /tmp/answers; touch /tmp/answers; systemd-run --unit=asking --collect ask-all")
-
-      def stop_asking(what):
-          """The requests that failed: [(when, port)]."""
-          client.succeed("touch /tmp/stop; sleep 4")
-          lines = [line.split() for line in client.succeed("sort /tmp/answers").splitlines()]
-          failed = [(float(line[0]), line[1]) for line in lines if line[2] != "200"]
-          print(f"{what}: {len(failed)} of {len(lines)} requests failed: {failed[:40]}")
-          assert len(lines) > 20, lines
-          return failed
 
       def follow(failed):
           """Where a few failed requests ended."""
@@ -105,22 +39,6 @@ in {
               follow(late)
               state()
           assert not late, f"failed outside the {seconds} s after {start}: {late}"
-
-      def held():
-          """The long connections: {number: (pod, seconds it has run)}."""
-          found = {}
-          for line in client.succeed("cd /tmp/held; for n in *; do echo $n $(head -1 $n) $(tail -1 $n); done").splitlines():
-              parts = line.split()
-              if len(parts) == 3 and parts[2].isdigit():
-                  found[parts[0]] = (parts[1], int(parts[2]))
-          return found
-
-      def broken():
-          """The long connections that no longer run."""
-          before = held()
-          client.succeed("sleep 8")
-          after = held()
-          return {number for number, (_, at) in before.items() if after[number][1] < at + 5}
 
       with subtest("the entry learns every node"):
           try:

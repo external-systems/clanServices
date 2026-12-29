@@ -505,6 +505,15 @@
     # (lib/public-entry, specs/tailnet-services.md §6).
     publicEntry = import ../public-entry {inherit lib;};
     servesPublic = onTailnet && publicBgpPools != [];
+    # the nodes that are entries too: their uplink is no Cilium device
+    entryMembers =
+      builtins.filter (member:
+        kube.devices.edgeUplinks {
+          inherit clanLib exports;
+          members = [member];
+        }
+        != [])
+      members;
     publicBlocks = lib.concatMap (pool: dp.effectivePools.${pool}.blocks) publicBgpPools;
     bgpBundle =
       if onTailnet
@@ -1075,7 +1084,7 @@
           interfaces = lib.unique (
             lib.subtractLists (edgeUplinks ++ siteKernelLinks) (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))
             ++ extraDevices
-            ++ lib.optionals servesPublic ([publicEntry.constants.tunnel] ++ publicEntry.constants.replyLinks)
+            ++ lib.optionals servesPublic ([publicEntry.constants.tunnel publicEntry.constants.selfCiliumLink] ++ publicEntry.constants.replyLinks)
           );
           directRoutingDevice =
             if ownTransport != null
@@ -1817,7 +1826,9 @@
                     inherit clanLib exports;
                     machineName = machine.name;
                   }
-                  != [];
+                  != []
+                  # an entry names its uplink itself
+                  || lib.elem machine.name entryMembers;
                 message = "${name}/${instanceName}: the uplink of '${machine.name}' is not known, so its pods would reach nothing outside the cluster: declare the link of its default route with the service netif (a gateway, DHCP or router advertisements)";
               }
             ]
@@ -2083,9 +2094,11 @@
           # outside sender is taken for a member, a pod or a fabric
           # origin (DP-S1). The kube guard table is verified (DP-H3).
           clanServices.publicEntry = lib.mkIf servesPublic {
-            role = "node";
+            name = instanceName;
+            node = true;
             pools = publicBlocks;
-            peerTags = [(publicEntry.tag instanceName)];
+            podRanges = [resolvedCidrs.podCIDRv4 resolvedCidrs.podCIDRv6];
+            entryTag = publicEntry.tag instanceName;
             ciliumAsn = dp.bgpBundle.asns.cilium;
             tailnetMtu = ownTransport.linkMtu;
           };

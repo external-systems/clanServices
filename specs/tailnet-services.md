@@ -141,7 +141,7 @@ The shape is the one that ran on servers.
 |---|---|---|
 | Request | one multipoint `ip6tnl`, ECMP from FRR over IPv6 next hops | arrives on the point-to-point device of its entry |
 | Reply | arrives on that device | one point-to-point `ip6tnl` per entry, 8 at most; the pods' MTU is 16 below it |
-| Own pods | a veth pair, one end a Cilium device | |
+| Own pods | a veth pair, one end a Cilium device: their answers and their way out, behind the uplink's address | by the uplink |
 | Cilium devices | not the uplink | the uplink too |
 | BGP | listen range on the tailnet range | sessions to the found entries |
 
@@ -275,9 +275,10 @@ what it replaces.
    (D272, D273). Suites: `k3s-tailnet-join`, `-hostile`, `-ha`.
 5. **`edge`:** entry, reply path, flow keeper, `floating-ip`. Suites: spread,
    client address, a worker and an entry die, long connections, hostile.
-   **Built for an entry that is no node of its cluster** (D274, D275). Suites:
-   `k3s-tailnet-entry`, `-entry-hostile`. Still to build: an entry that is a
-   node, several entries, `floating-ip`.
+   **Built** (D274, D275), also for entries that are nodes and for several of
+   them (D277, D278). Suites: `k3s-tailnet-entry`, `-entry-hostile`,
+   `-entry-node`, `-entry-node-hostile`. Still to build: `floating-ip`, which
+   tells the entries who holds the addresses.
 6. **Elastic workers:** image, user data, clean-up. Suite: joins and leaves under
    load with no change on any other machine. **This is the promise of §1.2.**
 7. **Move the consumer's cluster.** Its machines are reinstalled, not migrated.

@@ -11,6 +11,8 @@
   # false: the clients ask MagicDNS for every name (headscale's default).
   # true: only for the tailnet's, and the uplink names a DNS server
   splitDns ? false,
+  # nodes whose uplink has a name of its own, for it is no Cilium device
+  ownUplink ? [],
 }: let
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   certs = pkgs:
@@ -57,6 +59,10 @@
   everyone = lib.sort builtins.lessThan (["head"] ++ servers ++ workers ++ guests ++ outsiders);
   # the test driver's own addresses: by the order of the names
   number = name: toString (1 + lib.lists.findFirstIndex (other: other == name) null everyone);
+  uplinkOf = name:
+    if lib.elem name ownUplink
+    then "public"
+    else "wan";
   # the DNS server of the outside, on `head`
   dnsServer = "192.168.1.${number "head"}";
 in {
@@ -94,8 +100,18 @@ in {
           module.name = "netif";
           module.input = "self";
           roles.default.machines = lib.genAttrs (servers ++ workers) (name: {
-            settings.links.wan = {
-              interface = "eth1";
+            # `match` renames the link to its key here
+            settings.links.${uplinkOf name} = {
+              ${
+                if lib.elem name ownUplink
+                then "match"
+                else null
+              }.mac = "52:54:00:12:01:0${number name}";
+              ${
+                if lib.elem name ownUplink
+                then null
+                else "interface"
+              } = "eth1";
               static = {
                 ipv4 = ["192.168.1.${number name}/24"];
                 ipv6 = ["2001:db8:1::${number name}/64"];

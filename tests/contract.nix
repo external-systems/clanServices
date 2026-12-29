@@ -66,6 +66,9 @@
     "lib/kube-cluster/tests/vm/tailnet-entry-hostile.nix" = {
       "D275" = ["EH00" "EH01" "EH02" "EH03" "EH04" "EH05" "EH06" "EH07"];
     };
+    "lib/kube-cluster/tests/vm/tailnet-entry-node-hostile.nix" = {
+      "D278" = ["EN00" "EN01" "EN02" "EN03" "EN04" "EN05" "EN06" "EN07" "EN08"];
+    };
     "lib/kube-cluster/tests/vm/tailnet-ha.nix" = {
       "D272" = ["KA01" "KA02" "KA03" "KA04"];
     };
