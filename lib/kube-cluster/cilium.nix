@@ -125,6 +125,9 @@ in {
     # on no other address of a `devices` link. Empty: Cilium's default
     # (the first address of every device).
     nodeAddresses ? [],
+    # On the tailnet no node address is known: its ranges instead, so a
+    # NodePort never answers on an uplink's address.
+    nodePortRanges ? [],
     # The operator hands out pod CIDRs and LoadBalancer addresses: two
     # replicas (leader election) once the cluster has two nodes, so one
     # node down does not stop it (specs/gateway.md §16.3).
@@ -149,7 +152,7 @@ in {
         # on every `devices` link. Limit it to the node addresses.
         nodePort = {
           inherit (transportFacts) directRoutingDevice;
-          addresses = map hostCidr nodeAddresses;
+          addresses = map hostCidr nodeAddresses ++ nodePortRanges;
         };
         MTU = transportFacts.mtu;
         operator.replicas =
@@ -165,7 +168,7 @@ in {
       inherit merged transportFacts;
       inherit (settings.network) nativeRoutingCIDRv4 nativeRoutingCIDRv6;
       maxConnectedClusters = settings.mesh.maxConnectedClusters;
-      nodePortAddresses = map hostCidr nodeAddresses;
+      nodePortAddresses = map hostCidr nodeAddresses ++ nodePortRanges;
     };
   in
     if bad != ""

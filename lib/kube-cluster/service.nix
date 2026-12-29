@@ -1071,6 +1071,7 @@
         };
         k8sServiceHost = kubeapiAddr;
         k8sServicePort = haproxyKubeapiPort;
+        nodePortRanges = lib.optionals onTailnet (lib.attrValues kube.tailnet.ranges);
         # D69: NodePorts answer on the members' node addresses only.
         nodeAddresses = lib.concatMap (
           name: let
@@ -1785,6 +1786,19 @@
               {
                 assertion = !onTailnet || distro.tailnet or false;
                 message = "${name}/${instanceName}: network.tailnet is not built for ${distro.displayName} yet (specs/tailnet-services.md §11, step 9); use k3s";
+              }
+              # Cilium hides a pod behind its node only on a `devices` link:
+              # by an unknown uplink its packets leave with the pod's
+              # address, and no answer comes back
+              {
+                assertion =
+                  !onTailnet
+                  || kube.devices.uplinks {
+                    inherit clanLib exports;
+                    machineName = machine.name;
+                  }
+                  != [];
+                message = "${name}/${instanceName}: the uplink of '${machine.name}' is not known, so its pods would reach nothing outside the cluster: declare the link of its default route with the service netif (a gateway, DHCP or router advertisements)";
               }
             ]
             # D166: the mesh group is a site cluster's; a fabric is its

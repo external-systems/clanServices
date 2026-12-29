@@ -51,9 +51,17 @@ in {
         fact("KA02 pods on the others reach each other", got == web["beta"][1], got)
 
     with subtest("it comes back"):
+        # first the cluster calls the node lost
+        beta.wait_until_succeeds(f"{KUBECTL} get node alpha -o jsonpath='{{.status.conditions[?(@.type==\"Ready\")].status}}' | grep -v True", timeout=180)
         alpha.start()
-        beta.wait_until_succeeds(f"{KUBECTL} get node alpha -o jsonpath='{{.status.conditions[?(@.type==\"Ready\")].status}}' | grep -v True", timeout=120)
         ready(beta, ["alpha", "beta", "gamma", "delta"])
+        # its pods too, after a power cut
+        code, _ = beta.execute(f"{KUBECTL} rollout status daemonset/web --timeout=180s", timeout=200)
+        if code != 0:
+            print(beta.succeed(f"{KUBECTL} describe pods -l app=web --field-selector spec.nodeName=alpha"))
+            print(beta.execute(f"{KUBECTL} logs --previous --tail=20 $({KUBECTL} get pods -l app=web --field-selector spec.nodeName=alpha -o name)")[1])
+            print(alpha.execute("find /var/lib/rancher -path '*snapshots*' -name busybox -exec ls -l {} + | head")[1])
+        fact("KA03 its pods run again", code == 0, "daemonset/web")
         control("KA03 it is back at its address and Ready", alpha.succeed("tailscale ip").split() == at["alpha"], f"{at['alpha']}")
         members = beta.succeed(f"{KUBECTL} get nodes -o name").split()
         same = alpha.succeed(f"{KUBECTL} get configmap after-the-loss -o jsonpath='{{.data.a}}'").strip()

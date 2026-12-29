@@ -897,7 +897,7 @@ in {
             message = "headscale/${instanceName}: relay '${machine.name}': tls.mode = \"files\" needs tls.certFile and tls.keyFile";
           }
           {
-            assertion = !(roles.server.machines ? ${machine.name});
+            assertion = !((roles.server.machines or {}) ? ${machine.name});
             message = "headscale/${instanceName}: '${machine.name}' is the server; a relay is another machine, so that it outlives this one";
           }
         ];
@@ -1153,7 +1153,7 @@ in {
         ];
         # The instance's server joins its own tailnet with a key it makes
         # itself: no var, no prompt, no key that waits for the server.
-        onServer = roles.server.machines ? ${machine.name};
+        onServer = (roles.server.machines or {}) ? ${machine.name};
         selfKey = settings.authKeyFile == null && onServer;
         tags = lib.unique (settings.tags ++ askedTagsOf exports machine.name);
         keyVar =

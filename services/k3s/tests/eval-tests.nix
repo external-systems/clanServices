@@ -26,17 +26,9 @@
     clanLib.clan {
       self = {};
       directory = ./fixtures;
-      # D71 reads the members' netif and router exports
-      exportInterfaces =
-        exportInterfaces
-        // {
-          netif = ../../netif/netif-interface.nix;
-          router = ../../router/router-interface.nix;
-          ingress = ../../ingress/ingress-interface.nix;
-          # the README quick start rides a routed-fabric instance
-          # a router's fabric zones (SPEC.md D77, D79)
-          fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
-        };
+      # every interface of this repo: D71 reads the members' netif and
+      # router exports, the tailnet its clients'
+      exportInterfaces = exportInterfaces // import ../../../lib/export-interfaces.nix;
       # Fleet-wide kube-cluster assertions (§6.2) as clan.checks — enforced
       # by clanLib.clan's checkConfig.
       imports = [kube.fleetChecksModule];
@@ -45,7 +37,7 @@
         fake-ingress = fakeIngressModule;
         k3s = k3sModule;
         modes = ../../modes/default.nix;
-        inherit (self.clan.modules) netif router routed-fabric;
+        inherit (self.clan.modules) headscale netif router routed-fabric;
       };
       machines = machineConfigs;
       inherit inventory;
@@ -2040,6 +2032,61 @@ in {
       hostPrefixes = true;
       alpha = true;
       perMember = true;
+    };
+  };
+
+  # specs/tailnet-services.md §5, D272: the uplink from netif is a Cilium
+  # device, or a pod's packets leave with the pod's address. A NodePort
+  # answers on the tailnet only, and an unknown uplink is refused.
+  test_tailnetUplink = let
+    configOf = uplink:
+      (mkEvaled {
+        instances =
+          {
+            net = {
+              module.name = "headscale";
+              module.input = "self";
+              roles.client = {
+                settings.loginServer = "https://hs.test";
+                machines.alpha = {};
+              };
+            };
+            k3s = {
+              module.name = "k3s";
+              module.input = "self";
+              roles.server = {
+                settings.network.tailnet = "net";
+                machines.alpha.settings.clusterInit = true;
+              };
+            };
+          }
+          // lib.optionalAttrs uplink {
+            wan = {
+              module.name = "netif";
+              module.input = "self";
+              roles.default.machines.alpha.settings.links.wan = {
+                interface = "eth7";
+                static.ipv4 = ["192.0.2.2/24"];
+                gateway.ipv4 = "192.0.2.1";
+              };
+            };
+          };
+      }).config.nixosConfigurations.alpha.config;
+    known = configOf true;
+    filter = known.clanServices.guards.sourceFilter;
+    unknown = "the uplink of 'alpha' is not known";
+  in {
+    expr = {
+      filtered = filter.links;
+      inside = lib.all (range: lib.elem range filter.deny) ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
+      refusedWithout = failedAssertion (configOf false) unknown;
+      acceptedWith = failedAssertion known unknown;
+    };
+    expected = {
+      filtered = ["eth7"];
+      inside = true;
+      refusedWithout = true;
+      acceptedWith = false;
     };
   };
 

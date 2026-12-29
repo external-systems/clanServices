@@ -51,13 +51,16 @@
     cilium.id = 1;
   };
   machines = names: lib.genAttrs names (_: {});
+  everyone = lib.sort builtins.lessThan (["head"] ++ servers ++ workers ++ guests ++ outsiders);
+  # the test driver's own addresses: by the order of the names
+  number = name: toString (1 + lib.lists.findFirstIndex (other: other == name) null everyone);
 in {
   clan = {
     directory = ./.;
     test.useContainers = false;
     inventory = {
       meta.domain = "test.clan";
-      machines = machines (["head"] ++ servers ++ workers ++ guests ++ outsiders);
+      machines = machines everyone;
       instances = {
         tailnet = {
           module.name = "headscale";
@@ -78,6 +81,26 @@ in {
               machines = machines (servers ++ workers ++ guests);
             };
           };
+        };
+        # the uplink of the nodes. Its gateway routes nothing: the outside
+        # of these suites is the same link.
+        uplink = {
+          module.name = "netif";
+          module.input = "self";
+          roles.default.machines = lib.genAttrs (servers ++ workers) (name: {
+            settings.links.wan = {
+              interface = "eth1";
+              static = {
+                ipv4 = ["192.168.1.${number name}/24"];
+                ipv6 = ["2001:db8:1::${number name}/64"];
+              };
+              gateway = {
+                ipv4 = "192.168.1.${number "head"}";
+                ipv6 = "2001:db8:1::${number "head"}";
+              };
+              ra = false;
+            };
+          });
         };
         ${distro} = {
           module.name = distro;

@@ -52,11 +52,11 @@ in rec {
     # A cluster on the clan's tailnet (specs/tailnet-services.md §5):
     # addresses found at run time, and a tailnet machine that is no member.
     k3s-tailnet-join = {
-      imports = [./tests/vm/tailnet-join.nix];
+      imports = [(import ./tests/vm/tailnet-join.nix {inherit lib;})];
       clan =
         clan
         // {
-          modules = clan.modules // {inherit (self.clan.modules) headscale;};
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
           inherit (self.lib) exportInterfaces;
         };
     };
@@ -66,7 +66,7 @@ in rec {
       clan =
         clan
         // {
-          modules = clan.modules // {inherit (self.clan.modules) headscale;};
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
           inherit (self.lib) exportInterfaces;
         };
     };
@@ -76,7 +76,7 @@ in rec {
       clan =
         clan
         // {
-          modules = clan.modules // {inherit (self.clan.modules) headscale;};
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
           inherit (self.lib) exportInterfaces;
         };
     };

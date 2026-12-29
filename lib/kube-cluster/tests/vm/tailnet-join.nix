@@ -6,142 +6,21 @@
 #   alpha    the server
 #   beta     a worker
 #   guest    on the same tailnet, no member of the cluster
-{distro}: let
+{
+  lib,
+  distro,
+}: let
+  base = import ./tailnet-base.nix {
+    inherit lib distro;
+    servers = ["alpha"];
+    workers = ["beta"];
+    guests = ["guest"];
+  };
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
-  certs = pkgs:
-    pkgs.runCommand "tailnet-join-certs" {nativeBuildInputs = [pkgs.openssl];} ''
-      openssl req -x509 -newkey rsa:2048 -sha256 -days 365 -nodes \
-        -out cert.pem -keyout key.pem -subj '/CN=head' \
-        -addext "subjectAltName=DNS:head"
-      mkdir -p $out
-      cp key.pem cert.pem $out
-    '';
   keyFile = "/var/lib/headscale-test/authkey";
-  # answers with the address it sees
-  web = builtins.toJSON {
-    apiVersion = "apps/v1";
-    kind = "DaemonSet";
-    metadata = {
-      name = "web";
-      namespace = "default";
-    };
-    spec = {
-      selector.matchLabels.app = "web";
-      template = {
-        metadata.labels.app = "web";
-        spec = {
-          tolerations = [{operator = "Exists";}];
-          terminationGracePeriodSeconds = 1;
-          containers = [
-            {
-              name = "web";
-              image = "busybox:1.36.1";
-              imagePullPolicy = "IfNotPresent";
-              command = ["sh" "-c" "mkdir -p /tmp/cgi-bin && printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho $REMOTE_ADDR\\n' > /tmp/cgi-bin/ip && chmod +x /tmp/cgi-bin/ip && exec httpd -f -p 8080 -h /tmp"];
-            }
-          ];
-        };
-      };
-    };
-  };
-  clusterSettings = {
-    network.tailnet = "tailnet";
-    cilium.id = 1;
-  };
 in {
   name = "${distro}-tailnet-join";
-
-  clan = {
-    directory = ./.;
-    test.useContainers = false;
-    inventory = {
-      meta.domain = "test.clan";
-      machines = {
-        head = {};
-        alpha = {};
-        beta = {};
-        guest = {};
-      };
-      instances = {
-        tailnet = {
-          module.name = "headscale";
-          module.input = "self";
-          roles = {
-            server.machines.head.settings = {
-              serverUrl = "https://head";
-              baseDomain = "tail.test";
-              overrideLocalDns = false;
-              tls = {
-                mode = "files";
-                certFile = "/etc/headscale-test/cert.pem";
-                keyFile = "/etc/headscale-test/key.pem";
-              };
-            };
-            client = {
-              settings.authKeyFile = keyFile;
-              machines = {
-                alpha = {};
-                beta = {};
-                guest = {};
-              };
-            };
-          };
-        };
-        ${distro} = {
-          module.name = distro;
-          module.input = "self";
-          roles = {
-            server = {
-              settings = clusterSettings;
-              machines.alpha.settings.clusterInit = true;
-            };
-            agent = {
-              settings = clusterSettings;
-              machines.beta = {};
-            };
-          };
-        };
-      };
-    };
-  };
-
-  nodes = let
-    trust = {pkgs, ...}: {
-      security.pki.certificateFiles = ["${certs pkgs}/cert.pem"];
-      environment.systemPackages = [pkgs.jq];
-    };
-    node = {pkgs, ...}: {
-      imports = [trust];
-      virtualisation = {
-        cores = 2;
-        memorySize = 3584;
-        diskSize = 8192;
-      };
-      environment = {
-        systemPackages = [pkgs.kubectl];
-        etc."tailnet-join/web.json".text = web;
-      };
-      services.${distro}.images = [
-        (pkgs.dockerTools.pullImage {
-          imageName = "busybox";
-          imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
-          hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
-          finalImageTag = "1.36.1";
-        })
-      ];
-    };
-  in {
-    head = {pkgs, ...}: {
-      imports = [trust];
-      environment.etc = {
-        "headscale-test/cert.pem".source = "${certs pkgs}/cert.pem";
-        "headscale-test/key.pem".source = "${certs pkgs}/key.pem";
-      };
-    };
-    alpha = node;
-    beta = node;
-    guest = trust;
-  };
+  inherit (base) clan nodes;
 
   testScript = ''
     import json
@@ -230,7 +109,7 @@ in {
     with subtest("pods across nodes"):
         for machine in [alpha, beta]:
             machine.wait_until_succeeds("test -s /var/lib/${distro}-${distro}-pod-routes/blocks.json", timeout=120)
-        alpha.succeed(f"{KUBECTL} apply -f /etc/tailnet-join/web.json")
+        alpha.succeed(f"{KUBECTL} apply -f /etc/tailnet/web.json")
         alpha.wait_until_succeeds(f"{KUBECTL} rollout status daemonset/web --timeout=20s", timeout=400)
         web = pods()
         assert sorted(web) == ["alpha", "beta"], f"{web}"
