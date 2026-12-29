@@ -166,7 +166,8 @@ ssh <headscale server> headscale-tailnet-key worker-image \
   the entry hears a moment later that the pod stops, and sends to it until
   then. Without the pause a request can get lost.
 - **On shutdown** it moves its pods away first, for `elastic.drainTimeout`
-  seconds at most (600), and respects a PodDisruptionBudget. A provider
+  seconds at most (600), and respects a PodDisruptionBudget: an app with
+  one keeps running, also when all its pods are on that worker. A provider
   that cuts the power sooner wins.
 - **When it is gone**, a server deletes its Node after
   `elastic.nodeTimeout` seconds (600), and Headscale forgets it after
