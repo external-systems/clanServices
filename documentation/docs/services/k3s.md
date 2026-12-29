@@ -145,7 +145,10 @@ ssh <headscale server> headscale-tailnet-key worker-image \
   that cuts the power sooner wins.
 - **When it is gone**, a server deletes its Node after
   `elastic.nodeTimeout` seconds (600), and Headscale forgets it after
-  `ephemeralTimeout`.
+  `ephemeralTimeout`. After a crash that time starts up to 16 minutes
+  late: a dead machine closes no connection, and the kernel of the
+  Headscale server waits that long. It then only stays in the list; its
+  routes went within a second.
 
 The suite `k3s-tailnet-elastic` proves it.
 

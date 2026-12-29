@@ -82,6 +82,13 @@ in {
   nodes =
     base.nodes
     // {
+      # A machine that dies closes nothing: Headscale counts it as offline
+      # once the kernel gives up on its connection, by default after some
+      # 16 minutes. Here after about 100 s, so the suite sees the end of it.
+      head = {
+        imports = [base.nodes.head];
+        boot.kernel.sysctl."net.ipv4.tcp_retries2" = 8;
+      };
       alpha.imports = [base.nodes.alpha {environment.etc."tailnet/app.json".text = app;}];
       client = {pkgs, ...}: {
         imports = [base.nodes.client];
@@ -245,7 +252,7 @@ in {
           client.succeed("sleep 20")
           late = [item for item in stop_asking("a worker dies") if not died - 2.5 <= item[0] <= died + 3]
           assert not late, late
-          gone("${distro}-4712", 300)
+          gone("${distro}-4712", 420)
           assert sorted(nodes()) == ["node/alpha", "node/beta"], nodes()
       print("TAILNET_ELASTIC_OK")
     '';

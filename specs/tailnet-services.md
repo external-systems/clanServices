@@ -223,7 +223,8 @@ The promises stay; what keeps them changes.
 6. On shutdown it is cordoned and drained (R3-4), withdraws its routes, waits,
    and stops. Shown without the drain: 0 lost.
 7. When it dies: BFD removes its routes in under a second. Headscale forgets it
-   after `ephemeralTimeout`. A timer on the servers deletes its Node object (R3-1, D280).
+   after `ephemeralTimeout`, which starts once the kernel gives up on the dead
+   machine's connection (16 minutes at most). A timer on the servers deletes its Node object (R3-1, D280).
 
 **Its secrets.** User data stays readable from the machine for as long as it
 lives. So:
