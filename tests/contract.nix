@@ -61,9 +61,10 @@
     };
     "lib/kube-cluster/tests/vm/tailnet-hostile.nix" = {
       "D273" = ["KH01" "KH02" "KH03" "KH04" "KH05" "KH06" "KH07" "KH08"];
+      "D272" = ["KH09"];
     };
     "lib/kube-cluster/tests/vm/tailnet-ha.nix" = {
-      "D272" = ["KA01" "KA02" "KA03"];
+      "D272" = ["KA01" "KA02" "KA03" "KA04"];
     };
     "lib/kube-cluster/tests/vm/native-hostile-lan.nix" = {
       "D178" = ["NS01" "NS02" "NS03" "NS04" "NS05" "NS06" "NS07" "NS08" "NS09" "NS10"];

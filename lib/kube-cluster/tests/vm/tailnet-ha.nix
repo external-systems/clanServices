@@ -50,6 +50,9 @@ in {
         got = seen(beta, web["beta"][0], web["delta"][1])
         fact("KA02 pods on the others reach each other", got == web["beta"][1], got)
 
+        wrong = names_unresolved(beta, {node: pod for node, pod in web.items() if node != "alpha"})
+        fact("KA04 names resolve with a server lost", wrong == [], f"{wrong}")
+
     with subtest("it comes back"):
         # first the cluster calls the node lost
         beta.wait_until_succeeds(f"{KUBECTL} get node alpha -o jsonpath='{{.status.conditions[?(@.type==\"Ready\")].status}}' | grep -v True", timeout=180)

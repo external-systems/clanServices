@@ -87,16 +87,9 @@ in {
             verdict(f"KT06 the guest does not reach the pod at {address}, also with the routes accepted", not opens(guest, address, 8080), "closed")
 
     with subtest("the cluster's DNS"):
-        code, _ = alpha.execute(f"{KUBECTL} -n kube-system rollout status deployment/coredns --timeout=120s", timeout=140)
-        if code != 0:
-            print(alpha.execute(f"{KUBECTL} -n kube-system get pods -o wide; {KUBECTL} -n kube-system describe pods -l k8s-app=kube-dns | tail -40")[1])
-            print(alpha.execute(f"for pod in $({KUBECTL} -n kube-system get pods -o name | grep coredns); do {KUBECTL} -n kube-system logs --previous --tail=15 $pod; done 2>&1")[1])
-            for machine in [alpha, beta]:
-                print(machine.execute("cat /run/systemd/resolve/resolv.conf; resolvectl status")[1])
-        fact("KT08 CoreDNS runs on both nodes", code == 0, "deployment/coredns")
-        for name in ["alpha", "beta"]:
-            code, out = alpha.execute(f"{KUBECTL} exec {web[name][0]} -- nslookup kubernetes.default.svc.cluster.local 2>&1")
-            fact(f"KT08 the pod on {name} resolves a name of the cluster", code == 0, out.strip()[-120:])
+        # every name goes to MagicDNS here, headscale's default
+        wrong = names_unresolved(alpha, web)
+        fact("KT08 the pods resolve names by MagicDNS", wrong == [], f"{wrong}")
 
     with subtest("a worker boots while the API is down"):
         block = json.loads(beta.succeed("cat /var/lib/${distro}-${distro}-pod-routes/blocks.json"))

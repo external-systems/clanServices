@@ -17,6 +17,7 @@
     workers = ["beta" "gamma"];
     guests = ["guest"];
     outsiders = ["mallory"];
+    splitDns = true;
   };
 in {
   name = "${distro}-tailnet-hostile";
@@ -108,6 +109,10 @@ in {
             control(f"KH05 the pod reaches the API at {address}", pod_opens(address, 6443), "open")
             verdict(f"KH05 the pod does not reach etcd at {address}", not pod_opens(address, 2379), "closed")
             verdict(f"KH05 the pod does not reach the kubelet at {address}", not pod_opens(address, 10250), "closed")
+
+    with subtest("names, with a DNS server on the uplink"):
+        wrong = names_unresolved(alpha, web)
+        fact("KH09 the pods resolve names by the uplink's DNS server", wrong == [], f"{wrong}")
 
     with subtest("a NodePort"):
         code, out = alpha.execute(f"{KUBECTL} create service clusterip probe --tcp=8080:8080 2>&1 && {KUBECTL} delete service probe 2>&1")

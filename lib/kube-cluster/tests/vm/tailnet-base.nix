@@ -8,6 +8,9 @@
   workers,
   guests ? [],
   outsiders ? [],
+  # false: the clients ask MagicDNS for every name (headscale's default).
+  # true: only for the tailnet's, and the uplink names a DNS server
+  splitDns ? false,
 }: let
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   certs = pkgs:
@@ -54,6 +57,8 @@
   everyone = lib.sort builtins.lessThan (["head"] ++ servers ++ workers ++ guests ++ outsiders);
   # the test driver's own addresses: by the order of the names
   number = name: toString (1 + lib.lists.findFirstIndex (other: other == name) null everyone);
+  # the DNS server of the outside, on `head`
+  dnsServer = "192.168.1.${number "head"}";
 in {
   clan = {
     directory = ./.;
@@ -69,7 +74,8 @@ in {
             server.machines.head.settings = {
               serverUrl = "https://head";
               baseDomain = "tail.test";
-              overrideLocalDns = false;
+              overrideLocalDns = !splitDns;
+              nameservers = [dnsServer];
               tls = {
                 mode = "files";
                 certFile = "/etc/headscale-test/cert.pem";
@@ -99,6 +105,7 @@ in {
                 ipv6 = "2001:db8:1::${number "head"}";
               };
               ra = false;
+              nameservers = lib.optional splitDns dnsServer;
             };
           });
         };
@@ -149,6 +156,20 @@ in {
     {
       head = {pkgs, ...}: {
         imports = [trust];
+        # beside resolved's own listener on 127.0.0.53
+        services.dnsmasq = {
+          enable = true;
+          resolveLocalQueries = false;
+          settings = {
+            interface = "eth1";
+            except-interface = "lo";
+            bind-interfaces = true;
+            no-resolv = true;
+            address = ["/outside.example/192.0.2.53" "/outside.example/2001:db8:53::53"];
+          };
+        };
+        networking.firewall.allowedUDPPorts = [53];
+        networking.firewall.allowedTCPPorts = [53];
         environment.etc = {
           "headscale-test/cert.pem".source = "${certs pkgs}/cert.pem";
           "headscale-test/key.pem".source = "${certs pkgs}/key.pem";
@@ -217,6 +238,23 @@ in {
         """The address the pod at `address` sees when the pod `source` asks."""
         host = f"[{address}]" if ":" in address else address
         return api.succeed(f"for i in $(seq {tries}); do {KUBECTL} exec {source} -- wget -q -T 4 -O - http://{host}:8080/cgi-bin/ip && exit 0; sleep 2; done; exit 1", timeout=400).strip().strip("[]").removeprefix("::ffff:")
+
+    def names_unresolved(api, web):
+        """CoreDNS runs, and a pod on every node resolves a name of the
+        cluster and one of the outside. Returns what does not work."""
+        wrong = []
+        code, _ = api.execute(f"{KUBECTL} -n kube-system rollout status deployment/coredns --timeout=180s", timeout=200)
+        if code != 0:
+            print(api.execute(f"{KUBECTL} -n kube-system describe pods -l k8s-app=kube-dns | tail -40; for pod in $({KUBECTL} -n kube-system get pods -o name | grep coredns); do {KUBECTL} -n kube-system logs --previous --tail=15 $pod; done 2>&1")[1])
+            print(api.execute("cat /run/systemd/resolve/resolv.conf; resolvectl status")[1])
+            wrong.append("CoreDNS does not run")
+        for node, pod in sorted(web.items()):
+            for name, answer in [("kubernetes.default.svc.cluster.local", ".1"), ("outside.example", "192.0.2.53")]:
+                code, out = api.execute(f"for i in $(seq 10); do {KUBECTL} exec {pod[0]} -- nslookup {name} 2>&1 | grep -A9 {name} && exit 0; sleep 2; done; exit 1", timeout=120)
+                print(f"{node} asks for {name}: {out}")
+                if code != 0 or answer not in out:
+                    wrong.append(f"{node}: {name}")
+        return wrong
 
     def start_web(api):
         api.succeed(f"{KUBECTL} apply -f /etc/tailnet/web.json")
