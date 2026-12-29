@@ -42,6 +42,8 @@
   location ? false,
   # the Local API here also bans who is on CrowdSec's community blocklist
   community ? false,
+  # and reports whom its rules caught there
+  share ? false,
   rulesFor,
   # [{machine, instance}]: the Traefiks whose plugin reads the Local API
   # here, and this machine's own; and the name of a plugin's key
@@ -151,9 +153,48 @@
     ];
   };
 
+  # The scenarios as the hub's own items: with their entries of the hub's
+  # index the engine finds each file's hash and version, and puts them
+  # into a report. A report without them does not count as one of an
+  # unmodified rule (D263). Parsers need none of it and stay local files.
+  hub =
+    pkgs.runCommand "ingress-crowdsec-hub" {
+      nativeBuildInputs = [pkgs.jq];
+      strictDeps = true;
+    } ''
+      mkdir -p $out/items/scenarios
+      names="$PWD/names"
+      cd ${rules.src}/scenarios
+      for file in */*.y*ml; do
+        name="''${file%.*}"
+        used="${rules}/config/scenarios/''${name/\//-}.yaml"
+        [ -e "$used" ] || continue
+        cmp "$file" "$used" >&2
+        mkdir -p "$out/items/scenarios/''${file%/*}"
+        cp "$file" "$out/items/scenarios/$file"
+        echo "$name"
+      done > "$names"
+      jq --rawfile names "$names" \
+        '($names | split("\n") | map(select(. != ""))) as $n | {scenarios: (.scenarios | with_entries(select(.key | IN($n[]))))}' \
+        ${rules.src}/.index.json > $out/index.json
+      # every scenario is there, in a version the index knows
+      test "$(jq '.scenarios | length' $out/index.json)" = "$(ls ${rules}/config/scenarios | wc -l)"
+      while read -r name; do
+        hash="$(sha256sum $out/items/scenarios/$name.y*ml | cut -d' ' -f1)"
+        jq -e --arg n "$name" --arg h "$hash" 'any(.scenarios[$n].versions[]; .digest == $h)' $out/index.json > /dev/null \
+          || { echo "$name is not a published version"; exit 1; }
+      done < "$names"
+    '';
+
   configDir = pkgs.runCommand "ingress-crowdsec-config" {} ''
     mkdir -p $out/{notifications,plugins,parsers/s02-enrich}
     cp -r --no-preserve=mode ${rules}/config/. $out/
+    rm -r $out/scenarios
+    mkdir $out/scenarios
+    for file in ${hub}/items/scenarios/*/*; do
+      author="$(basename "$(dirname "$file")")"
+      ln -s "$file" "$out/scenarios/$author-$(basename "$file")"
+    done
     cp ${whitelist} $out/parsers/s02-enrich/00-never.yaml
     ${lib.concatMapStringsSep "\n    " (file: "cp ${file} $out/parsers/s02-enrich/${file.name}") (siteWhitelists ++ lib.optional location geoip)}
     cp ${clientNet} $out/parsers/s02-enrich/zz-client-net.yaml
@@ -168,9 +209,8 @@
     config_paths = {
       config_dir = configDir;
       data_dir = "${state}/data";
-      hub_dir = "${state}/hub";
-      # every rule is a local item: there is no hub
-      index_path = yaml "index.json" {};
+      hub_dir = "${hub}/items";
+      index_path = "${hub}/index.json";
       simulation_path = yaml "simulation.yaml" {simulation = false;};
       notification_dir = "${configDir}/notifications";
       plugin_dir = "${configDir}/plugins";
@@ -215,8 +255,7 @@
         // lib.optionalAttrs central {
           online_client = {
             credentials_path = centralLogin;
-            # no attacker's address is sent
-            sharing = false;
+            sharing = share;
             pull = {
               community = true;
               blocklists = false;
@@ -230,7 +269,14 @@
             else "[::]:${toString port}";
           log_level = "warning";
           disable_usage_metrics_export = true;
-          console_path = yaml "console.yaml" {};
+          # What `sharing` covers: alerts of the hub's own rules, never a
+          # ban by hand, another rule's, or what a request said.
+          console_path = yaml "console.yaml" {
+            share_manual_decisions = false;
+            share_custom = false;
+            share_tainted = false;
+            share_context = false;
+          };
           profiles_path = yaml "profiles.yaml" {
             name = "ban";
             filters = ["Alert.Remediation == true && Alert.GetScope() == 'Ip'"];
@@ -425,7 +471,7 @@ in {
       preStart =
         ''
           umask 077
-          mkdir -p ${state}/data ${state}/hub
+          mkdir -p ${state}/data
           # the engine writes into this directory too
           find ${state}/data -maxdepth 1 -type l -delete
           ln -sfn ${rules}/data/* ${state}/data/

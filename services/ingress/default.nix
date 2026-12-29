@@ -492,10 +492,17 @@ in {
           example = {"app.example.com" = ["198.51.100.0/24"];};
           description = "By hostname: addresses and networks whose requests to that site never count towards a ban. A ban itself has no hostname: who earns one on another site is dropped on all of them. `never` is for every site.";
         };
-        community.enable = mkOption {
-          type = types.bool;
-          default = false;
-          description = "Ban the addresses of CrowdSec's community blocklist too, before they do anything here. The machine with the Local API registers at api.crowdsec.net under a random name and fetches the list every two hours; no attacker's address is sent, so it is the short list (at most 3000 addresses). While that service is away everything else works. A listed address is dropped on every port but sshd's: an innocent client behind a shared address can be on it (`never` exempts one).";
+        community = {
+          enable = mkOption {
+            type = types.bool;
+            default = false;
+            description = "Ban the addresses of CrowdSec's community blocklist too, before they do anything here. The machine with the Local API registers at api.crowdsec.net under a random name and fetches the list every two hours: the short one (at most 3000 addresses) unless `community.share` earns the longer. While that service is away everything else works. A listed address is dropped on every port but sshd's: an innocent client behind a shared address can be on it (`never` exempts one).";
+          };
+          share = mkOption {
+            type = types.bool;
+            default = false;
+            description = "Report to CrowdSec whom its unmodified rules caught here: the address with its country and network, the rule and the times, never a request, a ban by hand or an address of `never`. Free accounts that report regularly get the community list (15000 addresses) in place of the short one; CrowdSec decides, and says no threshold. Needs `community.enable`.";
+          };
         };
         location.enable = mkOption {
           type = types.bool;
@@ -833,6 +840,7 @@ in {
         ++ map (s: "`trustedProxies`: '${s}' is no address, no network and no pinned `set:<name>`") (builtins.filter (s: !isSource s) settings.trustedProxies)
         ++ lib.optional (lib.any (lib.hasSuffix "/0") settings.trustedProxies) "`trustedProxies` holds a network of everybody: any client could then name its own address"
         ++ lib.optional (restricted && lib.subtractLists (ranges settings.sources) proxies != []) "`trustedProxies` holds ${quoted (lib.take 3 (lib.subtractLists (ranges settings.sources) proxies))}, which `sources` does not: it could never connect"
+        ++ lib.optional (settings.crowdsec.community.share && !settings.crowdsec.community.enable) "`crowdsec.community.share` has no effect without `crowdsec.community.enable`"
         ++ lib.optional (proxies != [] && settings.crowdsec.enable && !plugin) "`trustedProxies` with `crowdsec.remediation = \"firewall\"`: the firewall sees the proxy only, and no ban would act: use \"plugin\""
         ++ lib.optional (plugin && lapiHost == null) "no address of '${lapi}', which runs CrowdSec's Local API, is known: put both machines in a `site`"
         ++ lib.optional (mutual && !lib.hasInfix "-----BEGIN CERTIFICATE-----" clientCa) "`clientAuth.mode = \"require\"` needs `clientAuth.ca`, CA certificates as PEM text"
@@ -1795,7 +1803,10 @@ in {
           inherit (s) localApi never;
           neverFor = {};
           location.enable = false;
-          community.enable = false;
+          community = {
+            enable = false;
+            share = false;
+          };
         }) (settingsIn "reader" name);
       crowdsecOf = name:
         enginesOf name
@@ -1805,7 +1816,10 @@ in {
           never = [];
           neverFor = {};
           location.enable = false;
-          community.enable = false;
+          community = {
+            enable = false;
+            share = false;
+          };
         }) (settingsIn "bouncer" name);
       # an address as CrowdSec and nftables write it; a network as it is
       plain = a:
@@ -1939,6 +1953,7 @@ in {
               location = lib.any (c: c.location.enable) (crowdsecOf machine.name);
               # the machine of the Local API may have no `entry` of its own
               community = lib.any (c: c.community.enable) (lib.concatMap crowdsecOf crowdsecMachines);
+              share = lib.any (c: c.community.share) (lib.concatMap crowdsecOf crowdsecMachines);
               neverFor = lib.mapAttrs (_: lists: lib.unique (map plain (lib.concatLists lists))) (
                 lib.zipAttrs (map (c: c.neverFor) (lib.concatMap crowdsecOf crowdsecMachines))
               );

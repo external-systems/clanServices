@@ -420,11 +420,18 @@ pinned in external-systems/pkgs; no rule is fetched at run time.
 - `crowdsec.community.enable = true` also bans the addresses of CrowdSec's
   community blocklist, before they do anything here. The machine of the
   Local API registers at `api.crowdsec.net` under a random name and
-  fetches the list every two hours. No attacker's address is sent, so it
-  is CrowdSec's short list, at most 3000 addresses. An innocent client
+  fetches the list every two hours: the short one, at most 3000
+  addresses. An innocent client
   behind a shared address can be on it: `never` exempts one. Is it on:
   `ingress-cscli capi status`; what it holds: `ingress-cscli decisions
   list -a --origin CAPI`.
+- `crowdsec.community.share = true` reports to CrowdSec whom its rules
+  caught here: the address with its country and network, the rule and the
+  times. Never a request, a ban by hand or an address of `never`. Free
+  accounts that report regularly get 15000 addresses in place of 3000;
+  CrowdSec decides that and names no threshold, so a quiet server may stay
+  on the short list. How many it holds:
+  `ingress-cscli metrics show decisions`.
 - An IPv6 client is counted and banned as its /64.
 
 | Task | Command, on any entry machine, as root |
