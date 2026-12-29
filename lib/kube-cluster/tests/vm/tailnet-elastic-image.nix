@@ -131,6 +131,7 @@ in {
           except Exception:
               print(alpha.execute(f"{KUBECTL} get nodes,pods -A -o wide")[1])
               print(head.execute("headscale nodes list")[1])
+              print(alpha.execute(f"for pod in $({KUBECTL} get pods -A --field-selector spec.nodeName={node} -o jsonpath='{{range .items[*]}}{{.metadata.namespace}}/{{.metadata.name}} {{end}}'); do echo \"== $pod\"; {KUBECTL} -n ''${{pod%/*}} logs --previous --tail=5 ''${{pod#*/}}; {KUBECTL} -n ''${{pod%/*}} get pod ''${{pod#*/}} -o json | jq -c '.status.containerStatuses[]? | [.name, .lastState]'; done 2>&1")[1])
               print(gate.execute("ip route show ${vip4}; vtysh -c 'show bgp summary' | tail -12")[1])
               print(client.execute("tail -20 /tmp/answers")[1])
               agent = alpha.execute(f"{KUBECTL} -n kube-system get pods -l k8s-app=cilium --field-selector spec.nodeName={node} -o name")[1].strip()
@@ -156,6 +157,9 @@ in {
               worker.start(allow_reboot=True)
               alpha.wait_until_succeeds(f"test \"$({KUBECTL} get node ${distro}-4711 -o jsonpath='{{.status.nodeInfo.bootID}}')\" != {boot}", timeout=300)
               serves("${distro}-4711")
+              # and by its own name on the tailnet
+              names = head.succeed("headscale nodes list")
+              assert "${distro}-4711" in names and "nixos" not in names, names
           print("TAILNET_ELASTIC_IMAGE_OK")
       finally:
           worker.crash()

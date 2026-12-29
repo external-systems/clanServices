@@ -2167,7 +2167,7 @@ in {
       key = "/run/clan-elastic/authkey";
       named = false;
       hostName = "";
-      first = ["tailscaled-autoconnect.service" "haproxy.service" "k3s.service"];
+      first = ["tailscaled.service" "tailscaled-autoconnect.service" "haproxy.service" "k3s.service"];
       nodeName = ["alpha" "beta" null];
       notOnMembers = false;
       refused = true;

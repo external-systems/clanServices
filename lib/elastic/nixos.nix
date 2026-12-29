@@ -53,6 +53,14 @@ in {
       # NixOS makes it from the name, and stops without one
       fqdn = lib.mkDefault "${cfg.cluster}.invalid";
     };
+    # A power cut must not leave a worker that is Ready and runs nothing.
+    # containerd unpacks an image without a sync and then notes on disk
+    # that it is there; with delayed allocation the note is older than the
+    # files, and they come back empty for good. Without it ext4 writes the
+    # files first.
+    fileSystems."/" = {config, ...}: {
+      options = lib.mkIf (config.fsType == "ext4") ["nodelalloc"];
+    };
     systemd.services.clan-elastic = {
       description = "The name and the secrets of this elastic worker";
       wantedBy = ["multi-user.target"];
