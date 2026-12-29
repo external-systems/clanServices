@@ -110,6 +110,45 @@ inventory.instances = {
 The suites `k3s-tailnet-join`, `k3s-tailnet-hostile`, `k3s-tailnet-ha` and
 `k3s-tailnet-entry` prove it.
 
+### Elastic workers
+
+Workers that come and go, made from one image (D280). Servers, workers and
+entries get no deploy when one joins or leaves.
+
+The image is a machine of the clan with the role `elastic`. It holds no
+secret and no name:
+
+```nix
+tailnet.roles.client.machines.worker-image.settings.elastic = true;
+k3s.roles.elastic = {
+  settings.network.tailnet = "tailnet";
+  machines.worker-image = {};
+};
+```
+
+Each machine needs user data of its own. The key works once and for an
+hour, and so does the token:
+
+```sh
+ssh <headscale server> headscale-tailnet-key worker-image \
+  | ssh <cluster server> k3s-k3s-user-data > user-data.json
+```
+
+- Give the file to the provider as the user data of **one** new machine,
+  then delete it. It is a secret.
+- **Its name** is the cluster's name and its id at the provider. The
+  metadata service is Hetzner Cloud's; `clanServices.elastic.metadata`
+  names another.
+- **It carries** the label `clan.lol/elastic=true`.
+- **On shutdown** it moves its pods away first, for `elastic.drainTimeout`
+  seconds at most (600), and respects a PodDisruptionBudget. A provider
+  that cuts the power sooner wins.
+- **When it is gone**, a server deletes its Node after
+  `elastic.nodeTimeout` seconds (600), and Headscale forgets it after
+  `ephemeralTimeout`.
+
+The suite `k3s-tailnet-elastic` proves it.
+
 ## Hardening
 
 - **A machine holds only what its role reads.** An agent gets the agent
