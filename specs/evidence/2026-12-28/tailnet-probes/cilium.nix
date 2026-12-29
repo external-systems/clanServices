@@ -7,6 +7,10 @@
   mtu,
   mode,
   who,
+  overhead ? 24,
+  extraValues ? {},
+  extraObjects ? [],
+  serviceLabels ? {},
 }: let
   inherit (pkgs) lib;
   native = mode == "native";
@@ -46,12 +50,12 @@
             };
           };
         };
-      devices = "eth1 tailscale0 g+";
+      devices = "eth1 tailscale0 g+ t0 te+";
       # native: pods must fit the GRE tunnel too, and nothing takes the 24
       # bytes off for them (tunnel mode takes 50, which is enough)
       MTU =
         if native
-        then mtu - 24
+        then mtu - overhead
         else mtu;
       bpf.masquerade = true;
       enableIPv4Masquerade = true;
@@ -59,7 +63,8 @@
       ipv4NativeRoutingCIDR = "10.42.0.0/16";
       ipv6NativeRoutingCIDR = "fd42::/56";
     }
-    // lib.optionalAttrs (!native) {tunnelProtocol = mode;};
+    // lib.optionalAttrs (!native) {tunnelProtocol = mode;}
+    // extraValues;
   chart = pkgs.fetchurl {
     url = "https://helm.cilium.io/cilium-1.20.5.tgz";
     hash = "sha256-DHWS63UXns9G3T7CIUWRbwFkxEASFOoVr7WyMLHRGiE=";
@@ -80,49 +85,53 @@ in {
   manifest = pkgs.runCommand "cilium.yaml" {nativeBuildInputs = [pkgs.kubernetes-helm];} ''
     helm template cilium ${chart} --namespace kube-system --kube-version 1.36.0 -f ${pkgs.writeText "values.json" (builtins.toJSON values)} > $out
   '';
-  objects = pkgs.writeText "objects.yaml" (lib.concatMapStringsSep "\n---\n" builtins.toJSON [
-    {
-      apiVersion = "cilium.io/v2";
-      kind = "CiliumLoadBalancerIPPool";
-      metadata.name = "public";
-      spec.blocks = [{cidr = "203.0.113.10/32";} {cidr = "2001:db8:f::10/128";}];
-    }
-    {
-      apiVersion = "v1";
-      kind = "Service";
-      metadata.name = "who";
-      spec = {
-        type = "LoadBalancer";
-        externalTrafficPolicy = "Local";
-        ipFamilyPolicy = "RequireDualStack";
-        ipFamilies = ["IPv4" "IPv6"];
-        selector.app = "who";
-        ports = [{port = 80;}];
-      };
-    }
-    {
-      apiVersion = "apps/v1";
-      kind = "DaemonSet";
-      metadata.name = "who";
-      spec = {
-        selector.matchLabels.app = "who";
-        template = {
-          metadata.labels.app = "who";
-          spec.containers = [
-            {
-              name = "who";
-              image = "who:1";
-              imagePullPolicy = "Never";
-              env = [
-                {
-                  name = "NODE";
-                  valueFrom.fieldRef.fieldPath = "spec.nodeName";
-                }
-              ];
-            }
-          ];
+  objects = pkgs.writeText "objects.yaml" (lib.concatMapStringsSep "\n---\n" builtins.toJSON ([
+      {
+        apiVersion = "cilium.io/v2";
+        kind = "CiliumLoadBalancerIPPool";
+        metadata.name = "public";
+        spec.blocks = [{cidr = "203.0.113.10/32";} {cidr = "2001:db8:f::10/128";}];
+      }
+      {
+        apiVersion = "v1";
+        kind = "Service";
+        metadata = {
+          name = "who";
+          labels = serviceLabels;
         };
-      };
-    }
-  ]);
+        spec = {
+          type = "LoadBalancer";
+          externalTrafficPolicy = "Local";
+          ipFamilyPolicy = "RequireDualStack";
+          ipFamilies = ["IPv4" "IPv6"];
+          selector.app = "who";
+          ports = [{port = 80;}];
+        };
+      }
+      {
+        apiVersion = "apps/v1";
+        kind = "DaemonSet";
+        metadata.name = "who";
+        spec = {
+          selector.matchLabels.app = "who";
+          template = {
+            metadata.labels.app = "who";
+            spec.containers = [
+              {
+                name = "who";
+                image = "who:1";
+                imagePullPolicy = "Never";
+                env = [
+                  {
+                    name = "NODE";
+                    valueFrom.fieldRef.fieldPath = "spec.nodeName";
+                  }
+                ];
+              }
+            ];
+          };
+        };
+      }
+    ]
+    ++ extraObjects));
 }

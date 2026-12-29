@@ -16,52 +16,37 @@
 - [x] The last version of the old design is merged (#158).
 - [x] Probe G in VMs: passes in native, VXLAN and Geneve mode, both families
       (`specs/evidence/2026-12-28/tailnet-g.md`).
-- [ ] Probe G, the rest: routes from BGP, a sudden death of a node, an entry
-      on a cluster node, a working relay, then real servers with speed.
-- [ ] Native against tunnel mode on real servers: speed, CPU, load. The owner
-      decides Q5 from these numbers.
+- [x] Probe G with BGP on real servers: routes by themselves, an elastic worker
+      with no deploy, an entry on a cluster node, a silent death, the relay
+      (`specs/evidence/2026-12-28/tailnet-bgp.md`).
+- [x] Native against tunnel mode on real servers: native is five to ten times
+      faster. The owner decides Q5 from the table there.
+- [ ] The death of an entry, with BGP: in VMs (`bgp-cilium.nix`).
 - [ ] The other probes of "Steps", in that order.
 - [ ] Round 2 of the questions.
 - [ ] The new spec, the keep/change/delete list, the build order.
 
-## Where the last session stopped (2026-12-28)
+## The shape that works (2026-12-29)
 
-**Proven, in VMs only:** the packet path of G. The entry machine's kernel
-spreads connections over three next hops (ECMP) through one GRE device, and
-the pods see the client's address.
+Proven on real servers, see `specs/evidence/2026-12-28/tailnet-bgp.md`. It
+replaces the GRE device and the neighbour service of the first plan.
 
-**Not proven: the automatic part.** The probe's script wrote the three next
-hops by hand, in place of BGP. ECMP is the kernel's work; BGP only tells it
-which next hops exist. Still open:
-
-1. **BGP over the tailnet.** Cilium on each worker announces the Service
-   address to FRR on the entry, and FRR writes the route over `g0`. Questions:
-   - FRR must accept workers it does not know by name (a listen range on the
-     tailnet range, with a password or the policy as the guard).
-   - The next hop must resolve over `g0`, not over `tailscale0`. IPv4: the
-     worker's tailnet address. IPv6: `::a.b.c.d`, which a route-map would have
-     to set.
-   - If FRR cannot do that, a small program reads its routes and writes the
-     nexthop group.
-2. **The neighbour entry.** The entry machine needs, per worker and family,
-   `ip neigh replace <tailnet address> lladdr <tailnet IPv4> dev g0 nud
-   permanent`, or it sends the tunnel packets to itself. The probe sets it by
-   hand. In the design a small service must add it when a worker joins and
-   remove it when it leaves, so no deploy is needed.
-3. **A node that dies without notice** (BFD), and an elastic worker that joins
-   and leaves while traffic flows.
-4. **An entry on a cluster node.** The probe's entries ran no Cilium.
-5. **A working DERP relay in the lab.** An idle worker needed about 6 s to
-   answer, and a move of the entry lost 5 or 6 requests. The missing relay is
-   the suspect, not shown.
-6. Then the real servers, with speed and CPU, native against tunnel.
+- **Entry:** FRR with a listen range on the tailnet range and one multipoint
+  `ip6tnl` device. No worker is named anywhere. The kernel spreads over the next
+  hops that BGP brings, IPv4 with IPv6 next hops (RFC 8950).
+- **Every node:** FRR between Cilium and the entries. It gives BFD, which Cilium
+  lacks, and brings the reply route.
+- **Worker:** one point-to-point `ip6tnl` per entry for the replies. Entries are
+  few and fixed; workers come and go.
+- **An entry may be a cluster node**, with a veth pair for its own pods.
+- **To decide:** a small helper on the entry that keeps one resilient nexthop
+  group. Without it every join or leave kills long connections of healthy
+  workers (18 of 40 on a join); with it none.
 
 **How to run the probes:** `specs/evidence/2026-12-28/tailnet-probes/`, copied
-to a machine with KVM and about 16 GiB free for each run (three or four ran at
-once on 36 threads and 125 GiB):
-`./run g-cilium.nix 'mode = "vxlan"; run = 1;'`, about 5 minutes. `mode` is
-`native`, `vxlan` or `geneve`; `stopEarly = true;` ends after the Service test.
-Findings are printed, the full log is beside the script.
+to a machine with KVM and about 16 GiB free for each run:
+`./run bgp-cilium.nix 'peering = "frr"; mode = "native";'`. `mode` is `native`,
+`vxlan` or `geneve`. Findings are printed, the full log is beside the script.
 
 **Verdict: worth doing.** Elastic nodes, remote workers and multi-cloud get much simpler. Two things do not go away: ECMP from a border to many nodes does not work over the tailnet by itself, and same-site traffic gets slower. No service code is written in this plan.
 
@@ -84,7 +69,7 @@ Findings are printed, the full log is beside the script.
   - Expected ceiling: 1390 on Hetzner's private network, 1420 over a normal 1500 link. To test.
   - Only option G below (a plain tunnel inside the tailnet) adds a second layer. For IPv6 it needs a raised MTU, so evaluation refuses it with 1280.
 - **Packet marks:** the article's fix covers VXLAN only. Native routing probably has the same clash and needs a wider rule.
-- **Speed:** 2.0 to 2.7 Gbit/s between two of your servers, against 6 to 8 for IPv4 without a tunnel.
+- **Speed:** 2.3 to 5 Gbit/s between two of your servers, against 6.4 to 7 without the tailnet. A tunnel inside the tailnet (VXLAN, Geneve, `ip6tnl`) brings it down to about 0.5.
 - **Cluster Mesh:** only its control endpoint is IPv4. Our own spec says its pod traffic is dual-stack.
 - **etcd:** k3s does not support embedded etcd across sites. Managers stay close together, and the docs will say so.
 - **Headscale down:** a rebooted node needs the cached network map. That is a feature of the Tailscale client (1.104 or newer), not of Headscale. Headscale's part is to switch it on for each node through `nodeAttrs` in the policy (`cache-network-maps`). Headscale accepts `nodeAttrs` since 0.29, but its source never names this feature. One outside test saw it work with Headscale 0.29.4, without a full reboot. To prove, with a real reboot.
@@ -101,7 +86,7 @@ Findings are printed, the full log is beside the script.
 - **D. `ingress` (Traefik on the host).** Works on a node or outside the cluster. Same client address rules as A.
 - **E. Several entry nodes with a public IP each, spread by DNS.** Adds capacity to A, C and D. Failover is only as fast as DNS or the moving address.
 - **F. The provider's load balancer.** No own code, but it costs money per cluster and ties us to the provider.
-- **G. A plain tunnel inside the tailnet (IPIP or GRE, no second encryption).** Public IP on a Kubernetes Service, ECMP to pods on many nodes, and the client's address kept, for any TCP or UDP. The only option on Hetzner Cloud that does all three. (Without the tunnel, a Service keeps the client's address only while its pods run on the node that holds the public IP.) Costs 20 to 40 bytes per packet and needs a raised MTU for IPv6. **Required, tested first.**
+- **G. A plain tunnel inside the tailnet (IPIP or GRE, no second encryption).** Public IP on a Kubernetes Service, ECMP to pods on many nodes, and the client's address kept, for any TCP or UDP. The only option on Hetzner Cloud that does all three. (Without the tunnel, a Service keeps the client's address only while its pods run on the node that holds the public IP.) Costs 40 bytes per packet and needs a raised MTU for IPv6. **Required; proven on real servers.** A worker sends about 0.65 Gbit/s to the outside through it.
   - **Does Cilium's VXLAN or Geneve mode replace G?** I expect not. Cilium's BGP works in both modes, but it only announces addresses: the ECMP is still done by a router in front. Cilium forwarding to a pod on another node hides the client's address in both modes. Its Geneve DSR mode keeps it, but the reply leaves from the pod's own node with the floating IP as sender, and Hetzner should drop that.
   - Both modes get the full test anyway. If tunnel mode does all three on Hetzner, native routing stops being a requirement. If it needs G as well, the order above decides which mode becomes the default.
 - **H. The tunnel of `edge` beside the tailnet, as today.** No double encapsulation, but it is bad for elastic nodes: every entry node needs each worker's key and address when Nix builds, so each new worker means a deploy of the others. Workers behind NAT cannot join at all. In G a new worker is only a new tailnet address and a BGP session, found while running.
@@ -167,7 +152,7 @@ Findings are printed, the full log is beside the script.
 ✅ **Decided: yes** (2026-12-28). New nodes may wait. Running nodes must keep working and must survive a reboot. If the reboot probe fails, we come back to this before building.
 
 ❓ **Q5 - Cilium mode and pod addresses:** build tunnel mode with `multi-pool` IPAM only, and native mode only if the tests show a big gain?
-⏸ **Undecided** (2026-12-28). The owner wants to see the results of the native against tunnel test first. Tunnel mode leads, because it is the more flexible one. Until then no mode is dropped, and the probes run both.
+⏸ **Undecided** (2026-12-28). The numbers are in now (2026-12-29): native 4.3 to 5.2 Gbit/s between pods, VXLAN and Geneve 0.45 to 0.54, public traffic the same in both. The owner wants to see the results of the native against tunnel test first. Tunnel mode leads, because it is the more flexible one. Until then no mode is dropped, and the probes run both.
 - A limit of 30% (more speed, or less CPU) was proposed for building native mode. The owner has not accepted it: show the numbers, then ask.
 
 ❓ **Q6 - Headscale version:** build on 0.30 beta directly?
