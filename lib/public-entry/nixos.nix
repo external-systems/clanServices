@@ -19,6 +19,7 @@
   tailnetLink = "tailscale0";
   table = "public-entry";
   frrConfig = "/run/public-entry/frr.conf";
+  stateFile = "/run/public-entry/state";
   isV6 = lib.hasInfix ":";
   setOf = values: "{ ${lib.concatStringsSep ", " values} }";
   perFamily = render: let
@@ -36,7 +37,8 @@
     inherit table frrConfig;
     query = "/run/tailnet-peers/${table}.json";
     entryQuery = "/run/tailnet-peers/${table}-entries.json";
-    stateFile = "/run/public-entry/state";
+    inherit stateFile;
+    applied = "/run/public-entry/applied";
     lock = "/run/public-entry/lock";
     vtysh = "${config.services.frr.package or pkgs.frr}/bin/vtysh";
     nft = lib.getExe pkgs.nftables;
@@ -271,7 +273,28 @@ in {
       };
     };
 
+    # `floating-ip` is no root. Who may talk to FRR may also say who holds
+    # the addresses, and nothing more: root applies what that asks for.
+    systemd.tmpfiles.rules = lib.mkIf cfg.entry [
+      "d /run/public-entry 0755 root root -"
+      "f ${stateFile} 0660 root frrvty - unset"
+      "f /run/public-entry/lock 0660 root frrvty -"
+    ];
+    systemd.paths.public-entry-apply = lib.mkIf cfg.entry {
+      description = "Somebody said who holds the public addresses";
+      wantedBy = ["multi-user.target"];
+      pathConfig.PathChanged = stateFile;
+    };
+
     systemd.services = {
+      public-entry-apply = lib.mkIf cfg.entry {
+        description = "Apply who holds the public addresses";
+        startLimitIntervalSec = 0;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = run;
+        };
+      };
       # a load makes the table anew, with an empty set
       nftables.serviceConfig = {
         ExecStartPost = lib.mkAfter ["-${run}"];

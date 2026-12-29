@@ -1,0 +1,239 @@
+# `floating-ip` moves the public addresses of a cluster on the tailnet
+# (specs/tailnet-services.md §6): `alpha` and `beta` are nodes and entries,
+# `client` is also the provider, with its API, its routes and its rule to
+# take an address from its holder only.
+{
+  lib,
+  distro,
+}: let
+  base = import ./tailnet-entry-base.nix {
+    inherit lib distro;
+    workers = ["beta"];
+    entries = ["alpha" "beta"];
+  };
+  inherit (base) vip4 vip6;
+  port = 8090;
+  # by the order of the names: alpha, beta, client, head
+  servers = {
+    "101" = "192.168.1.1";
+    "102" = "192.168.1.2";
+  };
+  address = "192.168.1.3";
+in {
+  clan = lib.recursiveUpdate base.clan {
+    inventory.instances.web-ip = {
+      module.name = "floating-ip";
+      module.input = "self";
+      roles.candidate = {
+        settings = {
+          entry = distro;
+          provider = {
+            endpoint = "http://${address}:${toString port}/v1";
+            # a made-up token of the mock, no secret
+            credentials.token = "/etc/floating-ip-test/token";
+          };
+        };
+        machines = {
+          alpha.settings.target = "101";
+          beta.settings.target = "102";
+        };
+      };
+    };
+  };
+  nodes = let
+    candidate = {environment.etc."floating-ip-test/token".text = "test-token";};
+  in
+    base.nodes
+    // {
+      alpha.imports = [base.nodes.alpha candidate];
+      beta.imports = [base.nodes.beta candidate];
+      client = {pkgs, ...}: {
+        imports = [base.nodes.client];
+        networking.firewall.allowedTCPPorts = [port];
+        environment.etc = {
+          "mock/state.json".text = builtins.toJSON {
+            token = "test-token";
+            robot_user = "unused";
+            robot_password = "unused";
+            servers =
+              lib.mapAttrs (id: ip: {
+                name = id;
+                inherit ip;
+                route_via = ip;
+              })
+              servers;
+            floating_ips = {
+              "1" = {
+                name = "web4";
+                ip = vip4;
+                type = "ipv4";
+                server = null;
+              };
+              "2" = {
+                name = "web6";
+                ip = "2001:db8:f::/64";
+                type = "ipv6";
+                server = null;
+              };
+            };
+            route_hook = "/etc/mock/route-hook {ip} {via}";
+          };
+          "mock/route-hook".source = lib.getExe (pkgs.writeShellApplication {
+            name = "route-hook";
+            runtimeInputs = [pkgs.iproute2 pkgs.nftables];
+            text = ''
+              number=''${2##*.}
+              case "$1" in
+                *:*) family=ip6 to="2001:db8:1::$number" ;;
+                *) family=ip to=$2 ;;
+              esac
+              ip route replace "$1" via "$to"
+              echo "table inet provider-$family; delete table inet provider-$family; table inet provider-$family { chain in { type filter hook input priority -50; $family saddr $1 ether saddr != 52:54:00:12:01:0$number counter drop; }; }" | nft -f -
+            '';
+          });
+        };
+        systemd.services.mock-provider = {
+          description = "The mock of the provider's API";
+          wantedBy = ["multi-user.target"];
+          path = [pkgs.iproute2];
+          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${../../../../services/floating-ip/floating_ip/mock_api.py} ${toString port} /etc/mock/state.json";
+        };
+      };
+    };
+  testScript =
+    base.script
+    + ''
+      import time
+
+      both = {"alpha": alpha, "beta": beta}
+      NODE = {"101": "alpha", "102": "beta"}
+      UNIT = "floating-ip-web-ip.service"
+
+      def moves():
+          """Every move the provider did, in order."""
+          log = json.loads(client.succeed("curl -s http://127.0.0.1:${toString port}/_log"))
+          return [(move["ip"], NODE[str(move["server"])]) for move in log["moves"]]
+
+      def states(up):
+          return {name: both[name].succeed("edge-entry status").split()[-1] for name in up}
+
+      def report(up):
+          print(f"moves: {moves()}")
+          for name in up:
+              for command in [
+                  f"edge-entry status; journalctl -b -u {UNIT} -u floating-ip-web-ip-leave -u public-entry-apply --no-pager | tail -40",
+                  "ls -la /run/public-entry; head /run/public-entry/state /run/public-entry/applied",
+                  "vtysh -c 'show bgp summary' -c 'show ip route bgp' -c 'show ipv6 route bgp'; ip rule; ip -6 rule",
+              ]:
+                  print(f"--- {name}: {command}\n{both[name].execute(command + ' 2>&1')[1]}")
+
+      def settled(name, up, limit):
+          """Until the provider, the lock and every entry agree on `name`."""
+          started = time.monotonic()
+          want = {other: "held" if other == name else "released" for other in up}
+          last = {}
+          while time.monotonic() - started < limit:
+              last = states(up)
+              places = dict(moves())
+              if last == want and len(places) == 2 and set(places.values()) == {name}:
+                  return round(time.monotonic() - started, 1)
+              time.sleep(1)
+          report(up)
+          raise AssertionError(f"{name} does not hold the addresses after {limit} s: {last}, {moves()}")
+
+      def answered(what, count=40):
+          for address, own in [("${vip4}", client4), ("${vip6}", client6)]:
+              answers = ask(address, count)
+              print(f"{what}, {address}: {len(answers)} answers, {set(answers)}")
+              if answers != [own] * count:
+                  report([name for name, machine in both.items() if machine.is_up()])
+              assert answers == [own] * count, answers
+
+      def to_beta():
+          """The decider of alpha stops: beta takes the free lock."""
+          alpha.succeed(f"systemctl stop {UNIT}")
+          settled_beta = time.monotonic()
+          while set(dict(moves()).values()) != {"beta"}:
+              assert time.monotonic() - settled_beta < 90, moves()
+              time.sleep(1)
+          alpha.succeed(f"systemctl start {UNIT}")
+          settled("beta", ["alpha", "beta"], 60)
+
+      def outage(failed):
+          """From the first failed request to the last one, in seconds."""
+          return round(failed[-1][0] - failed[0][0] + 2, 1) if failed else 0
+
+      ranges = json.dumps({"spec": {"loadBalancerSourceRanges": ["0.0.0.0/0", "::/0"]}})
+      alpha.succeed(f"{KUBECTL} patch svc web --type merge -p '{ranges}'")
+
+      with subtest("one machine takes both addresses, the other releases them"):
+          started = time.monotonic()
+          while len(moves()) < 2:
+              if time.monotonic() - started > 180:
+                  report(both)
+                  raise AssertionError("nobody moved the addresses")
+              time.sleep(1)
+          first = moves()[0][1]
+          settled(first, both, 60)
+          for name, machine in both.items():
+              user = machine.succeed(f"ps -o uid= -p $(systemctl show -P MainPID {UNIT})").strip()
+              print(f"{name}: the decider runs as {user}")
+              assert user != "0"
+          # control: nobody else may write who holds them
+          for machine in both.values():
+              machine.fail("setpriv --reuid=65534 --regid=65534 --clear-groups edge-entry hold")
+          answered(f"{first} holds")
+
+      with subtest("nothing moves while nothing changes"):
+          before = len(moves())
+          start_asking()
+          client.succeed("sleep 40")
+          failed = stop_asking("a quiet time")
+          assert not failed, failed
+          assert len(moves()) == before, moves()
+
+      with subtest("a planned shutdown moves the addresses first"):
+          if first != "beta":
+              to_beta()
+          answered("beta holds")
+          before = len(moves())
+          start_asking()
+          client.succeed("sleep 5")
+          beta.succeed("systemd-run --on-active=1 --timer-property=AccuracySec=100ms systemctl poweroff")
+          beta.wait_for_shutdown()
+          settled("alpha", ["alpha"], 30)
+          client.succeed("sleep 10")
+          failed = stop_asking("a planned shutdown")
+          print(f"planned shutdown: {outage(failed)} s, moves {moves()[before:]}")
+          if outage(failed) > 5:
+              report(["alpha"])
+          assert outage(failed) <= 5, failed
+          answered("alpha holds")
+
+      with subtest("the machine is back and takes nothing"):
+          before = len(moves())
+          beta.start()
+          beta.wait_for_unit(UNIT, timeout=180)
+          alpha.wait_until_succeeds(f"{KUBECTL} get node beta | grep -w Ready", timeout=180)
+          client.succeed("sleep 20")
+          assert states(both) == {"alpha": "held", "beta": "released"}, states(both)
+          assert len(moves()) == before, moves()
+          answered("beta is back")
+
+      with subtest("the holder dies: the other takes the addresses by itself"):
+          to_beta()
+          answered("beta holds again")
+          start_asking()
+          client.succeed("sleep 5")
+          beta.crash()
+          took = settled("alpha", ["alpha"], 60)
+          client.succeed("sleep 10")
+          failed = stop_asking("the holder dies")
+          print(f"dead holder: settled after {took} s, {outage(failed)} s of failed requests")
+          if outage(failed) > 45:
+              report(["alpha"])
+          assert outage(failed) <= 45, failed
+          answered("alpha holds after the crash")
+      print("TAILNET_FLOATING_IP_OK")
+    '';
+}

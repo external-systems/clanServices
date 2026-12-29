@@ -34,6 +34,12 @@ in {
       inherit cluster;
       # of a node of the cluster: no Cilium device (lib/kube-cluster/devices.nix)
       inherit (settings) uplink;
+      # for `floating-ip`: the pools move together
+      entries.${cluster} = {
+        addresses = pools;
+        kind = "floating";
+        candidates = builtins.attrNames roles.entry.machines;
+      };
     };
     tailnet = {
       tags = [entryTag];

@@ -147,7 +147,9 @@ in rec {
                   instance = (clanLib.parseScope scope).instanceName;
                   inherit name address;
                 })
-                entry.addresses) ((value.edge or {}).entries or {})
+                entry.addresses)
+              # a cluster on the tailnet declares its addresses in its pools
+              (lib.optionalAttrs ((value.edge.cluster or null) == null) ((value.edge or {}).entries or {}))
             )
         ) (clanLib.selectExports (_: true) exports)
       )

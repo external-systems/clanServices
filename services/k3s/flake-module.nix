@@ -100,6 +100,16 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
+    # `floating-ip` tells the entries who holds the addresses.
+    k3s-tailnet-floating-ip = {
+      imports = [(import ./tests/vm/tailnet-floating-ip.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge floating-ip headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
     # Their tunnel under attack (§8).
     k3s-tailnet-entry-hostile = {
       imports = [(import ./tests/vm/tailnet-entry-hostile.nix {inherit lib;})];

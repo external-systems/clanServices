@@ -69,7 +69,7 @@ in {
         entry = mkOption {
           type = types.nullOr (types.strMatching "[A-Za-z0-9_-]+");
           default = null;
-          description = "The `floating` entry of the machine's edge instance that this address is. Null: the instance moves no address, only a site's gateway (`gateway`).";
+          description = "The `floating` entry of the machine's edge instance that this address is. On an entry of a cluster on the tailnet: the cluster's instance. Null: the instance moves no address, only a site's gateway (`gateway`).";
         };
         gateway = mkOption {
           type = types.nullOr types.str;
@@ -165,7 +165,7 @@ in {
         takeoverGrace = mkOption {
           type = types.ints.between 0 3600;
           default = 60;
-          description = "Extra seconds a candidate waits whose own reads of the Lease failed: an API outage must not move the address.";
+          description = "The longest extra wait, in seconds, of a candidate whose own reads of the Lease failed: an API outage must not move the address. It ends earlier, once the candidate has read the Lease for the lock's duration (15 s) without a failure.";
         };
         verifyEvery = mkOption {
           type = types.ints.between 30 86400;
@@ -193,11 +193,13 @@ in {
       lease = "floating-ip-${instanceName}";
       edgeOf = name:
         map (value: value.edge) (
-          builtins.filter (value: (value.edge or null) != null && (value.edge.border or false)) (
+          builtins.filter (value: (value.edge or null) != null && ((value.edge.border or false) || value.edge.cluster or null != null)) (
             builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "edge" && scope.machineName == name) exports)
           )
         );
       ownEdge = lib.optionals (settings.entry != null) (edgeOf machine.name);
+      # an entry of a cluster on the tailnet (specs/tailnet-services.md §6)
+      onTailnet = ownEdge != [] && (builtins.head ownEdge).cluster or null != null;
       entry =
         if ownEdge == []
         then null
@@ -342,7 +344,11 @@ in {
           metrics = "/run/${unitName}/metrics.prom";
           node = machine.name;
           addresses = moved;
-          inherit gateways;
+          # null: the decider reads the uplink's default routes
+          gateways =
+            if onTailnet
+            then null
+            else gateways;
           inherit (settings) target entry;
           # `local`: the holder serves with its own pods and no FRR runs
           # for the entry, so the decider does not ask it. `none`: no
@@ -352,6 +358,8 @@ in {
             then "none"
             else if ownEdge == []
             then "ecmp"
+            else if onTailnet
+            then "tailnet"
             else (builtins.head ownEdge).kind;
           # asked when `target` is null (hcloud only, asserted below)
           target_url =
@@ -429,11 +437,11 @@ in {
           }
           {
             assertion = settings.entry == null || ownEdge != [];
-            message = "floating-ip/${instanceName}: '${machine.name}' is a candidate and no border of an edge instance. A floating address is an edge entry: the border spreads it (specs/edge-ecmp.md)";
+            message = "floating-ip/${instanceName}: '${machine.name}' is a candidate and no border or entry of an edge instance. A floating address is an edge entry: that machine spreads it (specs/edge-ecmp.md, specs/tailnet-services.md §6)";
           }
           {
             assertion = ownEdge == [] || (entry != null && entry.kind == "floating" && lib.elem machine.name entry.candidates);
-            message = "floating-ip/${instanceName}: '${toString settings.entry}' is no 'floating' entry of the edge border '${machine.name}'";
+            message = "floating-ip/${instanceName}: '${toString settings.entry}' is no 'floating' entry of the edge border '${machine.name}'. On an entry of a cluster on the tailnet it is the cluster's name";
           }
           {
             assertion = differing == [];
@@ -510,6 +518,8 @@ in {
             SupplementaryGroups =
               lib.optional (settings.entry != null && (ownEdge == [] || (builtins.head ownEdge).kind != "local")) "frrvty";
             RuntimeDirectory = unitName;
+            # `edge-entry` writes who holds the addresses there
+            ReadWritePaths = lib.optional onTailnet "/run/public-entry";
             AmbientCapabilities = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
             CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
             NoNewPrivileges = true;

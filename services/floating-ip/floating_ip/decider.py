@@ -70,9 +70,11 @@ Rules:
   alert: every candidate looks bad and the address stays (D247).
 - The incumbent first: the holder records where the provider points
   (`placedOn` in the lock). A lease that EXPIRED (not
-  released) goes at once to a candidate that read it all along; a
-  candidate whose own API reads failed in the window waits
-  `takeover_grace` seconds more (an API outage moves nothing).
+  released) goes at once to a candidate that read it all along. A
+  candidate whose own API reads failed in the window waits until it has
+  read the lock for `duration` seconds without a failure: a live holder
+  renews in that time, so an API outage moves nothing. It waits
+  `takeover_grace` seconds more than the lock's duration at most.
 - The entry's anchor follows the provider (specs/edge-ecmp.md section 5):
   this border holds the entry (`hold`) while the provider points at it,
   and releases it once the Lease says the provider points elsewhere.
@@ -233,7 +235,8 @@ class System:
         nothing new."""
         found = 0
         for family in ("ip", "ipv6"):
-            code, out, _ = run(["vtysh", "-c", f"show {family} route vrf {VRF} bgp json"])
+            where = "" if self.cfg["entry_kind"] == "tailnet" else f" vrf {VRF}"
+            code, out, _ = run(["vtysh", "-c", f"show {family} route{where} bgp json"])
             if code != 0:
                 return 0
             try:
@@ -278,6 +281,21 @@ class System:
             return []
         return [state for entry in found if isinstance(entry, dict) for state in entry.get("state", [])]
 
+    def default_gateways(self):
+        """{family of the entry: the gateway of the uplink's default route,
+        or None}. An entry on the tailnet names none: the machine has them
+        from its provider."""
+        found = {}
+        for version in sorted({prefix.version for prefix in self.prefixes}):
+            code, out, _ = run(["ip", "-j", f"-{version}", "route", "show", "default", "dev", self.cfg["uplink"]])
+            try:
+                routes = json.loads(out or "[]") if code == 0 else []
+            except ValueError:
+                routes = []
+            hops = [hop for route in routes for hop in [route, *route.get("nexthops", [])]]
+            found[version] = next((hop["gateway"] for hop in hops if "gateway" in hop), None)
+        return found
+
     def healthy(self):
         ready, why = self.node_ready()
         if not ready:
@@ -287,7 +305,14 @@ class System:
         ecmp = self.cfg["entry_kind"] not in ("local", "none")
         if ecmp and self.drained():
             return False, "drained (bgp graceful-shutdown)"
-        for gateway in self.cfg["gateways"]:
+        gateways = self.cfg["gateways"]
+        if gateways is None:
+            found = self.default_gateways()
+            for version, gateway in found.items():
+                if gateway is None:
+                    return False, f"no IPv{version} default route on {self.cfg['uplink']}"
+            gateways = list(found.values())
+        for gateway in gateways:
             states = self.gateway_state(gateway)
             if not GATEWAY_GOOD.intersection(states):
                 return False, f"the gateway {gateway} on {self.cfg['uplink']} does not answer ({','.join(states) or 'no neighbour'})"
@@ -599,7 +624,9 @@ class Decider:
                 # itself (it keeps the Lease only to ride out a blip)
                 return
         elif ok and t - self.good_since >= self.healthy_for and (not holder or expired):
-            outage = since(self.last_read_fail, t) <= self.duration + self.takeover_grace
+            # from the API's return, not from the last renewal: a holder that
+            # dies often takes etcd's leader with it (D283)
+            outage = since(self.last_read_fail, t) <= self.duration
             if holder and placed != self.me and outage and age <= self.duration + self.takeover_grace:
                 return
             prev = holder or "-"

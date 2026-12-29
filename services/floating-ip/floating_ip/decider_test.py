@@ -313,6 +313,60 @@ def case_skew_control():
     result("control-dead-holder-expires-on-our-clock", early == "other" and late == "me", f"at 14 s {early}, at 20 s {late}")
 
 
+def takeover(blip, holder_lives):
+    """The holder's last renewal, then the API is away for `blip` seconds.
+    Returns the seconds from that renewal to this candidate's takeover."""
+    world, d = make()
+    world.ok = True
+    world.other_renews()
+    world.run(d, 5, between=world.other_renews)
+    renewed = world.now
+    world.lock_up = blip == 0
+    world.run(d, blip // 2)
+    world.lock_up = True
+    for tick in range(60):
+        # a live holder renews within a few seconds of the API's return
+        if holder_lives and tick >= 4:
+            world.other_renews()
+        world.run(d, 1)
+        if world.taken_at is not None:
+            return world.taken_at - renewed
+    return None
+
+
+def case_takeover_dead_holder():
+    """The holder dies and nothing else: after the lock's duration."""
+    took = takeover(0, False)
+    result("dead-holder-taken-over-at-once", took is not None and took <= 20, f"after {took} s")
+
+
+def case_takeover_dead_holder_and_api():
+    """The holder dies and takes etcd's leader with it (D283): the API is
+    away for some seconds, and the address must not wait a minute."""
+    took = takeover(10, False)
+    result("dead-holder-with-a-short-api-outage", took is not None and took <= 32, f"after {took} s")
+
+
+def case_takeover_api_outage():
+    """Only the API was away: the live holder keeps the address."""
+    got = [takeover(blip, True) for blip in (10, 30, 50)]
+    result("api-outage-moves-nothing", got == [None] * 3, f"taken after {got} s")
+
+
+def case_takeover_flapping_api():
+    """An API that fails every few seconds holds a takeover up for the
+    grace, not for ever."""
+    world, d = make()
+    world.other_renews()
+    world.run(d, 5, between=world.other_renews)
+    renewed = world.now
+    for tick in range(60):
+        world.lock_up = tick % 5 != 0
+        world.run(d, 1)
+    took = world.taken_at and world.taken_at - renewed
+    result("flapping-api-ends-with-the-grace", took is not None and 60 < took <= 90, f"after {took} s")
+
+
 def case_unhealthy_holder():
     """DP-K22: an unhealthy holder never moves the address to itself."""
     world, d = make({"addresses": ["203.0.113.10"]})
@@ -523,6 +577,36 @@ def case_health_local():
     result("local-entry-asks-no-frr", nopath[0] and not failed[0], f"no path, drained {nopath}; dead gateway {failed}")
 
 
+def case_health_tailnet():
+    """An entry on the tailnet names no gateway: the one of the uplink's
+    default route is asked, for each family of the entry. Without a default
+    route it is unhealthy; so is one with a dead gateway."""
+    def probe(routes, gateway="REACHABLE"):
+        asked = []
+
+        def fake(cmd, **_):
+            asked.append(cmd)
+            if cmd[0] == "vtysh":
+                return 0, "{}", ""
+            return 0, json.dumps(routes if "-4" in cmd else [{"nexthops": [{"gateway": "fe80::1"}]}]), ""
+
+        probes = Probes(gateway=[gateway], kind="tailnet")
+        probes.cfg["gateways"] = None
+        probes.prefixes = [decider.ipaddress.ip_network(item) for item in ("203.0.113.10/32", "2001:db8:f::10/128")]
+        real, decider.run = decider.run, fake
+        try:
+            return probes.healthy(), probes.default_gateways(), decider.System.entry_paths(probes), asked
+        finally:
+            decider.run = real
+
+    good, found, _, asked = probe([{"gateway": "192.0.2.1"}])
+    none = probe([])[0]
+    dead = probe([{"gateway": "192.0.2.1"}], "FAILED")[0]
+    tables = [cmd[-1] for cmd in asked if cmd[0] == "vtysh"]
+    ok = good[0] and not none[0] and not dead[0] and found == {4: "192.0.2.1", 6: "fe80::1"} and tables == ["show ip route bgp json", "show ipv6 route bgp json"]
+    result("tailnet-entry-finds-its-gateway", ok, f"good {good} {found}; no route {none}; dead {dead}; {tables}")
+
+
 def case_health_gateway_only():
     """specs/site.md §5: an instance that moves only a site's gateway has
     no entry (`entry_kind` "none"): no FRR is asked, a Ready node is
@@ -697,6 +781,10 @@ def main():
         case_fenced_bad_output,
         case_skew,
         case_skew_control,
+        case_takeover_dead_holder,
+        case_takeover_dead_holder_and_api,
+        case_takeover_api_outage,
+        case_takeover_flapping_api,
         case_unhealthy_holder,
         case_unhealthy_holder_control,
         case_deadline,
@@ -714,6 +802,7 @@ def main():
         case_health_control,
         case_health_local,
         case_health_gateway_only,
+        case_health_tailnet,
         case_action_lists,
         case_fenced_backoff,
         case_fenced_backoff_control,
