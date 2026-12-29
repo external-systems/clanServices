@@ -131,11 +131,9 @@ def plan(wanted, held, leftovers, config):
         if added:
             first = group is None
             group = new_id() if first else group
-            commands.append(
-                ["nexthop", "add" if first else "replace", "id", str(group), "group", "/".join(str(ids[hop]) for hop in sorted(ids))]
-                + ["type", "resilient", "buckets", str(config["buckets"]), "idle_timer", str(config["idleSeconds"]), "unbalanced_timer", "0"]
-                + ["proto", str(PROTO)]
-            )
+            members_now = "/".join(str(ids[hop]) for hop in sorted(ids))
+            timers = ["buckets", str(config["buckets"]), "idle_timer", str(config["idleSeconds"]), "unbalanced_timer", "0"]
+            commands.append(["nexthop", "add" if first else "replace", "id", str(group), "group", members_now, "type", "resilient", *timers, "proto", str(PROTO)])
             if first:
                 commands.append([family(host), "route", "replace", host, "nhid", str(group), "table", str(config["table"]), "proto", str(PROTO)])
         # deleted, not left out: left out, its busy buckets would stay on it
