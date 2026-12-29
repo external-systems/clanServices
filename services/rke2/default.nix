@@ -5,7 +5,12 @@
   # for a dual-stack node and picks one address of its own (k3s code,
   # which rke2 runs; `k3s-single` 2026-12-03). So the service passes
   # both node addresses itself, on servers and agents.
-  nodeAddressFlag = ipv4: ipv6: {kubelet-arg = ["node-ip=${ipv4},${ipv6}"];};
+  # On a tailnet they are known at run time only: a drop-in names them
+  # (lib/kube-cluster/tailnet.nix).
+  nodeAddressFlag = ipv4: ipv6:
+    if ipv4 == null
+    then {kubelet-arg = [];}
+    else {kubelet-arg = ["node-ip=${ipv4},${ipv6}"];};
 in
   import ../../lib/kube-cluster/service.nix {
     inherit inputs;
@@ -15,6 +20,8 @@ in
       readme = ./README.md;
       # rke2 joins through the supervisor (9345), behind its own LB front.
       supervisor = true;
+      # `network.tailnet`: its addresses come from a drop-in at run time
+      tailnet = true;
       serverUnit = "rke2-server.service";
       agentUnit = "rke2-agent.service";
 
@@ -146,7 +153,10 @@ in
             then serverTokenPath
             else agentTokenPath;
           agentTokenFile = lib.mkIf isServer agentTokenPath;
-          nodeIP = "${nodeIPv4},${nodeIPv6}";
+          nodeIP =
+            if nodeIPv4 == null
+            then null
+            else "${nodeIPv4},${nodeIPv6}";
           nodeLabel = computedNodeLabels;
           images = effectiveImages;
           cisHardening = settings.profile == "cis";

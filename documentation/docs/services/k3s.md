@@ -105,7 +105,7 @@ inventory.instances = {
 - **Public addresses** need an `entry` machine and a pool with
   `public = true`: see [edge](edge.md#on-the-tailnet). A node needs no
   setting for it.
-- `rke2` refuses `network.tailnet` for now.
+- `rke2` takes `network.tailnet` too.
 
 The suites `k3s-tailnet-join`, `k3s-tailnet-hostile`, `k3s-tailnet-ha` and
 `k3s-tailnet-entry` prove it.

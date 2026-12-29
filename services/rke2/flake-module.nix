@@ -61,6 +61,56 @@ in rec {
       imports = [./tests/vm/upgrade.nix];
       inherit clan;
     };
+    # A cluster on the clan's tailnet (specs/tailnet-services.md §5).
+    rke2-tailnet-join = {
+      imports = [(import ./tests/vm/tailnet-join.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # The same under attack (§8).
+    rke2-tailnet-hostile = {
+      imports = [(import ./tests/vm/tailnet-hostile.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # Three servers, the third added later, the first lost.
+    rke2-tailnet-ha = {
+      imports = [(import ./tests/vm/tailnet-ha.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # Public addresses, with nodes that are entries (§6).
+    rke2-tailnet-entry-node = {
+      imports = [(import ./tests/vm/tailnet-entry-node.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # Workers made from an image come and go (§9).
+    rke2-tailnet-elastic = {
+      imports = [(import ./tests/vm/tailnet-elastic.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
     rke2-hostile = {
       imports = [./tests/vm/hostile.nix];
       inherit clan;
