@@ -76,12 +76,33 @@
         sleep 2
       done
       [ -n "$left" ] || echo "drained in $((SECONDS - end + ${toString evictFor})) s"
+      # D289: what is left (the DaemonSets) stops here, not by the kubelet.
+      # The entries have to have heard first (D288), and a kubelet that
+      # runs would start it again.
+      [ "$SECONDS" -ge 5 ] || sleep $((5 - SECONDS))
+      systemctl stop ${runtimeUnit} || true
+      systemctl kill --signal=TERM 'cri-containerd-*.scope' || true
+      for _ in $(seq 30); do
+        [ -n "$(systemctl list-units --state=active --plain --no-legend 'cri-containerd-*.scope')" ] || break
+        sleep 1
+      done
+      systemctl kill --signal=KILL 'cri-containerd-*.scope' 2>/dev/null || true
+      echo "the containers are stopped"
     '';
     shutdownConf = builtins.toJSON {
       apiVersion = "kubelet.config.k8s.io/v1beta1";
       kind = "KubeletConfiguration";
-      shutdownGracePeriod = "60s";
-      shutdownGracePeriodCriticalPods = "10s";
+      # D289: the kubelet stops every pod the moment a shutdown begins and
+      # asks no PodDisruptionBudget. A worker that moves its pods away
+      # itself has that off.
+      shutdownGracePeriod =
+        if evictFor == null
+        then "60s"
+        else "0s";
+      shutdownGracePeriodCriticalPods =
+        if evictFor == null
+        then "10s"
+        else "0s";
     };
     # an agent has no admin kubeconfig: its kubelet's identity cordons
     nodeKubeconfig =
@@ -97,7 +118,7 @@
     '';
     stop = pkgs.writeShellApplication {
       name = "${namePrefix}-drain-stop";
-      runtimeInputs = [pkgs.kubectl pkgs.coreutils pkgs.jq];
+      runtimeInputs = [pkgs.kubectl pkgs.coreutils pkgs.jq pkgs.systemd];
       text = ''
         ${head}
         echo "shutdown: draining $node"

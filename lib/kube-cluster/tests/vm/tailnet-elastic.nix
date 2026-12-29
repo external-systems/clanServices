@@ -230,9 +230,14 @@ in {
           alpha.wait_until_succeeds(f"test -z \"$({KUBECTL} get node ${distro}-4711 -o jsonpath='{{.spec.unschedulable}}')\"", timeout=120)
 
       with subtest("a worker that shuts down moves its pods away first, and loses nothing"):
-          alpha.succeed(f"{KUBECTL} apply -f /etc/tailnet/app.json")
+          # both pods on the worker that leaves: only the budget keeps one
+          alpha.succeed(f"{KUBECTL} cordon ${distro}-4712; {KUBECTL} apply -f /etc/tailnet/app.json")
           alpha.wait_until_succeeds(f"{KUBECTL} rollout status deployment/app --timeout=20s", timeout=120)
           print(alpha.succeed(f"{KUBECTL} get pods -l app=app -o wide"))
+          before = alpha.succeed(f"{KUBECTL} get pods -l app=app -o jsonpath='{{.items[*].spec.nodeName}}'").split()
+          assert before == ["${distro}-4711"] * 2, before
+          alpha.succeed(f"{KUBECTL} uncordon ${distro}-4712")
+          alpha.succeed(f"systemd-run --unit=count --setenv=PATH=/run/current-system/sw/bin $(command -v bash) -c 'while sleep 0.2; do env {KUBECTL} get deployment app -o json | jq -r \".status.availableReplicas // 0\" >> /tmp/available; done'")
           start_asking()
           client.succeed("sleep 5")
           started = time.monotonic()
@@ -250,11 +255,14 @@ in {
           where = alpha.succeed(f"{KUBECTL} get pods -l app=app --field-selector status.phase=Running -o jsonpath='{{.items[*].spec.nodeName}}'").split()
           print(f"the app runs on {where}")
           client.succeed("sleep 10")
+          available = alpha.succeed("systemctl stop count; cat /tmp/available").split()
+          print(f"pods of the app that ran: at least {min(available)} in {len(available)} looks")
           failed = stop_asking("a worker shuts down")
           if failed:
               why(delta)
           assert where == ["${distro}-4712"] * 2, where
           assert not failed, failed
+          assert len(available) > 30 and "0" not in available, available
           gone("${distro}-4711", 240)
 
       with subtest("a worker dies: its Node goes, the others stay"):

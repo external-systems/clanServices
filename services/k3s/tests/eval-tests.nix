@@ -2165,6 +2165,8 @@ in {
       hostName = gamma.networking.hostName;
       first = gamma.systemd.services.clan-elastic.requiredBy;
       nodeName = map (config: config.clan.kubeClusters.k3s.renderedDistroConfig.node-name or null) [alpha beta gamma];
+      # D289: this one's kubelet leaves the pods to the drain
+      grace = map (config: lib.any (lib.hasInfix ''"shutdownGracePeriod":"0s"'') config.systemd.tmpfiles.rules) [beta gamma];
       # D287: a power cut leaves no empty files
       root = map (config: builtins.elem "nodelalloc" config.fileSystems."/".options) [beta gamma];
       # nobody else has the unit
@@ -2180,6 +2182,7 @@ in {
       named = false;
       hostName = "";
       first = ["tailscaled.service" "tailscaled-autoconnect.service" "haproxy.service" "k3s.service"];
+      grace = [false true];
       root = [false true];
       nodeName = ["alpha" "beta" null];
       notOnMembers = false;
