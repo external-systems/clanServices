@@ -102,6 +102,8 @@ in {
       tailnetPeers.queries.${table} = {
         tags = cfg.peerTags;
         inherit run;
+        # without it no public address is served; the cluster starts anyway
+        required = false;
       };
       guards =
         {

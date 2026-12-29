@@ -67,6 +67,10 @@ class PublicEntry(unittest.TestCase):
     def test_an_entry_outside_the_cluster_needs_no_rule(self):
         self.assertEqual(program.rules({**ENTRY, "ownPods": False}), [])
 
+    def test_a_list_without_our_devices(self):
+        # what `ip` prints before the kernel knows the tunnel's type
+        self.assertEqual(program.held_tunnels([{}, {}, {"ifname": "ip6tnl0", "mtu": 1452}], NODE), {})
+
     def test_rules_of_others_stay(self):
         others = [("-4", 5270, (), 52), ("-4", 0, (), "local")]
         self.assertEqual(program.rule_commands([], others, PREFERENCES), [])

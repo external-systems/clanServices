@@ -22,9 +22,10 @@ def ip(*args, check=True):
 
 
 def ip_json(*args):
-    # a table without a route is an error, and means none
+    # a table without a route is an error, and means none. A list by type
+    # holds an empty object for every device of another type.
     out = ip("-j", *args, check=False)
-    return json.loads(out) if out.strip() else []
+    return [item for item in json.loads(out) if item] if out.strip() else []
 
 
 def address(entry, family, version):
@@ -75,7 +76,7 @@ def tunnels(settings, own6, entries, held=()):
 def held_tunnels(links, settings):
     held = {}
     for link in links:
-        name = link["ifname"]
+        name = link.get("ifname")
         if name in (settings["tunnel"], *settings["replyLinks"]):
             data = link.get("linkinfo", {}).get("info_data", {})
             remote = data.get("remote", "::")

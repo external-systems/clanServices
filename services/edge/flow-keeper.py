@@ -45,7 +45,7 @@ def ip_json(*args):
     done = ip("-j", *args, check=False)
     if done.returncode != 0 and "FIB table does not exist" not in done.stderr:
         raise RuntimeError(f"ip {' '.join(args)}: {done.stderr.strip()}")
-    return json.loads(done.stdout) if done.stdout.strip() else []
+    return [item for item in json.loads(done.stdout) if item] if done.stdout.strip() else []
 
 
 def family(prefix):
