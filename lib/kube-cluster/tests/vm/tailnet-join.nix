@@ -71,6 +71,21 @@ in {
         after = beta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${distro}.service")
         fact("KT04 the cluster's unit keeps running", before == after, after.strip())
 
+    with subtest("the servers become known while HAProxy still starts"):
+        config = beta.succeed("readlink -f /etc/haproxy.cfg").strip()
+        port = beta.succeed(f"grep -A6 -E '^ *frontend .*_kubeapi' {config} | grep -oE 'bind 127.0.0.1:[0-9]+' | head -1 | cut -d: -f2").strip()
+        fact("KT04 the API's front answers", beta.execute(f"curl -sk -m 5 https://127.0.0.1:{port}/version")[0] == 0, port)
+        # HAProxy has read its file, and systemd still calls it `activating`.
+        beta.succeed("mkdir -p /run/systemd/system/haproxy.service.d && printf '[Service]\\nExecStartPost=/run/current-system/sw/bin/sleep 8\\n' > /run/systemd/system/haproxy.service.d/slow.conf && systemctl daemon-reload")
+        beta.succeed(f"systemctl stop haproxy; sed -i '/^ *server /d' {config}; systemctl start --no-block haproxy; sleep 4; test $(systemctl is-active haproxy) = activating")
+        fact("KT04 without a server the API's front is dead", beta.execute(f"curl -sk -m 5 https://127.0.0.1:{port}/version")[0] != 0, port)
+        beta.succeed("systemctl restart --no-block tailnet-peers.service")
+        beta.wait_until_succeeds(f"grep -qE '^ *server ' {config}", timeout=30)
+        code, _ = beta.execute(f"for i in $(seq 30); do curl -sk -m 5 https://127.0.0.1:{port}/version && exit 0; sleep 1; done; exit 1")
+        print(beta.execute("journalctl -b -t systemd --no-pager | grep -i haproxy | tail -8")[1])
+        fact("KT04 HAProxy takes servers it learns while it starts", code == 0, port)
+        beta.succeed("rm -r /run/systemd/system/haproxy.service.d && systemctl daemon-reload")
+
     with subtest("pods across nodes"):
         for machine in [alpha, beta]:
             machine.wait_until_succeeds("test -s /var/lib/${distro}-${distro}-pod-routes/blocks.json", timeout=120)

@@ -30,6 +30,7 @@ class TailnetNode(unittest.TestCase):
             "table": "kube-test",
             "nft": "nft",
             "systemctl": "systemctl",
+            "haproxyReload": "k3s-test-haproxy.service",
             "distroConfig": str(self.root / "etc/50-node-ip.yaml"),
             "haproxyTemplate": str(self.root / "template"),
             "haproxyConfig": str(self.root / "haproxy.cfg"),
