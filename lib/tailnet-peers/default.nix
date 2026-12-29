@@ -23,7 +23,7 @@
     runtime = "/run/tailnet-peers";
     resync = 60;
     retry = 5;
-    queries = lib.mapAttrs (_: query: {inherit (query) tags run required;}) cfg.queries;
+    queries = lib.mapAttrs (_: query: {inherit (query) tags run required details;}) cfg.queries;
   });
 in {
   options.clanServices.tailnetPeers.queries = mkOption {
@@ -38,6 +38,11 @@ in {
           type = types.nullOr types.path;
           default = null;
           description = "A program run as root with the path of the file, after a start and when the file changes; again every 5 seconds until it succeeds. It must change nothing when nothing changed.";
+        };
+        details = mkOption {
+          type = types.bool;
+          default = false;
+          description = "Write each machine's name in the tailnet and its tags too. A machine chooses its name: use it as a label, never to decide.";
         };
         required = mkOption {
           type = types.bool;

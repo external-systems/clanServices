@@ -25,6 +25,9 @@ Roles: `server`, `target`. The service's own page: [monitoring](../../services/m
 | `retention` | string | `"15d"` | How long Prometheus keeps samples. |
 | `ruleFiles` | list of absolute path | `[ ]` | More alert and recording rule files. |
 | `scrapeInterval` | string | `"30s"` | How often Prometheus reads its targets. |
+| `tailnetAddress` | null or (submodule) | `null` | Watch over the clan's tailnet: the server announces these two addresses there and binds its listeners to them, and finds the targets and the nodes of `clusters` by their tags. Pods push to `ipv4` or `ipv6`. Every machine of the instance is a client of the clan's `headscale`. null: over the `routed-fabric` loopbacks. |
+| `tailnetAddress.ipv4` | string | **required** | The server's ipv4 address, one that nothing else in the clan uses. |
+| `tailnetAddress.ipv6` | string | **required** | The server's ipv6 address, one that nothing else in the clan uses. |
 
 ## Role `target` { #role-target }
 

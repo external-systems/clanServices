@@ -27,7 +27,8 @@ inventory.instances.monitoring = {
   error.
 - A machine is the server of at most one instance and a target of at
   most one instance.
-- Every machine of the service holds a `routed-fabric` role. Put the
+- Every machine of the service holds a `routed-fabric` role, or the
+  service runs over the clan's tailnet (below). Put the
   server on a fabric member that is no cluster node when least
   privilege matters.
 - Alertmanager runs alone: its cluster port (9094) is off.
@@ -46,7 +47,7 @@ pushes (below).
 | `wireguard` | 9586 (one series set per peer) | every target |
 | `systemd` | 9558 (services and timers only) | every target |
 | `<cluster>-cilium-agent` | 9962 | every node of `clusters` |
-| `<cluster>-cilium-operator` | 9963 | every node of `clusters` |
+| `<cluster>-cilium-operator` | 9963 | every node of `clusters`; two of them run it |
 | `<cluster>-cilium-envoy` | 9964 | every node of `clusters` |
 | `<cluster>-hubble` | 9965 (workload labels only) | every node of `clusters` |
 | `<cluster>-etcd` | 2381 | every server of `clusters` |
@@ -69,6 +70,41 @@ against the cluster's server CA.
 | `<cluster>-apiserver` | the API port, `/metrics` | every server |
 
 Set `kubeMetrics = false` and the server holds no cluster credential.
+
+## Over the clan's tailnet
+
+Set the server's address and the service needs no fabric (D284,
+`specs/tailnet-services.md` §9b):
+
+```nix
+inventory.instances.monitoring = {
+  module.name = "monitoring";
+  roles.server.machines.mon.settings = {
+    clusters = ["k3s"];
+    tailnetAddress = {
+      ipv4 = "10.90.0.1";
+      ipv6 = "fd00:90::1";
+    };
+  };
+  roles.target.tags.servers = {};
+};
+```
+
+- Choose two addresses nothing else in the clan uses. The server announces
+  them on the tailnet; pods push to them.
+- Every machine of the instance is a client of the clan's `headscale`, and
+  so are the clusters' nodes (`network.tailnet`).
+- The server finds targets and nodes by tag. A new or elastic worker
+  shows up by itself; one that leaves the tailnet goes.
+- **A new role gives a machine a new tag, and Headscale takes tags from the
+  join key only.** A machine that joined before needs a new key.
+- A target is a tagged machine: it no longer reaches everything its owner
+  does. Make servers targets, not the laptop you work on.
+- Open Grafana at `http://<the server's name in the tailnet>:3000`. It
+  answers whom Headscale's policy lets in. Prometheus and Alertmanager have no login
+  and answer on the server only.
+- Not there: the WireGuard exporter (tailscaled holds its own WireGuard)
+  and a router's CoreDNS and CoreRAD metrics.
 
 ## What is open
 
@@ -153,8 +189,8 @@ Pods never reach Prometheus. They write to the push port, 9201:
 
 ## Alerts
 
-`defaultRules` (on) loads a minimal rule set: a target down, a BGP
-session down, a guard lockdown, a source filter missing, Cilium drift
+`defaultRules` (on) loads a minimal rule set: a target down, no
+Cilium operator of a cluster (it runs on two nodes only), a BGP session down, a guard lockdown, a source filter missing, Cilium drift
 (`CILIUM DRIFT` in a node's journal) and a stale probe. Every target runs the clan state probe
 every 30 s; the node exporter serves what it saw (`clan_*` series).
 

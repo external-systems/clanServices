@@ -17,14 +17,14 @@
   };
 
   # rows: the matrix of ./firewall.nix. A row's classes `members` and
-  # `servers` are sets filled at run time; `pods` and `meshPods` are the
+  # `servers` (and `scrapers`) are sets filled at run time; `pods` and `meshPods` are the
   # ranges of `podSources`. A class this table does not know fails.
   mkGuardTable = {
     rows,
     podSources,
   }: let
     sourcesOf = key: class:
-      if lib.elem class ["members" "servers"]
+      if lib.elem class ["members" "servers" "scrapers"]
       then "@${class}${lib.removePrefix "v" key}"
       else if lib.elem class ["pods" "meshPods"]
       then setOf podSources.${key}
@@ -44,6 +44,10 @@
     ${set "members6" "ipv6_addr"}
     ${set "servers4" "ipv4_addr"}
     ${set "servers6" "ipv6_addr"}
+    ${lib.optionalString (lib.any (row: lib.elem "scrapers" row.from) rows) ''
+      ${set "scrapers4" "ipv4_addr"}
+      ${set "scrapers6" "ipv6_addr"}
+    ''}
     ${lib.concatMapStringsSep "\n" chain rows}
     chain origin {
       type filter hook prerouting priority raw; policy accept;
@@ -144,6 +148,8 @@ in {
     haproxyTemplate,
     ports,
     tags,
+    # the tags of the machines that read this cluster's metrics
+    scraperTags ? [],
     nodeName,
     dataDir,
   }: let
@@ -187,10 +193,12 @@ in {
     };
     name = "${distroName}-${instanceName}";
     table = tableName instanceName;
-    queries = {
-      servers = "${name}-servers";
-      members = "${name}-members";
-    };
+    queries =
+      {
+        servers = "${name}-servers";
+        members = "${name}-members";
+      }
+      // lib.optionalAttrs (scraperTags != []) {scrapers = "${name}-scrapers";};
     haproxyConfig = "/run/${name}/haproxy.cfg";
     distroConfig = "/etc/rancher/${distroName}/config.yaml.d/50-tailnet-${instanceName}.yaml";
     program = pkgs.writers.writePython3 "tailnet-node" {flakeIgnore = ["E501"];} (builtins.readFile ./tailnet-node.py);
@@ -211,6 +219,12 @@ in {
       };
       ${queries.members} = {
         tags = [tags.server tags.worker];
+        inherit run;
+      };
+      # nobody waits for a scraper
+      "${name}-scrapers" = lib.mkIf (scraperTags != []) {
+        tags = scraperTags;
+        required = false;
         inherit run;
       };
     };

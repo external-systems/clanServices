@@ -5,17 +5,19 @@ file, and a command run when they change (specs/tailnet-services.md §3.2).
 
 The config: {"socket": path, "state": dir, "runtime": dir, "resync":
 seconds, "retry": seconds, "queries": {name: {"tags": [tag], "run":
-command or null, "required": bool}}}. The service is ready when every
-required query is settled.
+command or null, "required": bool, "details": bool}}}. The service is ready
+when every required query is settled.
 
 It asks this machine's tailscaled, never the network. Tags come from
-Headscale; a name is the peer's own choice, so none is read. For each
-query it writes <runtime>/<name>.json:
+Headscale; a name is the peer's own choice, so it decides nothing. For
+each query it writes <runtime>/<name>.json:
 
     {"self": {"ipv4": ..., "ipv6": ...},
      "peers": [{"ipv4": ..., "ipv6": ...}, ...]}
 
-sorted by address, so equal peers are an equal file. A machine that is
+sorted by address, so equal peers are an equal file. With `details` each
+machine also has its "name" in the tailnet, a label for people, and its
+"tags". A machine that is
 offline stays in: who is reachable is for BFD and health checks to say.
 
 The last answer is also kept in <state>. It stands while tailscaled does
@@ -64,15 +66,23 @@ def addresses(node):
     }
 
 
-def answer(status, tags):
+def machine(node, details):
+    found = addresses(node)
+    if details:
+        found["name"] = (node.get("DNSName") or "").split(".")[0] or None
+        found["tags"] = sorted(node.get("Tags") or [])
+    return found
+
+
+def answer(status, tags, details=False):
     """The file of one query, or None while tailscaled knows nothing."""
     if status.get("BackendState") != "Running" or not status.get("Self"):
         return None
-    own = addresses(status["Self"])
+    own = machine(status["Self"], details)
     if not own["ipv4"] and not own["ipv6"]:
         return None
     peers = [
-        addresses(peer)
+        machine(peer, details)
         for peer in (status.get("Peer") or {}).values()
         if set(tags) & set(peer.get("Tags") or [])
     ]
@@ -121,12 +131,13 @@ class Query:
         self.saved = os.path.join(config["state"], name + ".json")
         self.retry = config["retry"]
         self.required = spec.get("required", True)
+        self.details = spec.get("details", False)
         self.value = read(self.saved)
         self.written = None
         self.due = 0.0
 
     def update(self, status):
-        new = answer(status, self.tags) if status else None
+        new = answer(status, self.tags, self.details) if status else None
         value = merge(new, self.value)
         if new is not None and value["peers"] != new["peers"]:
             log(f"{self.name}: no peer carries {' '.join(self.tags)}; the last {len(value['peers'])} stand")

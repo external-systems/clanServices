@@ -238,6 +238,22 @@ lives. So:
 in a job, that asks Headscale and the cluster for the two secrets and prints one
 document. An autoscaler calls the same command later.
 
+## 9b. Monitoring
+
+**Built** (D284). One server watches the whole fleet; nothing on it names an
+address.
+
+- Every machine to watch is a target and carries `tag:<instance>-target`; the
+  server carries `tag:<instance>-server`. The nodes of a watched cluster are
+  found by the cluster's own tags.
+- The server's listeners bind one declared address per family, which it
+  announces as a route. Pods push there with their own address, so the push
+  front still knows the cluster by it.
+- An exported tag reaches what the grants name and nothing else. A laptop that
+  becomes a target is no longer the owner's untagged machine: it reaches only
+  what a service names. Watch servers this way, not the machine you work on.
+- A router's CoreDNS and CoreRAD metrics are not read over the tailnet yet.
+
 ## 10. Service by service
 
 Lines with tests, as they are today.
@@ -255,7 +271,7 @@ Lines with tests, as they are today.
 | `lib/guards` | 2,405 | **change** | §8; the forward table and the verifier stay |
 | `netif` | 11,151 | **keep, then trim** | public links stay; what only the fabric used goes |
 | `ingress` | 11,820 | **change** | its backends are found on the tailnet |
-| `monitoring` | 1,942 | **change** | scrapes over the tailnet, by tag; real pod addresses on both sides |
+| `monitoring` | 1,942 | **change** | scrapes over the tailnet, by tag (§9b); real pod addresses on both sides |
 | `attic`, `remote-builder` | 2,555 | **keep** | a tag each |
 | `router`, `lib/gateway` | 5,987 | **keep** | the home LAN |
 | `modes`, `host-tuning`, `mdmesh` | 3,313 | **keep** | not about the transport |
@@ -285,7 +301,8 @@ what it replaces.
    load with no change on any other machine. **This is the promise of §1.2.**
 7. **Move the consumer's cluster.** Its machines are reinstalled, not migrated.
 8. **Delete** `routed-fabric`, `site`, `wireguard-mesh` and what only they used.
-9. **`rke2`**, then `ingress`, `monitoring` and the rest on the tailnet.
+9. **`rke2`** (**built**, D281), **`monitoring`** (**built**, D284), then
+   `ingress` and the rest on the tailnet.
 10. ClusterMesh, and the entry on a LAN router.
 
 The old services stay on `main` until step 8, so that the live machines can still

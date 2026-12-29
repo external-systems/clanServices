@@ -251,12 +251,15 @@ in {
     expected = {
       scrape = {
         clusters = ["k3s"];
+        # its fabric address
+        tag = null;
         hostPorts = [2381 9962 9963 9964 9965];
         kubeMetrics = true;
       };
       # R13: the push front, never Prometheus's port
       endpoint = {
         port = 9201;
+        address = null;
         protocol = "tcp";
         fromClusters = ["k3s"];
       };
@@ -359,6 +362,90 @@ in {
       listen = ["192.168.77.1:9100" "192.168.77.1:9342" "192.168.77.1:9586" "192.168.77.1:9558"];
       ospf = true;
       units = true;
+    };
+  };
+
+  # D284: over the tailnet the server finds its targets by tag, binds its
+  # declared address, and the policy names what it reads. No fabric: `plain`
+  # holds no role of it.
+  test_tailnet = let
+    inventory = lib.recursiveUpdate baseInventory {
+      instances.monitoring.roles = {
+        server.machines.mon.settings.tailnetAddress = {
+          ipv4 = "10.90.0.1";
+          ipv6 = "fd00:90::1";
+        };
+        target.machines.plain = {};
+      };
+    };
+    machines = configsOf inventory;
+    of = role: (builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "monitoring" && scope.roleName == role) (mkEvaled inventory).config.exports))).tailnet;
+    jobs = machines.mon.services.prometheus.scrapeConfigs;
+    etcd = lib.findFirst (job: job.job_name == "k3s-etcd") null jobs;
+    ours = config: lib.filter (item: !item.assertion && lib.hasInfix "monitoring/" item.message) config.assertions;
+  in {
+    expr = {
+      jobs = lib.sort builtins.lessThan (map (job: job.job_name) jobs);
+      static = lib.any (job: job.static_configs or null != null && job.static_configs or [] != []) jobs;
+      etcd = {
+        inherit ((builtins.head etcd.file_sd_configs)) files;
+        port = (builtins.head etcd.relabel_configs).replacement;
+      };
+      listen = machines.mon.services.prometheus.listenAddress;
+      queries = lib.mapAttrs (_: query: query.tags) machines.mon.clanServices.tailnetPeers.queries;
+      serverTags = (of "server").tags;
+      targetTags = (of "target").tags;
+      inherit (of "server") routes grants;
+      exporter = machines.plain.services.prometheus.exporters.node.listenAddress;
+      wireguard = machines.plain.services.prometheus.exporters.wireguard.enable;
+      failed = map (item: item.message) (ours machines.mon ++ ours machines.plain);
+    };
+    expected = {
+      jobs = ["frr" "k3s-apiserver" "k3s-cadvisor" "k3s-cilium-agent" "k3s-cilium-envoy" "k3s-cilium-operator" "k3s-etcd" "k3s-hubble" "k3s-kubelet" "k3s-kubelet-probes" "k3s-kubelet-resource" "node" "systemd"];
+      static = false;
+      etcd = {
+        files = ["/run/monitoring-monitoring/k3s-servers.json"];
+        port = "$1:2381";
+      };
+      listen = "10.90.0.1";
+      queries = {
+        monitoring-monitoring-targets = ["tag:monitoring-target"];
+        monitoring-monitoring-k3s-nodes = ["tag:k3s-server" "tag:k3s-worker"];
+        monitoring-monitoring-k3s-servers = ["tag:k3s-server"];
+        # it is a target too
+        monitoring-monitoring-server = ["tag:monitoring-server"];
+      };
+      serverTags = ["tag:monitoring-server"];
+      targetTags = ["tag:monitoring-target"];
+      routes = {
+        "10.90.0.1/32" = ["tag:monitoring-server"];
+        "fd00:90::1/128" = ["tag:monitoring-server"];
+      };
+      grants = [
+        {
+          src = ["tag:monitoring-server"];
+          dst = ["tag:monitoring-target"];
+          ip = ["tcp:9342" "tcp:9100" "tcp:9558"];
+        }
+        {
+          src = ["tag:monitoring-server"];
+          dst = ["tag:k3s-server" "tag:k3s-worker"];
+          ip = ["tcp:9962" "tcp:9964" "tcp:9963" "tcp:9965" "tcp:10250"];
+        }
+        {
+          src = ["tag:monitoring-server"];
+          dst = ["tag:k3s-server"];
+          ip = ["tcp:2381" "tcp:6443"];
+        }
+        {
+          src = ["10.42.0.0/16" "fd00:42::/56"];
+          dst = ["10.90.0.1/32" "fd00:90::1/128"];
+          ip = ["tcp:9201"];
+        }
+      ];
+      exporter = "\${TAILNET_IPV4}";
+      wireguard = false;
+      failed = [];
     };
   };
 

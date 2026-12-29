@@ -28,7 +28,7 @@ declarations themselves, so they always match the code.
 | [k3s](k3s.md) | [`server`](k3s.md#role-server) | 72 | Thin k3s Kubernetes cluster on lib/kube-cluster |
 | [mdmesh](mdmesh.md) | [`server`](mdmesh.md#role-server) | 12 | MDMesh, an Android device manager, for tests and demos: upstream's containers behind an `ingress` instance, no backups |
 | [modes](modes.md) | [`default`](modes.md#role-default) | 2 | Network modes per machine: one network manager per mode, every mode but 'default' a boot-menu specialisation |
-| [monitoring](monitoring.md) | [`server`](monitoring.md#role-server) | 15 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
+| [monitoring](monitoring.md) | [`server`](monitoring.md#role-server) | 18 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
 | [monitoring](monitoring.md) | [`target`](monitoring.md#role-target) | 0 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
 | [netif](netif.md) | [`default`](netif.md#role-default) | 57 | Inventory-owned core host networking: multi-link, multi-instance segments rendered with IfState |
 | [remote-builder](remote-builder.md) | [`client`](remote-builder.md#role-client) | 0 | nixbuild.net-style remote nix builders over ssh-ng: an own sshd per instance, per-machine client keys, named trust |

@@ -9,7 +9,13 @@
 in {
   clan.modules.monitoring = module;
 
-  perSystem = _: {
+  perSystem = {pkgs, ...}: {
+    checks.monitoring-tailnet = pkgs.runCommand "monitoring-tailnet-check" {nativeBuildInputs = [pkgs.python3];} ''
+      cp ${./tailnet.py} tailnet.py
+      cp ${./tests/test_tailnet.py} test_tailnet.py
+      python3 -m unittest -v test_tailnet
+      touch $out
+    '';
     nix-unit.tests.monitoring = import ./tests/eval-tests.nix {
       inherit clanLib lib module;
       exportInterfaces = {
@@ -19,6 +25,18 @@ in {
         tailnet = ../../lib/tailnet-interface.nix;
         router = ../router/router-interface.nix;
       };
+    };
+  };
+
+  # Over the clan's tailnet, with an elastic worker (D284).
+  clanTests.monitoring-tailnet = {
+    imports = [./tests/vm/tailnet.nix];
+    clan = {
+      modules = {
+        inherit (self.clan.modules) headscale k3s netif;
+        monitoring = module;
+      };
+      inherit (self.lib) exportInterfaces;
     };
   };
 

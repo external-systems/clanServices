@@ -37,7 +37,13 @@ in {
     # own source class: [{ name; ports; from; protocol ? "tcp";
     # to ? { v4; v6; } }]
     hostServiceRows ? [],
-  }:
+    # a cluster on the tailnet has scrapers of the kubelet and the API:
+    # the class `scrapers` joins those rows, as its guard table lets one
+    # row alone judge a port (./tailnet.nix)
+    metricsFromScrapers ? false,
+  }: let
+    scrapers = lib.optional metricsFromScrapers "scrapers";
+  in
     lib.filter (row: row.on) (map (row: row // {on = true;}) hostServiceRows
       ++ [
         {
@@ -45,7 +51,7 @@ in {
           # (the translation keeps the pod source)
           name = "api";
           ports = [kubeapiPort];
-          from = ["members" "pods"];
+          from = ["members" "pods"] ++ scrapers;
           on = isServer;
         }
         {
@@ -60,7 +66,7 @@ in {
           # the API server reads logs and runs exec
           name = "kubelet";
           ports = [10250];
-          from = ["servers"] ++ lib.optional kubeletFromPods "pods";
+          from = ["servers"] ++ lib.optional kubeletFromPods "pods" ++ scrapers;
           on = true;
         }
         {
