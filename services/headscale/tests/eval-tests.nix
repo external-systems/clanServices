@@ -458,6 +458,42 @@ in {
     };
   };
 
+  # a relay on chosen addresses (D270): one process per family, linked
+  test_relayListen = let
+    with' = listen:
+      variant {
+        tailnet.roles.relay.machines.laptop.settings = {
+          hostname = "relay.example.org";
+          region = 900;
+          inherit listen;
+        };
+      };
+    units = fleet: lib.filterAttrs (n: _: lib.hasPrefix "headscale-tailnet-relay" n) fleet.laptop.config.systemd.services;
+    both = with' {
+      ipv4 = "192.0.2.10";
+      ipv6 = "2001:db8::10";
+    };
+    one = with' {ipv4 = "192.0.2.10";};
+    start = fleet: name: (units fleet).${name}.serviceConfig.ExecStart;
+  in {
+    expr = {
+      all = lib.attrNames (units (with' {}));
+      both = lib.attrNames (units both);
+      one = lib.attrNames (units one);
+      v4 = lib.hasInfix "-a=192.0.2.10:443 " (start both "headscale-tailnet-relay-ipv4") && lib.hasInfix "-mesh-with=relay.example.org:443/2001:db8::10" (start both "headscale-tailnet-relay-ipv4");
+      v6 = lib.hasInfix "-a=[2001:db8::10]:443 " (start both "headscale-tailnet-relay-ipv6") && lib.hasInfix "-mesh-with=relay.example.org:443/192.0.2.10" (start both "headscale-tailnet-relay-ipv6");
+      oneMesh = lib.hasInfix "mesh" (start one "headscale-tailnet-relay-ipv4");
+    };
+    expected = {
+      all = ["headscale-tailnet-relay"];
+      both = ["headscale-tailnet-relay-ipv4" "headscale-tailnet-relay-ipv6"];
+      one = ["headscale-tailnet-relay-ipv4"];
+      v4 = true;
+      v6 = true;
+      oneMesh = false;
+    };
+  };
+
   # D265: any backup provider of clan-core finds the server's state, and
   # a machine that only joins has none
   test_clanState = {

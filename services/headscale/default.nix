@@ -388,13 +388,24 @@ in {
               RegionCode = name;
               RegionName = name;
               Nodes = [
-                {
-                  Name = "${toString relay.region}a";
-                  RegionID = relay.region;
-                  HostName = relay.hostname;
-                  DERPPort = relay.port;
-                  STUNPort = relay.stunPort;
-                }
+                ({
+                    Name = "${toString relay.region}a";
+                    RegionID = relay.region;
+                    HostName = relay.hostname;
+                    DERPPort = relay.port;
+                    STUNPort = relay.stunPort;
+                  }
+                  # clients dial these and ask no DNS; "none" is no such family
+                  // lib.optionalAttrs (relay.listen.ipv4 != null || relay.listen.ipv6 != null) {
+                    IPv4 =
+                      if relay.listen.ipv4 == null
+                      then "none"
+                      else relay.listen.ipv4;
+                    IPv6 =
+                      if relay.listen.ipv6 == null
+                      then "none"
+                      else relay.listen.ipv6;
+                  })
               ];
             })
           relays;
@@ -789,6 +800,20 @@ in {
           default = 443;
           description = "The relay's TCP port (TLS, both families).";
         };
+        listen = {
+          ipv4 = mkOption {
+            type = types.nullOr (types.strMatching "[0-9.]+");
+            default = null;
+            example = "192.0.2.10";
+            description = "The one IPv4 address of this machine the relay listens on, TLS and STUN. With `listen.ipv4` and `listen.ipv6` both null it listens on every address; with one of them it serves that family only. For a machine whose other addresses (a floating one) serve something else on the same port. The machine itself must hold the address.";
+          };
+          ipv6 = mkOption {
+            type = types.nullOr (types.strMatching "[0-9a-f:]+");
+            default = null;
+            example = "2001:db8::10";
+            description = "The one IPv6 address, like `listen.ipv4`.";
+          };
+        };
         stunPort = mkOption {
           type = types.port;
           default = 3478;
@@ -829,6 +854,34 @@ in {
         files = settings.tls.mode == "files";
         servers = lib.attrValues (roles.server.machines or {});
         unit = "headscale-${instanceName}-relay";
+        # derper listens on every address or on one. So one process per
+        # address, and with two they forward to each other (a mesh): to the
+        # clients they are one relay.
+        bound = lib.filterAttrs (_: address: address != null) settings.listen;
+        meshed = lib.length (lib.attrNames bound) == 2;
+        processes =
+          if bound == {}
+          then {
+            ${unit} = {
+              address = "";
+              key = "derper.key";
+              other = null;
+            };
+          }
+          else
+            lib.mapAttrs' (family: address:
+              lib.nameValuePair "${unit}-${family}" {
+                address =
+                  if family == "ipv6"
+                  then "[${address}]"
+                  else address;
+                key = "derper-${family}.key";
+                other =
+                  if meshed
+                  then lib.head (lib.attrValues (removeAttrs bound [family]))
+                  else null;
+              })
+            bound;
       in {
         assertions = [
           {
@@ -849,62 +902,82 @@ in {
           }
         ];
 
-        systemd.services.${unit} = {
-          description = "Tailscale relay (DERP and STUN) of ${instanceName}";
-          wantedBy = ["multi-user.target"];
-          wants = ["network-online.target"];
-          after = ["network-online.target"];
-          # derper wants <hostname>.crt and .key in one directory
-          preStart = lib.mkIf files ''
-            install -m 0400 "$CREDENTIALS_DIRECTORY/cert" "$RUNTIME_DIRECTORY/${settings.hostname}.crt"
-            install -m 0400 "$CREDENTIALS_DIRECTORY/key" "$RUNTIME_DIRECTORY/${settings.hostname}.key"
-          '';
-          serviceConfig = {
-            ExecStart = lib.concatStringsSep " " [
-              (lib.getExe' pkgs.tailscale.derper "derper")
-              "-a=:${toString settings.port}"
-              "-http-port=-1"
-              "-hostname=${settings.hostname}"
-              "-c=/var/lib/${unit}/derper.key"
-              "-stun-port=${toString settings.stunPort}"
-              (
-                if files
-                then "-certmode=manual -certdir=/run/${unit}"
-                else "-certmode=letsencrypt -certdir=/var/lib/${unit}/certs"
-              )
-              # only machines of this tailnet; while Headscale is down the
-              # relay lets everyone in, so that it is of use just then
-              "-verify-client-url=${(lib.head servers).settings.serverUrl}/verify"
-            ];
-            LoadCredential = lib.mkIf files ["cert:${settings.tls.certFile}" "key:${settings.tls.keyFile}"];
-            DynamicUser = true;
-            StateDirectory = unit;
-            StateDirectoryMode = "0700";
-            RuntimeDirectory = unit;
-            RuntimeDirectoryMode = "0700";
-            Restart = "always";
-            RestartSec = "5s";
-            AmbientCapabilities = ["CAP_NET_BIND_SERVICE"];
-            CapabilityBoundingSet = ["CAP_NET_BIND_SERVICE"];
-            LockPersonality = true;
-            MemoryDenyWriteExecute = true;
-            NoNewPrivileges = true;
-            PrivateDevices = true;
-            ProtectClock = true;
-            ProtectControlGroups = true;
-            ProtectHome = true;
-            ProtectHostname = true;
-            ProtectKernelLogs = true;
-            ProtectKernelModules = true;
-            ProtectKernelTunables = true;
-            ProtectSystem = "strict";
-            RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
-            RestrictNamespaces = true;
-            RestrictRealtime = true;
-            SystemCallArchitectures = "native";
-            SystemCallFilter = ["@system-service"];
-          };
-        };
+        systemd.services =
+          lib.mapAttrs (name: process: {
+            description = "Tailscale relay (DERP and STUN) of ${instanceName}";
+            wantedBy = ["multi-user.target"];
+            wants = ["network-online.target"];
+            after = ["network-online.target"];
+            # derper wants <hostname>.crt and .key in one directory
+            preStart =
+              lib.optionalString files ''
+                install -m 0400 "$CREDENTIALS_DIRECTORY/cert" "$RUNTIME_DIRECTORY/${settings.hostname}.crt"
+                install -m 0400 "$CREDENTIALS_DIRECTORY/key" "$RUNTIME_DIRECTORY/${settings.hostname}.key"
+              ''
+              # the secret of the two processes; the first one makes it
+              + lib.optionalString meshed ''
+                if [ ! -s "$STATE_DIRECTORY/mesh.key" ]; then
+                  umask 077
+                  od -An -v -tx1 -N32 /dev/urandom | tr -d ' \n' > "$STATE_DIRECTORY/mesh.key.$$"
+                  sync "$STATE_DIRECTORY/mesh.key.$$"
+                  ln "$STATE_DIRECTORY/mesh.key.$$" "$STATE_DIRECTORY/mesh.key" || true
+                  rm "$STATE_DIRECTORY/mesh.key.$$"
+                fi
+              '';
+            serviceConfig = {
+              ExecStart = lib.concatStringsSep " " ([
+                  (lib.getExe' pkgs.tailscale.derper "derper")
+                  "-a=${process.address}:${toString settings.port}"
+                  "-http-port=-1"
+                  "-hostname=${settings.hostname}"
+                  "-c=/var/lib/${unit}/${process.key}"
+                  "-stun-port=${toString settings.stunPort}"
+                  (
+                    if files
+                    then "-certmode=manual -certdir=/run/${name}"
+                    else "-certmode=letsencrypt -certdir=/var/lib/${unit}/certs"
+                  )
+                  # only machines of this tailnet; while Headscale is down the
+                  # relay lets everyone in, so that it is of use just then
+                  "-verify-client-url=${(lib.head servers).settings.serverUrl}/verify"
+                ]
+                ++ lib.optionals (process.other != null) [
+                  "-mesh-psk-file=/var/lib/${unit}/mesh.key"
+                  "-mesh-with=${settings.hostname}:${toString settings.port}/${process.other}"
+                ]);
+              LoadCredential = lib.mkIf files ["cert:${settings.tls.certFile}" "key:${settings.tls.keyFile}"];
+              DynamicUser = true;
+              # one user for both processes: they share the mesh key, and the
+              # certificates of the ACME client with its answers to challenges
+              User = lib.substring 0 31 "relay-${instanceName}";
+              StateDirectory = unit;
+              StateDirectoryMode = "0700";
+              RuntimeDirectory = name;
+              RuntimeDirectoryMode = "0700";
+              Restart = "always";
+              RestartSec = "5s";
+              AmbientCapabilities = ["CAP_NET_BIND_SERVICE"];
+              CapabilityBoundingSet = ["CAP_NET_BIND_SERVICE"];
+              LockPersonality = true;
+              MemoryDenyWriteExecute = true;
+              NoNewPrivileges = true;
+              PrivateDevices = true;
+              ProtectClock = true;
+              ProtectControlGroups = true;
+              ProtectHome = true;
+              ProtectHostname = true;
+              ProtectKernelLogs = true;
+              ProtectKernelModules = true;
+              ProtectKernelTunables = true;
+              ProtectSystem = "strict";
+              RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+              RestrictNamespaces = true;
+              RestrictRealtime = true;
+              SystemCallArchitectures = "native";
+              SystemCallFilter = ["@system-service"];
+            };
+          })
+          processes;
 
         networking.firewall = {
           allowedTCPPorts = [settings.port];

@@ -64,6 +64,14 @@ in {
         modules.headscale = module;
       };
     };
+    # D270: two relays, one of them on chosen addresses
+    headscale-relays = {
+      imports = [./tests/vm/relays.nix];
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules.headscale = module;
+      };
+    };
     # D265: clan-core's borgbackup takes and restores the server's state
     headscale-state = {
       imports = [./tests/vm/state.nix];

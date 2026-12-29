@@ -1,7 +1,7 @@
 # headscale: the current contract
 
 The contract of the `headscale` service, as built in
-`services/headscale/default.nix`. Decisions D102, D121, D123 to D128, D147 and D264 to D269 (`specs/decisions.md`).
+`services/headscale/default.nix`. Decisions D102, D121, D123 to D128, D147 and D264 to D270 (`specs/decisions.md`).
 Use case UC6 (`specs/use-cases.md`): Headscale is a systemd service on a
 machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
@@ -316,6 +316,17 @@ D268 and D269. The machine with Headscale is off, a relay on another machine run
 | HD05 | Headscale starts again after the power cut, seconds after its first start, and every node is where it was |
 | HD06 | After a reboot the traffic leaves the relay for the direct path |
 
+`headscale-relays` (`services/headscale/tests/vm/relays.nix`), clauses D267
+and D270:
+
+| Id | Proves |
+| --- | --- |
+| HR01 | On chosen addresses the relay answers in both families, and a web server keeps the same port on another address |
+| HR02 | The relay does not answer on the other address: no STUN, no DERP (control: its own addresses) |
+| HR03 | A client that reaches it by IPv4 only and one by IPv6 only talk through it |
+| HR04 | With one of two relays lost and Headscale up, clients move to the other |
+| HR05 | With a relay and Headscale lost and a node rebooted, Headscale's return joins the nodes again |
+
 `headscale-state` (`services/headscale/tests/vm/state.nix`), clause D265:
 
 | Id | Proves |
@@ -393,14 +404,26 @@ suite boots a deploy over the tailnet.
 | `region` | (required) | The relay's number, 900 to 998, one of its own per relay |
 | `port` | `443` | TCP port (TLS) |
 | `stunPort` | `3478` | STUN port (UDP) |
+| `listen.ipv4`, `listen.ipv6` | `null` | The one address per family the relay listens on; both `null`: every address |
 | `tls.mode` | `"letsencrypt"` | The relay's own ACME client (needs port 443), or `files` |
 | `tls.certFile`, `tls.keyFile` | `null` | `files`: certificate and key paths |
 
 - With a relay in the instance, Headscale's own (region 999) is off
   (§5): no client sits on a relay that goes down with Headscale.
-- Losing a relay is no problem while Headscale runs. Two relays cover the
-  loss of one relay and Headscale together, for clients that sit on the
-  other *(not tested)*.
+- Losing a relay is no problem while Headscale runs: clients move to
+  another one (HR04).
+- With a relay **and** Headscale lost, a node that reboots can be cut off
+  from its peers, also with a second relay up: a peer may have moved to
+  that one, and nobody can tell the rebooted node. A short loss ends when
+  the relay is back. After some two minutes the peer has closed its old
+  connection to that relay, and only Headscale's return joins them again
+  (HR05). So bring Headscale back first.
+- **Chosen addresses (D270):** with `listen` the relay leaves the port on
+  the machine's other addresses alone, a floating one for example. There
+  is one `derper` per family, and the two forward to each other with a
+  secret the machine makes itself. The relay map names the addresses, so
+  clients ask no DNS. The DNS name must still point at them for Let's
+  Encrypt *(two processes sharing one certificate: not tested)*.
 - It is Tailscale's `derper` under a user of its own, with no login to the
   tailnet.
 - It asks Headscale (`/verify`) before it lets a client in. While

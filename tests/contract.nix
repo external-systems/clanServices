@@ -124,6 +124,10 @@
       "D268" = ["HD01" "HD02" "HD03" "HD04" "HD06"];
       "D269" = ["HD05"];
     };
+    "services/headscale/tests/vm/relays.nix" = {
+      "D267" = ["HR04" "HR05"];
+      "D270" = ["HR01" "HR02" "HR03"];
+    };
     "services/headscale/tests/vm/state.nix" = {
       "D265" = ["HS14" "HS15" "HS16"];
     };
