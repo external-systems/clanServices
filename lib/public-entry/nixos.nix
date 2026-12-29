@@ -1,0 +1,259 @@
+# A machine's part in a cluster's public addresses over the tailnet
+# (specs/tailnet-services.md §6). `edge` sets the role `entry`; `k3s` sets
+# `node` on every node of a cluster with a public pool, so a node needs no
+# setting of its own.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}: let
+  inherit (lib) mkOption types;
+  entry = import ./default.nix {inherit lib;};
+  c = entry.constants;
+  cfg = config.clanServices.publicEntry;
+  isEntry = cfg.role == "entry";
+  tailnetLink = "tailscale0";
+  table = "public-entry";
+  frrConfig = "/run/public-entry/frr.conf";
+  isV6 = lib.hasInfix ":";
+  setOf = values: "{ ${lib.concatStringsSep ", " values} }";
+  perFamily = render: let
+    v4 = builtins.filter (pool: !(isV6 pool)) cfg.pools;
+    v6 = builtins.filter isV6 cfg.pools;
+  in
+    lib.concatStringsSep "\n      " (lib.optional (v4 != []) (render "ip" (setOf v4)) ++ lib.optional (v6 != []) (render "ip6" (setOf v6)));
+
+  python = name: file: pkgs.writers.writePython3 name {flakeIgnore = ["E501"];} (builtins.readFile file);
+  settings = pkgs.writeText "public-entry.json" (builtins.toJSON ({
+      inherit (cfg) role pools;
+      inherit (c) tunnel replyLinks replyTable selfReplyTable selfLink selfCiliumLink selfHop selfHopPeer tailnet6;
+      ownPods = false;
+      podRanges = [];
+      mtu = entry.innerMtu cfg.tailnetMtu;
+      preferences = [80 81 91 5280 5281];
+      inherit table frrConfig;
+      query = "/run/tailnet-peers/${table}.json";
+      nft = lib.getExe pkgs.nftables;
+      systemctl = "${pkgs.systemd}/bin/systemctl";
+    }
+    // lib.optionalAttrs (!isEntry) {
+      frrTemplate =
+        pkgs.writeText "public-entry-frr.conf" (entry.frrHeader
+          + entry.nodeFrr {inherit (cfg) pools ciliumAsn;});
+    }));
+  run = pkgs.writeShellScript "public-entry" ''
+    export PATH=${lib.makeBinPath [pkgs.iproute2]}
+    exec ${python "public-entry" ./public-entry.py} ${settings}
+  '';
+
+  keeperSettings = pkgs.writeText "flow-keeper.json" (builtins.toJSON {
+    inherit (cfg) pools;
+    uplinks = [cfg.uplink];
+    table = c.keeperTable;
+    pref = c.keeperPref;
+    buckets = 1024;
+    idleSeconds = 20;
+  });
+  keeper = "${python "flow-keeper" ../../services/edge/flow-keeper.py} ${keeperSettings}";
+in {
+  imports = [../guards ../tailnet-peers];
+
+  options.clanServices.publicEntry = {
+    role = mkOption {
+      type = types.nullOr (types.enum ["entry" "node"]);
+      default = null;
+      description = "`entry`: the public addresses arrive here. `node`: its pods serve them. Null: neither.";
+    };
+    pools = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "The cluster's public addresses (CIDRs, both families).";
+    };
+    peerTags = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      description = "The tags of the other side: on an entry the cluster's nodes, on a node its entries.";
+    };
+    ciliumAsn = mkOption {
+      type = types.nullOr types.int;
+      default = null;
+      description = "The AS number of the cluster's Cilium (a node).";
+    };
+    tailnetMtu = mkOption {
+      type = types.int;
+      default = 1360;
+      description = "The MTU of the tailnet's link.";
+    };
+    uplink = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "The link the public addresses arrive on (an entry).";
+    };
+    routerId = mkOption {
+      type = types.str;
+      default = "192.0.2.1";
+      description = "The BGP router id of an entry: any number that differs between entries.";
+    };
+  };
+
+  config = lib.mkIf (cfg.role != null) {
+    clanServices = {
+      tailnetPeers.queries.${table} = {
+        tags = cfg.peerTags;
+        inherit run;
+        # without it no public address is served; the cluster starts anyway
+        required = false;
+      };
+      guards =
+        {
+          enable = true;
+          tables = ["inet ${table}"];
+        }
+        // (
+          if isEntry
+          then {
+            forwarding = {
+              ipv4 = true;
+              ipv6 = true;
+            };
+            forward = {
+              groups = {
+                public-uplink = [cfg.uplink];
+                public-tunnel = [c.tunnel];
+              };
+              allow = [
+                {
+                  from = "public-uplink";
+                  to = "public-tunnel";
+                }
+                {
+                  from = "public-tunnel";
+                  to = "public-uplink";
+                }
+              ];
+            };
+          }
+          # ahead of Cilium, which takes a packet before nftables sees it:
+          # the tunnel reaches the public addresses and nothing else. The
+          # requests of an entry arrive on its reply device.
+          else {sourceFilter.admit = lib.genAttrs ([c.tunnel] ++ c.replyLinks) (_: cfg.pools);}
+        );
+    };
+
+    services.frr = {
+      bgpd.enable = true;
+      bfdd.enable = true;
+      config = lib.mkIf isEntry (entry.frrHeader
+        + entry.entryFrr {
+          inherit (cfg) pools routerId;
+          ciliumAsn = null;
+        });
+      # a link: the entries change without a deploy
+      configFile = lib.mkIf (!isEntry) frrConfig;
+    };
+
+    boot.kernel.sysctl = lib.mkIf isEntry {
+      # one connection stays on one node
+      "net.ipv4.fib_multipath_hash_policy" = 1;
+      "net.ipv6.fib_multipath_hash_policy" = 1;
+    };
+
+    networking = {
+      firewall.extraInputRules = ''
+        iifname "${tailnetLink}" meta l4proto { 4, 41 } accept comment "public-entry: tunnelled packets, judged by the table ${table}"
+        iifname "${tailnetLink}" tcp dport 179 accept
+        iifname "${tailnetLink}" udp dport 3784 accept
+      '';
+      nftables = {
+        enable = true;
+        tables.${table} = {
+          family = "inet";
+          # WireGuard proves who sent the outer packet. Nothing proves the
+          # inner one, so each side takes only what the other may send.
+          content = ''
+            set peers6 { type ipv6_addr; flags dynamic; }
+            chain peers {
+              type filter hook input priority filter - 10; policy accept;
+              meta l4proto { 4, 41 } iifname != "${tailnetLink}" counter drop comment "a tunnelled packet from outside the tailnet"
+              iifname "${tailnetLink}" meta l4proto { 4, 41 } ip6 saddr != @peers6 counter drop
+              iifname "${tailnetLink}" meta l4proto { 4, 41 } meta nfproto ipv4 counter drop
+              iifname "${tailnetLink}" tcp dport 179 meta nfproto ipv4 counter drop
+              iifname "${tailnetLink}" tcp dport 179 ip6 saddr != @peers6 counter drop
+              iifname "${tailnetLink}" udp dport 3784 meta nfproto ipv4 counter drop
+              iifname "${tailnetLink}" udp dport 3784 ip6 saddr != @peers6 counter drop
+            }
+            ${lib.optionalString isEntry ''
+              chain replies {
+                type filter hook prerouting priority raw; policy accept;
+                ${perFamily (family: pools: ''iifname "${cfg.uplink}" ${family} daddr ${pools} notrack'')}
+                iifname != "${c.tunnel}" accept
+                ${perFamily (family: pools: "fib daddr type != local ${family} saddr ${pools} notrack accept")}
+                counter drop comment "no reply of a public address, or meant for this machine"
+              }
+              chain requests {
+                type filter hook forward priority filter - 10; policy accept;
+                oifname != "${c.tunnel}" accept
+                ${perFamily (family: pools: "${family} daddr ${pools} accept")}
+                counter drop comment "no public address"
+              }
+            ''}
+          '';
+        };
+      };
+    };
+
+    systemd.services = {
+      # a load makes the table anew, with an empty set
+      nftables.serviceConfig = {
+        ExecStartPost = lib.mkAfter ["-${run}"];
+        ExecReload = lib.mkAfter ["${run}"];
+      };
+      frr = {
+        # NixOS starts FRR before `network.target`. A node's FRR waits for
+        # the tailnet, and tailscaled for the network: a cycle, which
+        # systemd breaks by not starting tailscaled at all.
+        before = lib.mkForce [];
+        after = ["network.target"] ++ lib.optional (!isEntry) "tailnet-peers.service";
+        wants = lib.optional (!isEntry) "tailnet-peers.service";
+        startLimitIntervalSec = lib.mkForce 0;
+      };
+      # Its order behind FRR makes the reload wait until FRR has started. A
+      # change during a reload restarts this, so the last file always counts.
+      public-entry-frr = lib.mkIf (!isEntry) {
+        description = "Give FRR the entries of the tailnet";
+        after = ["frr.service"];
+        startLimitIntervalSec = 0;
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${config.systemd.package}/bin/systemctl reload-or-restart frr.service";
+        };
+      };
+      public-entry-flows = lib.mkIf isEntry {
+        description = "Keep long connections on their node (flow keeper)";
+        wantedBy = ["multi-user.target"];
+        after = ["frr.service"];
+        path = [pkgs.iproute2];
+        # a restart keeps the rules, or every connection would move twice
+        stopIfChanged = false;
+        startLimitIntervalSec = 60;
+        startLimitBurst = 10;
+        onFailure = ["public-entry-flows-release.service"];
+        serviceConfig = {
+          ExecStart = "${keeper} run";
+          Restart = "always";
+          RestartSec = 1;
+        };
+      };
+      # it failed for good: FRR's own routes carry the traffic
+      public-entry-flows-release = lib.mkIf isEntry {
+        description = "Give the public addresses back to FRR's own routes";
+        path = [pkgs.iproute2];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${keeper} release";
+        };
+      };
+    };
+  };
+}

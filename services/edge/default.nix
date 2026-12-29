@@ -1791,7 +1791,8 @@ in {
         # D77: a fabric origin is an inside source (DP-S6)
         "fabric_origin"
       ];
-      out = ["edge"];
+      # a role `entry` asks the tailnet for its tag and its grants
+      out = ["edge" "tailnet"];
     };
   };
 
@@ -1799,6 +1800,23 @@ in {
     description = "Holds entry addresses and spreads their connections over the backends";
     interface = borderInterface;
     perInstance = perInstanceFor "border";
+  };
+  # A cluster on the tailnet (specs/tailnet-services.md §6). Its nodes have
+  # no role here: they find the entries by tag.
+  roles.entry = {
+    description = "Takes the public addresses of a cluster on the tailnet and spreads each connection over its nodes";
+    interface.options = {
+      cluster = mkOption {
+        type = types.str;
+        example = "prod";
+        description = "The cluster's instance (`k3s`). The addresses are the blocks of its pools with `public = true`.";
+      };
+      uplink = mkOption {
+        type = types.strMatching "[^[:space:]/:|]{1,15}";
+        description = "The link the provider delivers the public addresses on.";
+      };
+    };
+    perInstance = args: import ./entry.nix ({inherit clanLib lib;} // args);
   };
   roles.backend = {
     description = "A kube node that serves entries through the borders";

@@ -17,11 +17,53 @@ Contract: `specs/edge-ecmp.md`, clauses DP-F23 to DP-F29 and DP-S6 of
 
 | Role | What it gets |
 |---|---|
+| `entry` | On the tailnet: a tunnel to the cluster's nodes, BGP with them, the flow keeper, the guard of the tunnel |
 | `border` | A VRF `edge`, one edge tunnel per backend, BGP in the VRF, the steering rules, the border guard, the MSS clamp, `edge-entry` |
 | `backend` | One edge tunnel per border (a Cilium device), a reply table per entry |
 
 A border that is a kube node holds both roles. Its own pods join its
 ECMP set over a self link.
+
+## On the tailnet
+
+A cluster on the [tailnet](k3s.md#on-the-tailnet) uses the role `entry`
+(D274, D275). The public addresses arrive on the entry, which spreads the
+connections over the cluster's nodes:
+
+```nix
+inventory.instances = {
+  edge = {
+    module = { input = "clanServices"; name = "edge"; };
+    roles.entry.machines.gate.settings = {
+      cluster = "k3s";     # the cluster's instance
+      uplink = "eth0";     # where the public addresses arrive
+    };
+  };
+  k3s.roles = lib.genAttrs [ "server" "agent" ] (_: {
+    settings.pools.public = {
+      blocks = [ "203.0.113.10/32" "2001:db8:f::10/128" ];
+      delivery = "shared-bgp";
+      public = true;
+    };
+  });
+};
+```
+
+- **The addresses are written in the cluster only**, the same pool for
+  both roles. The entry reads them from there.
+- **No node is named.** Entries and nodes find each other by tag, so a
+  worker joins or leaves with no deploy on the entry.
+- **The provider must bring the addresses** to the entry's uplink.
+- **A Service** needs the label `clan.lol/pool`, `externalTrafficPolicy:
+  Local` and `loadBalancerSourceRanges`; its pods need
+  `clan.lol/outside=allow`, set before they start.
+- **A worker that dies** takes its own connections with it. The others
+  keep theirs, also when it comes back.
+- **Limits:** one cluster per entry and at most 8 entries per cluster. An
+  entry cannot be a node of its cluster yet, and `floating-ip` does not
+  know this role yet.
+
+The suites `k3s-tailnet-entry` and `k3s-tailnet-entry-hostile` prove it.
 
 ## Without a fabric: a site
 

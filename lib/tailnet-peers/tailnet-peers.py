@@ -5,7 +5,8 @@ file, and a command run when they change (specs/tailnet-services.md §3.2).
 
 The config: {"socket": path, "state": dir, "runtime": dir, "resync":
 seconds, "retry": seconds, "queries": {name: {"tags": [tag], "run":
-command or null}}}.
+command or null, "required": bool}}}. The service is ready when every
+required query is settled.
 
 It asks this machine's tailscaled, never the network. Tags come from
 Headscale; a name is the peer's own choice, so none is read. For each
@@ -119,6 +120,7 @@ class Query:
         self.file = os.path.join(config["runtime"], name + ".json")
         self.saved = os.path.join(config["state"], name + ".json")
         self.retry = config["retry"]
+        self.required = spec.get("required", True)
         self.value = read(self.saved)
         self.written = None
         self.due = 0.0
@@ -154,6 +156,11 @@ class Query:
 
     def settled(self):
         return self.written is not None and not self.due
+
+
+def settled(queries):
+    """Whether everything that others wait for is there."""
+    return all(query.settled() for query in queries if query.required)
 
 
 def watch(path, changed):
@@ -197,7 +204,7 @@ def main():
             wait = query.act()
             if wait is not None:
                 waits.append(wait)
-        if not ready and all(query.settled() for query in queries):
+        if not ready and settled(queries):
             ready = True
             notify("READY=1")
         if changed.wait(max(0.1, min(waits))):

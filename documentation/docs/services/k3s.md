@@ -102,11 +102,13 @@ inventory.instances = {
   found by tag.
 - **One cluster is one trust zone.** A worker that somebody took over can
   claim the address of a pod on another node and get its traffic.
-- Public addresses on Services do not work on the tailnet yet, and `rke2`
-  refuses `network.tailnet`.
+- **Public addresses** need an `entry` machine and a pool with
+  `public = true`: see [edge](edge.md#on-the-tailnet). A node needs no
+  setting for it.
+- `rke2` refuses `network.tailnet` for now.
 
-The suites `k3s-tailnet-join`, `k3s-tailnet-hostile` and `k3s-tailnet-ha`
-prove it.
+The suites `k3s-tailnet-join`, `k3s-tailnet-hostile`, `k3s-tailnet-ha` and
+`k3s-tailnet-entry` prove it.
 
 ## Hardening
 
@@ -159,7 +161,9 @@ prove it.
 - **Exposure has two gates (D78).** A pod refuses the outside unless it
   or its namespace is labelled `clan.lol/outside=allow`; a Service front
   answers its `loadBalancerSourceRanges` only, and admission refuses a
-  Service that would answer every source. Join tokens carry the CA pin.
+  Service that would answer every source.
+  Set the namespace label before its pods start: on running pods a node
+  may take up to about 20 s to accept it, and refuses until then. Join tokens carry the CA pin.
 - **Two servers are refused** (etcd needs both: worse than one); an even
   count above two warns. To replace a dead server of three, add the new
   one and remove the old in one commit. Half-explicit CIDR pairs, overlapping pod and

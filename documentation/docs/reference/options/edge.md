@@ -4,7 +4,7 @@
 
 Edge ECMP: public entry addresses spread over every node with a ready backend, the client address kept
 
-Roles: `backend`, `border`. The service's own page: [edge](../../services/edge.md).
+Roles: `backend`, `border`, `entry`. The service's own page: [edge](../../services/edge.md).
 
 ## Role `backend` { #role-backend }
 
@@ -34,3 +34,10 @@ Roles: `backend`, `border`. The service's own page: [edge](../../services/edge.m
 | `gateway6` | null or IPv6 address | `null` | The provider's IPv6 gateway on the uplink. |
 | `spread` | one of "even", "local-first" | `"even"` | How the border that holds an entry of kind `ecmp` picks a backend (specs/edge-ecmp.md §4 item 16, D251). `even`: every backend with a ready pod gets an equal share of the connections, the border's own included. `local-first`: the border's own ready pod gets all of them, over no tunnel. With none, or while the border drains, the other backends share them evenly. For a network that carries tunnels badly. A border that is no backend has no pod of its own and spreads evenly. |
 | `uplink` | `string matching the pattern [^[:space:]/:\|]{1,15}` | **required** | The link the provider delivers the entries on. It is never a Cilium device, so no other member of a cluster may have a default-route link of the same name. |
+
+## Role `entry` { #role-entry }
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `cluster` | string | **required** | The cluster's instance (`k3s`). The addresses are the blocks of its pools with `public = true`. |
+| `uplink` | `string matching the pattern [^[:space:]/:\|]{1,15}` | **required** | The link the provider delivers the public addresses on. |

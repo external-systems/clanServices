@@ -86,6 +86,19 @@ class Run(unittest.TestCase):
         self.assertEqual(self.calls(), 3)
         self.assertTrue(query.settled())
 
+    def test_nothing_waits_for_an_optional_query(self):
+        self.does(1)
+        optional = t.Query("o", {"tags": ["tag:a"], "run": self.command, "required": False}, self.config)
+        needed = t.Query("n", {"tags": ["tag:a"], "run": None}, self.config)
+        for query in (optional, needed):
+            self.assertFalse(t.settled([optional, needed]))
+            query.update(status(node(2, "tag:a")))
+            query.act()
+        self.assertFalse(optional.settled())
+        self.assertTrue(t.settled([optional, needed]))
+        # it is still owed, and tried again
+        self.assertIsNotNone(optional.act())
+
     def test_starts_from_the_saved_peers(self):
         first = self.query()
         first.update(status(node(2, "tag:a")))

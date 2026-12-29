@@ -11,6 +11,11 @@ in {
       default = 1;
       description = "Schema version of this export.";
     };
+    cluster = mkOption {
+      type = types.nullOr types.str;
+      default = null;
+      description = "On an entry of a cluster on the tailnet: the cluster's instance. Its public pools are the addresses; they are declared nowhere else.";
+    };
     border = mkOption {
       type = types.bool;
       default = false;

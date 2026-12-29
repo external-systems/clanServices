@@ -80,6 +80,26 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
+    # Public addresses: an entry spreads them over the nodes (§6).
+    k3s-tailnet-entry = {
+      imports = [(import ./tests/vm/tailnet-entry.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # Their tunnel under attack (§8).
+    k3s-tailnet-entry-hostile = {
+      imports = [(import ./tests/vm/tailnet-entry-hostile.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
     # A cluster on a `lan` site (specs/site.md §9): three nodes on one
     # dual-stack LAN, pods routed natively between them with no tunnel,
     # no fabric and no routing daemon; a machine of the LAN that is no

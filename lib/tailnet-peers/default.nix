@@ -23,7 +23,7 @@
     runtime = "/run/tailnet-peers";
     resync = 60;
     retry = 5;
-    queries = lib.mapAttrs (_: query: {inherit (query) tags run;}) cfg.queries;
+    queries = lib.mapAttrs (_: query: {inherit (query) tags run required;}) cfg.queries;
   });
 in {
   options.clanServices.tailnetPeers.queries = mkOption {
@@ -38,6 +38,11 @@ in {
           type = types.nullOr types.path;
           default = null;
           description = "A program run as root with the path of the file, after a start and when the file changes; again every 5 seconds until it succeeds. It must change nothing when nothing changed.";
+        };
+        required = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Whether `tailnet-peers.service`, and what is ordered after it, waits for this query. False: the command still runs and is tried again, and nothing waits for it.";
         };
       };
     });

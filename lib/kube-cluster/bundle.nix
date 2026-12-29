@@ -1951,7 +1951,11 @@ in rec {
           # to dial, but for the members that are edge backends: the
           # `edge` service runs their BGP instance, and Cilium announces
           # the public pools to it (specs/edge-ecmp.md §10).
-          ++ lib.optional (native == null || (bgp.members or []) != []) (bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))
+          ++ lib.optional ((bgp.nodeAsn or null) != null) (bgpLib.mkSharedBgpResources {
+            inherit instanceName manifestLabels;
+            inherit (bgp) asns nodeAsn sharedBgpPoolNames;
+          })
+          ++ lib.optional ((bgp.nodeAsn or null) == null && (native == null || (bgp.members or []) != [])) (bgpLib.mkBgpResources ({inherit instanceName manifestLabels;} // bgp))
         );
       };
     };
