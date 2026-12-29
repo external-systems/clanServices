@@ -273,7 +273,8 @@
     # export from network.fabric; mkClusterAssertions names it).
     # On the tailnet the headscale client's export names the link and its
     # MTU.
-    tailnetFacts = lib.genAttrs members (
+    # An elastic worker's image has the link of any other.
+    tailnetFacts = lib.genAttrs (members ++ builtins.attrNames elasticMembers) (
       machineName: let
         clients = builtins.filter (network: network != null) (
           map (value: value.private_network or null) (
@@ -310,8 +311,10 @@
 
     # SPEC.md D71: the default-route link and a router's WAN of every
     # member, from the netif and router exports (lib/kube-cluster/devices.nix).
+    # An elastic worker's uplink may have a name no member's has.
     extraDevices = kube.devices.extra {
-      inherit clanLib exports members;
+      inherit clanLib exports;
+      members = members ++ builtins.attrNames elasticMembers;
     };
     # the uplinks of the members that are edge borders (entry kind `ecmp`)
     edgeUplinks = kube.devices.edgeUplinks {

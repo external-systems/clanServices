@@ -9,12 +9,13 @@
   workers,
   guests ? [],
   entries ? [],
+  elastic ? [],
 }: let
   hasGate = entries == [];
   vip4 = "203.0.113.10";
   vip6 = "2001:db8:f::10";
   base = import ./tailnet-base.nix {
-    inherit lib distro servers workers;
+    inherit lib distro servers workers elastic;
     guests = lib.optional hasGate "gate" ++ guests;
     ownUplink = entries;
     outsiders = ["client"];
@@ -64,7 +65,7 @@ in
               };
             });
       };
-      ${distro}.roles = lib.genAttrs ["server" "agent"] (_: {
+      ${distro}.roles = lib.genAttrs ["server" "agent" "elastic"] (_: {
         settings.pools.public = {
           blocks = ["${vip4}/32" "${vip6}/128"];
           delivery = "shared-bgp";
