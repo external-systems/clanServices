@@ -257,6 +257,16 @@ in {
         server.wait_until_succeeds("systemctl is-active attic-cache-caches.service", timeout=120)
         fact("AT15 the caches unit fails on a locked database and recovers by itself", True, server.succeed("systemctl show -P NRestarts attic-cache-caches.service").strip())
 
+    with subtest("the database has statistics for its query plans"):
+        plan = "sqlite3 /var/lib/atticd/server.db \"EXPLAIN QUERY PLAN SELECT id FROM chunk WHERE chunk_hash = 'x' AND state = 'V' LIMIT 1\""
+        before = server.succeed(plan)
+        control("AT16 without statistics SQLite picks the index by state", "idx-chunk-state-holders" in before, before)
+        server.succeed("systemctl is-active attic-cache-statistics.timer")
+        server.succeed("systemctl start attic-cache-statistics.service")
+        after = server.succeed(plan)
+        verdict("AT16 a chunk is found by its hash", "idx-chunk-chunk-hash" in after, after)
+        fact("AT16 atticd still serves", in_dev(ci, ppath), ppath)
+
     with subtest("an ephemeral CI node leaves when it logs out"):
         ci.succeed("tailscale logout")
         server.wait_until_succeeds("test \"$(headscale nodes list -o json | jq length)\" = 2", timeout=120)

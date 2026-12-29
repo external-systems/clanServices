@@ -89,7 +89,12 @@ All clan vars; nothing secret enters the Nix store.
 - A pull token cannot push (AT06); the private cache refuses a pull
   without a token (AT07).
 
-## 5. Garbage collection
+## 5. Garbage collection and statistics
+
+`attic-<instance>-statistics` runs `ANALYZE` on the database once a day
+(D276). To run it now: `systemctl start attic-<instance>-statistics`, and
+`systemctl restart atticd` to use the result at once.
+
 
 - atticd's collector runs every 12 hours and deletes objects not pushed
   or pulled within `retention`.
@@ -148,6 +153,7 @@ All clan vars; nothing secret enters the Nix store.
 | AT13 | A CI token cannot pull the dev cache (control: the dev token reads it; D127) |
 | AT14 | A path signed by the public cache is not pushed to dev (control: the PC's own build is there; D127) |
 | AT15 | The caches unit retries while attic's database is locked, and recovers by itself (D122) |
+| AT16 | With statistics a chunk is found by its hash, and atticd still serves (control: without them SQLite picks the index by state; D276) |
 
 Not provable in VMs: GitHub Actions itself (the runner, the
 `cache-push` environment); that is external-systems/pkgs CI.

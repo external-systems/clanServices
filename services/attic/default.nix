@@ -161,6 +161,7 @@ in {
         port = toString settings.port;
         local = "http://127.0.0.1:${port}";
         cachesUnit = "attic-${instanceName}-caches";
+        statisticsUnit = "attic-${instanceName}-statistics";
         atticadm = "${pkgs.attic-server}/bin/atticadm -f ${tokenConfig pkgs}";
         cacheJson = c:
           builtins.toJSON {
@@ -272,6 +273,33 @@ in {
               '')
               settings.caches)}
           '';
+        };
+
+        # SQLite chooses an index by statistics that atticd never gathers.
+        # Without them it finds a chunk by its state and not by its hash,
+        # and reads every row for each chunk of an upload: 0.19 s each with
+        # a million chunks, all requests in one queue. The limit keeps the
+        # write lock to some 40 ms. atticd's connections see the result
+        # when they are renewed, every half hour.
+        systemd.services.${statisticsUnit} = {
+          description = "attic ${instanceName}: statistics for the database's query plans";
+          after = ["atticd.service"];
+          # never without atticd: it creates the database
+          requisite = ["atticd.service"];
+          startAt = "daily";
+          serviceConfig = {
+            Type = "oneshot";
+            # atticd's own user and directory
+            DynamicUser = true;
+            User = config.services.atticd.user;
+            Group = config.services.atticd.group;
+            StateDirectory = "atticd";
+            ExecStart = "${lib.getExe pkgs.sqlite} -bail -cmd '.timeout 60000' /var/lib/atticd/server.db 'PRAGMA analysis_limit=1000; ANALYZE;'";
+          };
+        };
+        systemd.timers.${statisticsUnit}.timerConfig = {
+          Persistent = true;
+          RandomizedDelaySec = "30min";
         };
 
         environment.systemPackages = [pkgs.attic-client];
