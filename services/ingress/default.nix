@@ -467,7 +467,7 @@ in {
         enable = mkOption {
           type = types.bool;
           default = true;
-          description = "CrowdSec reads the access logs of the machine's instances and bans who scans or breaks in, on every port but sshd's. One engine and one firewall bouncer per machine: the instances of a machine agree on this.";
+          description = "CrowdSec reads the access logs of the machine's instances and bans who scans or breaks in, on every port but sshd's (`ssh.enable`) and `exemptPorts`. One engine and one firewall bouncer per machine: the instances of a machine agree on this.";
         };
         localApi = mkOption {
           type = types.nullOr types.str;
@@ -496,7 +496,7 @@ in {
           enable = mkOption {
             type = types.bool;
             default = false;
-            description = "Ban the addresses of CrowdSec's community blocklist too, before they do anything here. The machine with the Local API registers at api.crowdsec.net under a random name and fetches the list every two hours: the short one (at most 3000 addresses) unless `community.share` earns the longer. While that service is away everything else works. A listed address is dropped on every port but sshd's: an innocent client behind a shared address can be on it (`never` exempts one).";
+            description = "Ban the addresses of CrowdSec's community blocklist too, before they do anything here. The machine with the Local API registers at api.crowdsec.net under a random name and fetches the list every two hours: the short one (at most 3000 addresses) unless `community.share` earns the longer. While that service is away everything else works. A listed address is dropped wherever a ban is: an innocent client behind a shared address can be on it (`never` exempts one).";
           };
           share = mkOption {
             type = types.bool;
@@ -504,6 +504,22 @@ in {
             description = "Report to CrowdSec whom its unmodified rules caught here: the address with its country and network, the rule and the times, never a request, a ban by hand or an address of `never`. Free accounts that report regularly get the community list (15000 addresses) in place of the short one; CrowdSec decides, and says no threshold. Needs `community.enable`.";
           };
         };
+        ssh.enable = mkOption {
+          type = types.bool;
+          default = false;
+          description = "The engine also reads the machine's sshd, and a ban, whatever it is for, closes sshd's port to the address too. Six failed logins in a short time are a ban, for four hours; a login that succeeds never counts. Put the addresses you administer from in `never`, and keep a second way in: when your address changes, failed logins from the new one ban it. Another sshd on the machine is not read; its port is one for `exemptPorts`.";
+        };
+        exemptPorts = lib.genAttrs ["tcp" "udp"] (protocol:
+          mkOption {
+            type = types.listOf types.port;
+            default = [];
+            example = [22998];
+            description = "${lib.toUpper protocol} ports of the machine a ban leaves open, for a service that proves who its clients are. ${
+              if protocol == "tcp"
+              then "sshd's are open by themselves unless `ssh.enable`."
+              else "Tailscale's is open by itself, so a ban does not touch the tailnet's direct paths."
+            }";
+          });
         location.enable = mkOption {
           type = types.bool;
           default = false;
@@ -840,6 +856,7 @@ in {
         ++ map (s: "`trustedProxies`: '${s}' is no address, no network and no pinned `set:<name>`") (builtins.filter (s: !isSource s) settings.trustedProxies)
         ++ lib.optional (lib.any (lib.hasSuffix "/0") settings.trustedProxies) "`trustedProxies` holds a network of everybody: any client could then name its own address"
         ++ lib.optional (restricted && lib.subtractLists (ranges settings.sources) proxies != []) "`trustedProxies` holds ${quoted (lib.take 3 (lib.subtractLists (ranges settings.sources) proxies))}, which `sources` does not: it could never connect"
+        ++ lib.optional (settings.crowdsec.ssh.enable && !settings.crowdsec.enable) "`crowdsec.ssh.enable` has no effect without `crowdsec.enable`"
         ++ lib.optional (settings.crowdsec.community.share && !settings.crowdsec.community.enable) "`crowdsec.community.share` has no effect without `crowdsec.community.enable`"
         ++ lib.optional (proxies != [] && settings.crowdsec.enable && !plugin) "`trustedProxies` with `crowdsec.remediation = \"firewall\"`: the firewall sees the proxy only, and no ban would act: use \"plugin\""
         ++ lib.optional (plugin && lapiHost == null) "no address of '${lapi}', which runs CrowdSec's Local API, is known: put both machines in a `site`"
@@ -1950,6 +1967,8 @@ in {
               apiAddress = transportAddress exports api;
               clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
               logs = lib.optionals (lib.any (i: (settingsOf i).crowdsec.enable) (builtins.attrValues entries)) (builtins.attrNames entries);
+              ssh = lib.any (i: (settingsOf i).crowdsec.ssh.enable) (builtins.attrValues entries);
+              exemptPorts = lib.genAttrs ["tcp" "udp"] (protocol: lib.unique (lib.concatMap (i: (settingsOf i).crowdsec.exemptPorts.${protocol}) (builtins.attrValues entries)));
               location = lib.any (c: c.location.enable) (crowdsecOf machine.name);
               # the machine of the Local API may have no `entry` of its own
               community = lib.any (c: c.community.enable) (lib.concatMap crowdsecOf crowdsecMachines);

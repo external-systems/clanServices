@@ -32,6 +32,7 @@
     listed = "192.168.1.59";
     second = "192.168.1.60";
     third = "192.168.1.61";
+    guesser = "192.168.1.62";
     # a public address the location database knows
     located = "8.8.8.8";
     # two addresses of one /64, and one of the next
@@ -157,7 +158,8 @@ in {
                   };
                 };
               };
-              machines.${name} = {};
+              # SSH on one of the two (D285)
+              machines.${name}.settings.crowdsec.ssh.enable = name == "two";
             };
             backend.machines.api.settings.endpoints = {
               app = {
@@ -443,6 +445,14 @@ in {
         kept = [status(LISTED, t) for t in [ONE, TWO]]
         two.succeed(f"ingress-cscli decisions add --ip {BYHAND} --duration 1h --reason test")
         fact("IC24 a start without it again keeps the list, and new bans act", set(kept) == {"000"} and wait_ban(one, BYHAND, timeout=30) is not None, str(kept))
+
+    with subtest("SSH, on the machine that asks for it"):
+        for n in range(12):
+            client.execute(f"timeout 10 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=3 -o BatchMode=yes -b {GUESSER} guess{n}@{TWO} true")
+        here, there = wait_ban(two, GUESSER), wait_ban(one, GUESSER)
+        fact("IC27 guesses at sshd as one service are a ban on both machines", here is not None and there is not None and {status(GUESSER, t) for t in [ONE, TWO]} == {"000"}, f"after {here} s, on the other {there} s later")
+        ports = [client.execute(f"nc -z -w 3 -s {GUESSER} {t} 22")[0] == 0 for t in [ONE, TWO]]
+        fact("IC28 it closes sshd only where the option is on", ports == [True, False], f"reaches port 22 of the one without it, of the one with it: {ports}")
 
     hostile_finish()
     print("INGRESS_CROWDSEC_OK")

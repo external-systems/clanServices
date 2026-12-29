@@ -701,6 +701,33 @@ in {
     expr = (mkEvaled (base // {front = front {crowdsec.enable = false;} ["gate"];})).config.nixosConfigurations.gate.config.systemd.services ? ingress-bouncer;
     expected = false;
   };
+  # The journal is read on request (D285). Which ports a ban leaves open
+  # (D286) is in a file, for the VM suites (IC04, HF11, HF14).
+  test_crowdsecSsh = {
+    expr = let
+      journal = crowdsec: let
+        gate = (mkEvaled (base // {front = front {inherit crowdsec;} ["gate"];})).config.nixosConfigurations.gate.extendModules {modules = [{services.openssh.enable = true;}];};
+      in
+        lib.elem "systemd-journal" gate.config.systemd.services.ingress-crowdsec.serviceConfig.SupplementaryGroups;
+    in [(journal {}) (journal {ssh.enable = true;})];
+    expected = [false true];
+  };
+  test_crowdsecSshAlone = {
+    expr = lib.any (lib.hasInfix "`crowdsec.ssh.enable` has no effect") (messages (base
+      // {
+        front = front {
+          crowdsec = {
+            enable = false;
+            ssh.enable = true;
+          };
+        } ["gate"];
+      }) "gate");
+    expected = true;
+  };
+  test_crowdsecSshWithoutSshd = {
+    expr = lib.any (lib.hasInfix "reads sshd's journal") (messages (base // {front = front {crowdsec.ssh.enable = true;} ["gate"];}) "gate");
+    expected = true;
+  };
   test_crowdsecDiffers = fires "its instances differ in `crowdsec.enable`" (base
     // {
       front = front {addresses.ipv4 = ["192.0.2.10"];} ["gate"];

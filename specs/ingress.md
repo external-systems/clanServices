@@ -1212,7 +1212,7 @@ also for a CDN instance (step 10; `ingress-cdn`, below).
 | Detection | The engine reads every instance's access log, also after a rotation. Its rules: the hub's Traefik collection, `crowdsecurity/syslog-logs` and `crowdsecurity/dateparse-enrich` |
 | The rules' source | `crowdsec-rules` of external-systems/pkgs, pinned with the lists they read. No rule is fetched at run time. nixpkgs' module downloads them at every start, so it is not used |
 | Remediation | The nftables bouncer in set-only mode: it fills two sets, the service owns the table, the chains and the rules. A ban lasts four hours |
-| Where | Prerouting, ahead of Traefik and of every forwarded packet. sshd's ports are exempt: a ban never locks the deploy path. `crowdsec.never` and the entry machines' own addresses are exempt too |
+| Where | Prerouting, ahead of Traefik and of every forwarded packet. sshd's ports are exempt unless `crowdsec.ssh.enable` (§9.2): a ban does not lock the deploy path. Tailscale's UDP port and `crowdsec.exemptPorts` are exempt (D286). `crowdsec.never` and the entry machines' own addresses are exempt too |
 | IPv6 | A client is its /64: counted, banned and matched as that. The firewall bouncer cuts the length off a range and bans the first address only, so the engine names the network's first address and the table matches by /64 |
 | By hostname | `crowdsec.neverFor.<hostname>`: the engine drops those lines before it counts (IC17). The ban has no hostname: a scan of another site bans the address on every site (IC18) |
 | Location | `crowdsec.location.enable`: DB-IP's City and ASN Lite databases from nixpkgs, under the file names the engine opens (IC19, IC20) |
@@ -1341,6 +1341,39 @@ no log file. Two roles, of one instance:
   site this is not shown.
 - Behind a CDN the packet's source is the CDN, and these bans do
   nothing: D250.
+
+### 9.2 SSH (D285, D286)
+
+`crowdsec.ssh.enable`, off by default, on an entry machine:
+
+| Part | Rule |
+| --- | --- |
+| Detection | The engine follows the journal of the machine's sshd, as one service (IC27) or started by its socket (`startWhenNeeded`, HF09), with the hub's collection `crowdsecurity/sshd` at the same pin. Nothing is fetched. Another sshd on the machine (a remote builder's) is a unit of its own and is not read (HF12) |
+| The ban | One set of bans for everything: who scans a site loses SSH, who guesses logins loses the sites (HF08, HF09). Four hours. Open connections from the address stop too |
+| Who is spared | `crowdsec.never`, on every port (HF10) |
+| A login that succeeds | Never counts. At sshd's level VERBOSE each key a client offers before the right one is a line "Failed publickey": a rule of ours drops these lines (HF13). At the level INFO sshd does not write them |
+| What counts | A user that does not exist, a wrong password, a connection closed before a login, more keys than `MaxAuthTries` allows. The sixth in quick succession is a ban |
+| Off | A ban leaves sshd's ports open, as before |
+
+- **The way to lock yourself out:** your address changes, so it is no
+  longer in `never`, and then logins from it fail six times (a wrong
+  user, an agent with more keys than `MaxAuthTries`). A new address by
+  itself is no ban, and logins that work never make one. Ways back in:
+  - the tailnet: its addresses belong into `never`, and its port is open
+    to a banned address (HF14);
+  - any other address;
+  - four hours of waiting;
+  - the provider's console: `ingress-cscli decisions delete --ip <address>`.
+- **Ports a ban leaves open:** Tailscale's own UDP port, always, and
+  `crowdsec.exemptPorts`. WireGuard drops what a stranger sends. Without
+  it a ban of a home's or an office's address would cut the direct paths
+  of every tailnet machine there. A machine with no direct path uses the
+  relay: where that is behind this instance (Headscale's own), a ban cuts
+  it, and Headscale too.
+- **CrowdSec away:** no unit depends on it. Killed or stopped, SSH and
+  the sites stay open to everybody (HF15).
+- It reads one machine's sshd. Entry machines that share a Local API
+  share these bans too, and each closes its own sshd by its own option.
 
 ## 10. What it reads, exports and asks of others
 

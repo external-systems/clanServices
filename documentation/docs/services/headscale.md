@@ -94,6 +94,7 @@ group, MagicDNS, split DNS, the per-source limit. Suite
 `headscale-state`: backup and restore through
 clan-core's `borgbackup`.
 `headscale-ingress`: behind an `ingress` instance on another machine.
+`headscale-front`: behind one on its own machine, with CrowdSec.
 Suite `attic`: the server's own join, the CI tag reaches the
 cache port and nothing else, an ephemeral CI node leaves. Let's Encrypt and real NAT traversal are the
 consumer's field checks.

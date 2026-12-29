@@ -38,6 +38,13 @@
   # { <hostname> = [addresses and networks]; }: what they ask of that site
   # never counts towards a ban
   neverFor ? {},
+  # the engine reads this machine's sshd too, and a ban closes its port
+  ssh ? false,
+  # { tcp; udp; }: this machine's ports a ban leaves open
+  exemptPorts ? {
+    tcp = [];
+    udp = [];
+  },
   # alerts name the country and the network of an address
   location ? false,
   # the Local API here also bans who is on CrowdSec's community blocklist
@@ -71,7 +78,12 @@
   # The login the engine reads. Empty: it runs without the Central API.
   centralLogin = "/run/${user}/central.yaml";
   yaml = name: value: pkgs.writeText name (builtins.toJSON value);
-  rules = rulesFor pkgs.stdenv.hostPlatform.system;
+  rules = let
+    base = rulesFor pkgs.stdenv.hostPlatform.system;
+  in
+    if ssh
+    then base.overrideAttrs (old: {roots = old.roots ++ ["collections:crowdsecurity/sshd"];})
+    else base;
   secrets = name: "ingress-crowdsec-${name}";
   # The machines whose credentials this one holds: its own, and with the
   # Local API every client's. Its own is `ingress-cscli`'s login too, on
@@ -110,6 +122,18 @@
       filter = "Lower(evt.Meta.target_fqdn) == '${lib.toLower hostname}'";
       whitelist = whitelistOf "never banned for ${hostname}" list;
     }) (lib.filterAttrs (_: list: list != []) neverFor);
+  # At the log level VERBOSE sshd reports each key a client offers before
+  # the right one: a login that succeeds would count as failures. Who
+  # never gets in is still counted, by the line of the closed connection.
+  offeredKeys = yaml "02-offered-keys.yaml" {
+    name = "clan/offered-keys";
+    description = "A key sshd does not take is no failed login";
+    filter = "evt.Meta.service == 'ssh'";
+    whitelist = {
+      reason = "one of the keys a client offers";
+      expression = ["evt.Parsed.sshd_auth_type == 'publickey'"];
+    };
+  };
   # The hub's `geoip-enrich`, without its download.
   geoip = yaml "geoip-enrich.yaml" {
     name = "clan/geoip-enrich";
@@ -196,7 +220,7 @@
       ln -s "$file" "$out/scenarios/$author-$(basename "$file")"
     done
     cp ${whitelist} $out/parsers/s02-enrich/00-never.yaml
-    ${lib.concatMapStringsSep "\n    " (file: "cp ${file} $out/parsers/s02-enrich/${file.name}") (siteWhitelists ++ lib.optional location geoip)}
+    ${lib.concatMapStringsSep "\n    " (file: "cp ${file} $out/parsers/s02-enrich/${file.name}") (siteWhitelists ++ lib.optional ssh offeredKeys ++ lib.optional location geoip)}
     cp ${clientNet} $out/parsers/s02-enrich/zz-client-net.yaml
     cp ${yaml "envoy-logs.yaml" (import ./envoy-logs.nix)} $out/parsers/s01-parse/envoy-logs.yaml
   '';
@@ -237,7 +261,21 @@
               labels.type = p.format;
             })
           c.proxies)
-        clusterLogs));
+        clusterLogs
+        # The machine's own sshd, by its unit: another sshd here (a remote
+        # builder's) logs under the same name. Started by its socket it is
+        # a unit per connection, all in one slice.
+        ++ lib.optional ssh (builtins.toJSON {
+          source = "journalctl";
+          journalctl_filter = [
+            (
+              if config.services.openssh.startWhenNeeded
+              then "_SYSTEMD_SLICE=system-sshd.slice"
+              else "_SYSTEMD_UNIT=sshd.service"
+            )
+          ];
+          labels.type = "syslog";
+        })));
     };
     db_config = {
       type = "sqlite";
@@ -312,7 +350,12 @@
     exec ${pkgs.util-linux}/bin/runuser -u ${user} -- ${pkgs.crowdsec}/bin/cscli -c ${settings} "$@"
   '';
 
-  sshPorts = lib.optionals config.services.openssh.enable config.services.openssh.ports;
+  open = {
+    tcp = lib.unique (lib.optionals (config.services.openssh.enable && !ssh) config.services.openssh.ports ++ exemptPorts.tcp);
+    # Tailscale's packets prove who sent them. Without this a ban of the
+    # address a tailnet machine sits behind would cut its direct paths.
+    udp = lib.unique (lib.optional (config.services.tailscale.enable && config.services.tailscale.port != 0) config.services.tailscale.port ++ exemptPorts.udp);
+  };
   bans = pkgs.writeText "ingress-bans.nft" ''
     table inet ingress-bans {
       # sets, so networks may overlap
@@ -343,7 +386,7 @@
         iifname "lo" accept
         ip saddr @never4 accept
         ip6 saddr @never6 accept
-        ${lib.optionalString (sshPorts != []) "fib daddr type local tcp dport ${set sshPorts} accept"}
+        ${lib.concatStringsSep "\n        " (lib.mapAttrsToList (protocol: ports: "fib daddr type local ${protocol} dport ${set ports} accept") (lib.filterAttrs (_: ports: ports != []) open))}
         ip saddr @banned4 counter drop
         ip6 saddr @banned6 counter drop
         ip6 saddr & ffff:ffff:ffff:ffff:: @banned6 counter drop
@@ -402,6 +445,10 @@ in {
     {
       assertion = !bouncer || !config.networking.nftables.flushRuleset;
       message = "ingress: machine '${machine}': `networking.nftables.flushRuleset` would drop CrowdSec's bans at every firewall reload: turn it off (`networking.nftables.ruleset` turns it on)";
+    }
+    {
+      assertion = !ssh || config.services.openssh.enable;
+      message = "ingress: machine '${machine}': `crowdsec.ssh.enable` reads sshd's journal: it needs `services.openssh.enable`";
     }
   ];
 
@@ -467,7 +514,7 @@ in {
       wantedBy = ["multi-user.target"];
       wants = ["network-online.target"] ++ map (c: c.apiUnit) clusterLogs;
       after = ["network-online.target"] ++ map (instance: "ingress-${instance}.service") logs ++ map (c: c.apiUnit) clusterLogs;
-      path = [pkgs.crowdsec pkgs.jq];
+      path = [pkgs.crowdsec pkgs.jq] ++ lib.optional ssh config.systemd.package;
       preStart =
         ''
           umask 077
@@ -536,7 +583,7 @@ in {
           User = user;
           Group = user;
           # the access logs
-          SupplementaryGroups = ["ingress"];
+          SupplementaryGroups = ["ingress"] ++ lib.optional ssh "systemd-journal";
           UMask = "0077";
           ExecStart = "${pkgs.crowdsec}/bin/crowdsec -c ${settings}${lib.optionalString (!engine) " -no-cs"}${lib.optionalString (!here) " -no-api"}";
           Restart = "always";
