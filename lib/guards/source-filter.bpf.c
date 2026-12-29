@@ -22,8 +22,11 @@
 // An edge tunnel carries outside sources to entry addresses only; Cilium
 // would hand a packet to a pod's own address straight to the pod.
 // On a link in the map `answering` the admitted addresses may be the
-// source instead: the tunnel of a machine that is an entry and a node
-// carries requests to them and other nodes' replies from them.
+// source instead, toward an outside address: the tunnel of a machine that
+// is an entry and a node carries requests to them and other nodes' replies
+// from them. Such a packet to an inside address (the deny sets) or to one
+// of this host's own is dropped too: a node that turned bad would reach
+// the machine's pods with it.
 //
 // No outside sender may claim one of this host's own addresses either
 // (DP-S1): Cilium names such a source `host`, which a pod guard admits.
@@ -160,7 +163,7 @@ struct {
 	__uint(max_entries, 1024);
 } admitting SEC(".maps");
 /* the links of `admitting` that also take a packet FROM an admitted
- * address, by index */
+ * address to an outside one, by index */
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__type(key, __u32);
@@ -235,7 +238,9 @@ int clan_src_filter(struct __sk_buff *skb)
 			own.addr = dst.addr;
 			if (!bpf_map_lookup_elem(&admit4, &own)) {
 				own.addr = key.addr;
-				if (!bpf_map_lookup_elem(&answering, &ifindex) || !bpf_map_lookup_elem(&admit4, &own)) {
+				/* an answer goes outward, never to an inside or own address */
+				if (!bpf_map_lookup_elem(&answering, &ifindex) || !bpf_map_lookup_elem(&admit4, &own) ||
+				    bpf_map_lookup_elem(&deny4, &dst) || bpf_map_lookup_elem(&own4, &dst.addr)) {
 					__sync_fetch_and_add(hits, 1);
 					return TCX_DROP;
 				}
@@ -271,7 +276,11 @@ int clan_src_filter(struct __sk_buff *skb)
 			__builtin_memcpy(own.addr, dst.addr, 16);
 			if (!bpf_map_lookup_elem(&admit6, &own)) {
 				__builtin_memcpy(own.addr, key.addr, 16);
-				if (!bpf_map_lookup_elem(&answering, &ifindex) || !bpf_map_lookup_elem(&admit6, &own)) {
+				struct addr6 target;
+
+				__builtin_memcpy(target.addr, dst.addr, 16);
+				if (!bpf_map_lookup_elem(&answering, &ifindex) || !bpf_map_lookup_elem(&admit6, &own) ||
+				    bpf_map_lookup_elem(&deny6, &dst) || bpf_map_lookup_elem(&own6, &target)) {
 					__sync_fetch_and_add(hits, 1);
 					return TCX_DROP;
 				}

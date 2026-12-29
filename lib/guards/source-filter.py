@@ -31,7 +31,8 @@ The guard holds on every link the program is on (`links` and
 do not apply there. `admit` ({link: [cidrs]}, links of `links` only)
 names the only destinations a link takes: any other is dropped and
 counted on the link (DP-F26). `answering` ([names], links of `admit`
-only): there a packet may also come FROM an admitted address.
+only): there a packet may also come FROM an admitted address, unless it
+goes to an address of `deny` or to one of this host's own.
 
 State lives in bpffs under /sys/fs/bpf/clan-source-filter: the pinned
 program (`prog/clan_src_filter`) and its maps (`maps/deny4`,

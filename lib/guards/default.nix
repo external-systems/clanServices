@@ -465,8 +465,9 @@ in {
       example = ["pe0"];
       description = ''
         Links of `admit` that also take a packet whose source is an
-        admitted address, whatever its destination: a tunnel that
-        carries requests to the addresses and replies from them.
+        admitted address, unless it goes to an address of `deny` or to
+        one of the machine's own: a tunnel that carries requests to the
+        addresses and replies from them.
       '';
     };
 
