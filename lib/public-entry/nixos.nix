@@ -208,8 +208,12 @@ in {
         ExecReload = lib.mkAfter ["${run}"];
       };
       frr = {
-        after = ["tailnet-peers.service"];
-        wants = ["tailnet-peers.service"];
+        # NixOS starts FRR before `network.target`. A node's FRR waits for
+        # the tailnet, and tailscaled for the network: a cycle, which
+        # systemd breaks by not starting tailscaled at all.
+        before = lib.mkForce [];
+        after = ["network.target"] ++ lib.optional (!isEntry) "tailnet-peers.service";
+        wants = lib.optional (!isEntry) "tailnet-peers.service";
         startLimitIntervalSec = lib.mkForce 0;
       };
       public-entry-flows = lib.mkIf isEntry {

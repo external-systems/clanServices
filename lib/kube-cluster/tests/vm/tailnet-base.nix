@@ -189,7 +189,7 @@ in {
     start_all()
 
     def join(machine, key):
-        machine.wait_for_unit("tailscaled.service")
+        machine.wait_for_unit("tailscaled.service", timeout=120)
         machine.succeed(f"mkdir -p /var/lib/headscale-test && printf %s '{key}' > ${keyFile} && sync")
         machine.succeed("systemctl restart --no-block tailscaled-autoconnect.service")
         machine.wait_until_succeeds("test \"$(tailscale ip | wc -l)\" = 2", timeout=120)
