@@ -128,9 +128,10 @@ in {
           try:
               alpha.wait_until_succeeds(f"{KUBECTL} get node {node} | grep -w Ready", timeout=420)
               took = time.monotonic() - started
-              alpha.wait_until_succeeds(f"{KUBECTL} get pods -l app=web --field-selector spec.nodeName={node} | grep 1/1", timeout=180)
-              pod = pods(alpha)[node][0]
-              client.wait_until_succeeds(f"(for i in $(seq 20); do curl -sN -m 1 http://${vip4}/cgi-bin/stream | head -1; done || true) | grep -x {pod}", timeout=120)
+              # after a power cut the cluster shows the pod's old state for a
+              # while: its name is all this asks, its answers are the proof
+              pod = alpha.wait_until_succeeds(f"{KUBECTL} get pods -l app=web --field-selector spec.nodeName={node} -o name | grep .", timeout=180).strip().removeprefix("pod/")
+              client.wait_until_succeeds(f"(for i in $(seq 20); do curl -sN -m 1 http://${vip4}/cgi-bin/stream | head -1; done || true) | grep -x {pod}", timeout=240)
           except Exception:
               print(alpha.execute(f"{KUBECTL} get nodes,pods -A -o wide")[1])
               print(head.execute("headscale nodes list")[1])
