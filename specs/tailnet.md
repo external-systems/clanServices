@@ -27,7 +27,7 @@
 - [ ] The other probes of "Steps", in that order.
 - [x] Round 2 of the questions.
 - [x] The new spec, the keep/change/delete list, the build order: a proposal,
-      `specs/tailnet-services.md`. Its round 3 questions are open.
+      `specs/tailnet-services.md`. Accepted; round 3 is answered in its §12, building has started.
 
 ## The shape that works (2026-12-29)
 

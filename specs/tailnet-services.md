@@ -2,13 +2,13 @@
 
 What the clan services become with a Headscale tailnet as the base network.
 
-- Status: **proposal** (2026-12-29). Nothing here is built. No clause of
+- Status: **accepted** (2026-12-29), being built in the order of §11. No clause of
   `specs/data-plane-contract.md` changes until a suite proves the part it needs.
 - The decisions behind it: `specs/tailnet.md` (Q1 to Q17). The measurements:
   `specs/evidence/2026-12-28/tailnet-bgp.md` and `tailnet-g.md`.
 - **Shown** marks what a probe showed. *(to prove)* marks a claim that nobody
   showed; it names a suite or probe before the part is built.
-- R3-1 to R3-6 are the open questions, in §12.
+- R3-1 to R3-6 are answered in §12.
 
 ## 1. The goal
 
@@ -54,14 +54,15 @@ purpose (Q1).
 
 | Role | Machines | What it does |
 |---|---|---|
-| `server` | exactly 1 | Headscale, the generated policy, backups of its database |
+| `server` | exactly 1 | Headscale, the generated policy, its state declared for backups |
 | `relay` | 0 or more | DERP and STUN, with a certificate of its own. The server's relay map lists them. Headscale's own relay stays the default for a clan with one machine |
 | `client` | the rest | Joins with the tags the other services ask for |
 
 - Tailscale's public relays are off, and an option (Q15).
 - **The database holds every node's address, and etcd's members are known by
-  address.** Losing it means new addresses and a broken etcd. So the backup is
-  part of the role, on from the first cluster node, with a restore suite.
+  address.** Losing it means new addresses and a broken etcd. So the role
+  declares it as clan state for any backup service (R3-6), the docs say to turn
+  one on before the first cluster node, and a suite restores it.
 - Running nodes keep working when Headscale is down, and survive a reboot with
   the cached network map *(to prove: suite `tailnet-headscale-down`, Q4)*.
 
@@ -216,9 +217,10 @@ The promises stay; what keeps them changes.
 4. k3s or RKE2 starts as an agent. The token can only add workers.
 5. FRR announces its pods' Services. About 65 s in the probe, 45 s of it BPF
    compiling and image pulls; an image with Cilium in it saves the pull.
-6. On shutdown it withdraws its routes, waits, and stops. Shown: 0 lost.
+6. On shutdown it is cordoned and drained (R3-4), withdraws its routes, waits,
+   and stops. Shown without the drain: 0 lost.
 7. When it dies: BFD removes its routes in under a second. Headscale forgets it
-   after `ephemeralTimeout`. Its Node object needs an owner (R3-1).
+   after `ephemeralTimeout`. A job in the cluster deletes its Node object (R3-1).
 
 **Its secrets.** User data stays readable from the machine for as long as it
 lives. So:
@@ -263,7 +265,7 @@ Smallest working cluster first. Each step is one PR with its suite, and deletes
 what it replaces.
 
 1. **pkgs:** Headscale 0.30, Tailscale and FRR at the versions the probes used.
-2. **`headscale`:** roles, tags, generated policy, relay, backups, MTU. Suites
+2. **`headscale`:** roles, tags, generated policy, relay, clan state, MTU. Suites
    `headscale`, `tailnet-headscale-down`.
 3. **`tailnet-peers`** as a library with its suite.
 4. **`k3s` on the tailnet:** three servers, one static worker, native routing,
@@ -281,13 +283,15 @@ The old services stay on `main` until step 8, so that the live machines can stil
 be deployed. No option chooses between old and new: a cluster uses one or the
 other.
 
-## 12. Open: round 3
+## 12. Round 3, answered (2026-12-29)
 
-| Id | Question | Proposal |
+| Id | Question | Answer |
 |---|---|---|
-| R3-1 | Who deletes the Node object of an elastic worker that died? | A job in the cluster: a Node labelled elastic and not ready for longer than `ephemeralTimeout` goes. A provider's cloud controller could do it, but ties the feature to one provider |
-| R3-2 | May a host outside the cluster reach pods directly (scraping, debugging)? | Only a tag that a service names. Admins by an option, off |
-| R3-3 | RKE2 at the same time as k3s, or after? | After: step 9. One distro proves the design |
-| R3-4 | How long may a worker drain at shutdown? | 30 s, an option |
-| R3-5 | Does the image hold Cilium and the test-proof container images? | Yes: it saves about 20 s per join and works with no registry |
-| R3-6 | Where do Headscale's backups go? | A path the clan names; the consumer's storage box is the first |
+| R3-1 | Who deletes the Node object of an elastic worker that died? | A job in the cluster: a Node labelled elastic and not ready for longer than `ephemeralTimeout` goes |
+| R3-2 | May a host outside the cluster reach pods directly? | Yes, when it is in the tailnet and carries a tag that a service names. The first use: monitoring on one machine scrapes the host exporters of the whole fleet and the pods and Services of the clusters |
+| R3-3 | RKE2 at the same time as k3s, or after? | After: step 9 |
+| R3-4 | How long may a worker drain at shutdown? | As long as it needs, at most 10 minutes: `drainTimeout`, 600 s by default and at most. It ends as soon as the pods are gone. A provider that cuts the power sooner wins *(to check per provider)* |
+| R3-5 | Does the image hold Cilium and the test-proof container images? | Yes |
+| R3-6 | Where do Headscale's backups go? | Off by default: people have their own backups. The role always declares its state (`clan.core.state`), with a consistent copy of the database made before each run, so clan-core's `borgbackup` service, or any other provider of clan-core, takes it with nothing to set in `headscale` |
+
+Building was allowed on the same day.
