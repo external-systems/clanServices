@@ -159,7 +159,9 @@ prove it.
 - **Exposure has two gates (D78).** A pod refuses the outside unless it
   or its namespace is labelled `clan.lol/outside=allow`; a Service front
   answers its `loadBalancerSourceRanges` only, and admission refuses a
-  Service that would answer every source. Join tokens carry the CA pin.
+  Service that would answer every source.
+  Set the namespace label before its pods start: on running pods a node
+  may take up to about 20 s to accept it, and refuses until then. Join tokens carry the CA pin.
 - **Two servers are refused** (etcd needs both: worse than one); an even
   count above two warns. To replace a dead server of three, add the new
   one and remove the old in one commit. Half-explicit CIDR pairs, overlapping pod and

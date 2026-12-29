@@ -60,7 +60,30 @@ in
       base.nodes
       // {
         client = {pkgs, ...}: {
-          environment.systemPackages = [pkgs.curl pkgs.tcpdump];
+          environment.systemPackages = [
+            pkgs.curl
+            pkgs.tcpdump
+            (pkgs.writeShellApplication {
+              name = "ask-all";
+              # A transient unit has no path of its own.
+              runtimeInputs = [pkgs.coreutils pkgs.curl];
+              text = ''
+                port=20000
+                while [ ! -e /tmp/stop ]; do
+                  port=$((port + 1))
+                  host=${vip4}
+                  if [ $((port % 2)) = 0 ]; then host='[${vip6}]'; fi
+                  (
+                    at=$(date +%s.%N | cut -c1-14)
+                    code=$(curl -s -m 2 --local-port "$port" -o /dev/null -w '%{http_code}' "http://$host/cgi-bin/ip" || true)
+                    echo "$at $port $code" >> /tmp/answers
+                  ) &
+                  sleep 0.2
+                done
+                wait
+              '';
+            })
+          ];
           environment.etc."service.json".text = service;
         };
         gate = {pkgs, ...}: {
@@ -77,8 +100,10 @@ in
         join(gamma, key_of("gamma"))
         join(gate, key_of("gate"))
         ready(alpha, ["alpha", "beta", "gamma"])
-        web = start_web(alpha)
+        # Before the pods: Cilium needs up to 20 s per node to take a new
+        # namespace label to pods that run already, and refuses until then.
         alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside=allow --overwrite")
+        start_web(alpha)
         alpha.succeed(f"{KUBECTL} apply -f /etc/tailnet/service.json")
 
         gate4 = gate.succeed("ip -4 -o addr show eth1 | grep -oE '192[0-9.]+' | head -1").strip()
@@ -86,19 +111,6 @@ in
         client4 = client.succeed("ip -4 -o addr show eth1 | grep -oE '192[0-9.]+' | head -1").strip()
         client6 = client.succeed("ip -6 -o addr show eth1 | grep -oE '2001[0-9a-f:]+' | head -1").strip()
         client.succeed(f"ip route add ${vip4}/32 via {gate4}; ip -6 route add ${vip6}/128 via {gate6}")
-
-        def follow(address):
-            """Each packet of a few requests, at every step of the way."""
-            host = f"[{address}]" if ":" in address else address
-            watched = [gate, alpha, beta, gamma]
-            for machine in watched:
-                machine.succeed("nft reset counters table inet public-entry > /dev/null; rm -f /tmp/way; (timeout 12 tcpdump -lnvi any -s 160 'not udp and not port 22 and not port 6443 and not port 2379 and not port 2380 and (tcp or icmp or icmp6 or proto 4 or proto 41 or ip6 proto 4 or ip6 proto 41)' > /tmp/way 2>&1 &) ; sleep 1")
-            for _ in range(3):
-                print(client.execute(f"curl -sv -m 2 http://{host}/cgi-bin/ip 2>&1 | tail -3")[1])
-            for machine in watched:
-                machine.execute("sleep 6")
-                print(f"--- {machine.name}: the way of {address}\n{machine.execute(f'grep -aF -B1 {address} /tmp/way | cut -c1-230 | head -40; echo; echo dropped by the entry table:; nft list table inet public-entry | grep -E counter.*drop')[1]}")
-            print(gate.execute("nft list ruleset | grep -E 'counter packets [1-9].*drop'; nstat -asz | grep -vE ' 0 +0.0' | grep -iE 'drop|discard|InNoRoutes|RPFilter|invalid|InAddrErrors'")[1])
 
         def state():
             for machine, commands in [
@@ -116,6 +128,40 @@ in
             out = client.succeed(f"for i in $(seq {count}); do curl -s -m 3 http://{host}/cgi-bin/ip || echo failed; done").split()
             return [line.strip("[]").removeprefix("::ffff:") for line in out]
 
+        def record(machine):
+            """Record what this machine sees of the public addresses."""
+            machine.succeed("rm -f /tmp/asked; (timeout 900 tcpdump -lntti any -s 160 'port 80 or port 8080 or ip6 proto 4 or ip6 proto 41 or icmp' > /tmp/asked 2>/dev/null &)")
+
+        def now():
+            return float(client.succeed("date +%s.%N"))
+
+        def start_asking():
+            """Five requests a second, both families in turn, none waits for
+            another. Each has a port of its own, so it can be followed."""
+            client.succeed("rm -f /tmp/stop /tmp/answers; touch /tmp/answers; systemd-run --unit=asking --collect ask-all")
+
+        def stop_asking(what):
+            """The requests that failed: [(when, port)]."""
+            client.succeed("touch /tmp/stop; sleep 4")
+            lines = [line.split() for line in client.succeed("sort /tmp/answers").splitlines()]
+            failed = [(float(line[0]), line[1]) for line in lines if line[2] != "200"]
+            print(f"{what}: {len(failed)} of {len(lines)} requests failed: {failed[:40]}")
+            assert len(lines) > 20, lines
+            return failed
+
+        def follow(failed):
+            """Where a few failed requests ended."""
+            for _, port in failed[:4] + failed[-4:]:
+                for machine in [gate, alpha, beta, gamma]:
+                    print(f"--- port {port} on {machine.name}\n{machine.execute(f'grep -aE [.]{port}[^0-9] /tmp/asked | cut -c1-200 | head -6 || true')[1]}")
+
+        def expect_only(failed, start, seconds):
+            late = [item for item in failed if not start - 2.5 <= item[0] <= start + seconds]
+            if late:
+                follow(late)
+                state()
+            assert not late, f"failed outside the {seconds} s after {start}: {late}"
+
         with subtest("the entry learns every node"):
             try:
                 for family in ["-4 route show ${vip4}", "-6 route show ${vip6}"]:
@@ -128,10 +174,13 @@ in
             code, out = client.execute("curl -s -m 5 http://${vip4}/cgi-bin/ip")
             assert code != 0, out
             ranges = json.dumps({"spec": {"loadBalancerSourceRanges": ["0.0.0.0/0", "::/0"]}})
+            for machine in [gate, alpha, beta, gamma]:
+                record(machine)
+            start_asking()
+            opened = now()
             alpha.succeed(f"{KUBECTL} patch svc web --type merge -p '{ranges}'")
-
-        with subtest("what else comes out of the tunnel"):
-            print(gate.execute("timeout 8 tcpdump -lnvi pe0 -c 12 -Q in 2>&1 | cut -c1-200")[1])
+            client.succeed("sleep 20")
+            expect_only(stop_asking("the Service opens"), opened, 5)
 
         with subtest("a request is answered, the client's address is kept"):
             for address, own in [("${vip4}", client4), ("${vip6}", client6)]:
@@ -142,9 +191,30 @@ in
                     print(f"{address}: {len(answers)} answers, {set(answers)}")
                     assert answers == [own] * 60, answers
                 except Exception:
-                    follow(address)
                     state()
                     raise
+
+        with subtest("a worker dies: the others answer"):
+            start_asking()
+            client.succeed("sleep 5")
+            died = now()
+            beta.crash()
+            client.succeed("sleep 40")
+            expect_only(stop_asking("a worker dies"), died, 5)
+            for family in ["-4 route show ${vip4}", "-6 route show ${vip6}"]:
+                gate.succeed(f"test $(ip {family} proto bgp | grep -c 'dev pe0') = 2")
+
+        with subtest("the worker comes back: no request is lost"):
+            start_asking()
+            back = now()
+            beta.start()
+            record(beta)
+            for family in ["-4 route show ${vip4}", "-6 route show ${vip6}"]:
+                gate.wait_until_succeeds(f"test $(ip {family} proto bgp | grep -c 'dev pe0') -ge 3", timeout=300)
+            for request in ["dst host ${vip4}", "ip6 dst host ${vip6}"]:
+                beta.wait_until_succeeds(f"timeout 5 tcpdump -ni pr0 -c 1 '{request}'", timeout=60)
+            client.succeed("sleep 20")
+            expect_only(stop_asking("the worker comes back"), back, 0)
         print("TAILNET_ENTRY_OK")
       '';
   }
