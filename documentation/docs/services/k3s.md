@@ -161,6 +161,10 @@ ssh <headscale server> headscale-tailnet-key worker-image \
   metadata service is Hetzner Cloud's; `clanServices.elastic.metadata`
   names another.
 - **It carries** the label `clan.lol/elastic=true`.
+- **A pod that serves the public address** needs a `preStop` pause of 5 s
+  (`lifecycle.preStop.sleep.seconds`), on every node and at every rollout:
+  the entry hears a moment later that the pod stops, and sends to it until
+  then. Without the pause a request can get lost.
 - **On shutdown** it moves its pods away first, for `elastic.drainTimeout`
   seconds at most (600), and respects a PodDisruptionBudget. A provider
   that cuts the power sooner wins.
