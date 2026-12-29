@@ -523,6 +523,36 @@ def case_health_local():
     result("local-entry-asks-no-frr", nopath[0] and not failed[0], f"no path, drained {nopath}; dead gateway {failed}")
 
 
+def case_health_tailnet():
+    """An entry on the tailnet names no gateway: the one of the uplink's
+    default route is asked, for each family of the entry. Without a default
+    route it is unhealthy; so is one with a dead gateway."""
+    def probe(routes, gateway="REACHABLE"):
+        asked = []
+
+        def fake(cmd, **_):
+            asked.append(cmd)
+            if cmd[0] == "vtysh":
+                return 0, "{}", ""
+            return 0, json.dumps(routes if "-4" in cmd else [{"nexthops": [{"gateway": "fe80::1"}]}]), ""
+
+        probes = Probes(gateway=[gateway], kind="tailnet")
+        probes.cfg["gateways"] = None
+        probes.prefixes = [decider.ipaddress.ip_network(item) for item in ("203.0.113.10/32", "2001:db8:f::10/128")]
+        real, decider.run = decider.run, fake
+        try:
+            return probes.healthy(), probes.default_gateways(), decider.System.entry_paths(probes), asked
+        finally:
+            decider.run = real
+
+    good, found, _, asked = probe([{"gateway": "192.0.2.1"}])
+    none = probe([])[0]
+    dead = probe([{"gateway": "192.0.2.1"}], "FAILED")[0]
+    tables = [cmd[-1] for cmd in asked if cmd[0] == "vtysh"]
+    ok = good[0] and not none[0] and not dead[0] and found == {4: "192.0.2.1", 6: "fe80::1"} and tables == ["show ip route bgp json", "show ipv6 route bgp json"]
+    result("tailnet-entry-finds-its-gateway", ok, f"good {good} {found}; no route {none}; dead {dead}; {tables}")
+
+
 def case_health_gateway_only():
     """specs/site.md §5: an instance that moves only a site's gateway has
     no entry (`entry_kind` "none"): no FRR is asked, a Ready node is
@@ -714,6 +744,7 @@ def main():
         case_health_control,
         case_health_local,
         case_health_gateway_only,
+        case_health_tailnet,
         case_action_lists,
         case_fenced_backoff,
         case_fenced_backoff_control,

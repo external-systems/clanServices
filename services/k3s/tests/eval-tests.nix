@@ -37,7 +37,7 @@
         fake-ingress = fakeIngressModule;
         k3s = k3sModule;
         modes = ../../modes/default.nix;
-        inherit (self.clan.modules) edge headscale netif router routed-fabric;
+        inherit (self.clan.modules) edge floating-ip headscale netif router routed-fabric;
       };
       machines = machineConfigs;
       inherit inventory;
@@ -2099,9 +2099,15 @@ in {
       entry ? "gamma",
       cluster ? "k3s",
       public ? true,
+      floating ? "k3s",
     }:
       (mkEvaled {
         instances = {
+          web-ip = {
+            module.name = "floating-ip";
+            module.input = "self";
+            roles.candidate.machines = lib.optionalAttrs (entry == "alpha") {alpha.settings.entry = floating;};
+          };
           net = {
             module.name = "headscale";
             module.input = "self";
@@ -2158,6 +2164,18 @@ in {
       both = part combined;
       # the uplink of an entry is the kernel's, not Cilium's, and still filtered
       bothFiltersUplink = lib.elem "eth0" combined.clanServices.guards.rendered.filter.links;
+      # the mover runs as no root, and may write that one state
+      mover = {
+        inherit (combined.systemd.services.floating-ip-web-ip.serviceConfig) DynamicUser ReadWritePaths SupplementaryGroups;
+        paths = combined.systemd.paths.public-entry-apply.pathConfig.PathChanged;
+        named = failedAssertion combined "is no 'floating' entry";
+        refused =
+          failedAssertion
+          (configOf {
+            entry = "alpha";
+            floating = "other";
+          }).alpha.config "is no 'floating' entry";
+      };
       frrBefore = map (name: good.${name}.config.systemd.services.frr.before) ["alpha" "gamma"];
       # with a public pool the fleet check `edge-entry-public-pool` stops it first
       refusedCluster =
@@ -2188,6 +2206,14 @@ in {
         node = true;
         inherit pools;
         peers = ["tag:k3s-entry"];
+      };
+      mover = {
+        DynamicUser = true;
+        ReadWritePaths = ["/run/public-entry"];
+        SupplementaryGroups = ["frrvty"];
+        paths = "/run/public-entry/state";
+        named = false;
+        refused = true;
       };
       frrBefore = [[] []];
       refusedCluster = true;

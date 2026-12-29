@@ -226,7 +226,7 @@ in {
   # The eval errors.
   test_assertions = {
     expr = {
-      notBorder = failedAssertion (with' {instances.web-ip.roles.candidate.machines.n3.settings.target = "103";}).n3 "no border of an edge instance";
+      notBorder = failedAssertion (with' {instances.web-ip.roles.candidate.machines.n3.settings.target = "103";}).n3 "no border or entry of an edge instance";
       notFloating = failedAssertion (with' {instances.web-ip.roles.candidate.settings.entry = "fixed";}).b1 "is no 'floating' entry";
       deadline = failedAssertion (with' {instances.web-ip.roles.candidate.settings.lease.renewDeadline = 20;}).b1 "renewDeadline";
       # R16: a floating address outside the entry

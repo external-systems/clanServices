@@ -2,6 +2,7 @@
 import importlib.util
 import os
 import pathlib
+import tempfile
 import unittest
 import unittest.mock
 
@@ -124,6 +125,21 @@ class PublicEntry(unittest.TestCase):
         words = run.call_args.args[0][2::2]
         self.assertEqual(words[2:4], ["set metric 10", "end"])
         self.assertEqual(words[4:], ["clear bgp ipv4 unicast * soft out", "clear bgp ipv6 unicast * soft out"])
+
+    def test_who_is_no_root_waits_for_root(self):
+        with tempfile.TemporaryDirectory() as place:
+            settings = {name: f"{place}/{name}" for name in ("stateFile", "applied")}
+            self.assertEqual(program.held_state(settings), "unset")
+            self.assertTrue(program.put_state(settings, "released"))
+            # a shorter word leaves nothing of the longer one
+            self.assertTrue(program.put_state(settings, "held"))
+            self.assertEqual(pathlib.Path(settings["stateFile"]).read_text(), "held\n")
+            self.assertFalse(program.put_state(settings, "held"))
+            self.assertFalse(program.wait_applied(settings, "held", seconds=0.1))
+            pathlib.Path(settings["applied"]).write_text("held\n")
+            self.assertTrue(program.wait_applied(settings, "held", seconds=0.1))
+            pathlib.Path(settings["stateFile"]).write_text("rubbish\n")
+            self.assertEqual(program.held_state(settings), "unset")
 
     def test_without_peers_nobody_is_let_in(self):
         self.assertEqual(program.nft_commands("t", []), "flush set inet t peers6\n")

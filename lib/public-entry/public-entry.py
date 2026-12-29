@@ -16,6 +16,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 METRICS = {"held": 10, "yielding": 20, "staged": 30, "unset": 50, "released": 100}
 ACTIONS = {"hold": "held", "yield": "yielding", "stage": "staged", "release": "released"}
@@ -241,12 +242,43 @@ def write(path, text):
 def held_state(settings):
     """What `floating-ip` said last. Nothing yet, or no `floating-ip` at
     all: this entry takes part and answers by its own uplink."""
+    return first_line(settings["stateFile"], METRICS)
+
+
+def first_line(path, known):
     try:
-        with open(settings["stateFile"]) as file:
-            state = file.read().strip()
+        with open(path) as file:
+            state = file.readline().strip()
     except FileNotFoundError:
         return "unset"
-    return state if state in METRICS else "unset"
+    return state if state in known else "unset"
+
+
+def put_state(settings, state):
+    """Write the state into the file that is there: `floating-ip` is no
+    root and may not make one. The close starts `public-entry-apply`."""
+    if held_state(settings) == state:
+        return False
+    with open(settings["stateFile"], "r+" if os.path.exists(settings["stateFile"]) else "w") as file:
+        file.write(state + "\n")
+        file.truncate()
+    return True
+
+
+def wait_applied(settings, state, seconds=5):
+    """Until root's half has done what the state asks for. A change that
+    systemd missed is announced again."""
+    end = time.monotonic() + seconds
+    again = time.monotonic() + 1
+    while first_line(settings["applied"], METRICS) != state:
+        if time.monotonic() > end:
+            return False
+        if time.monotonic() > again:
+            again += 1
+            with open(settings["stateFile"], "r+"):
+                pass
+        time.sleep(0.05)
+    return True
 
 
 def apply(settings):
@@ -285,6 +317,7 @@ def apply(settings):
         print(f"public-entry: {len(peers)} peers, {len(entries)} entries, {state}")
         # not FRR itself: systemd drops a reload while a unit still starts
         subprocess.run([settings["systemctl"], "--no-block", "restart", "public-entry-frr.service"], check=True)
+    write(settings["applied"], state + "\n")
 
 
 def say(settings, state):
@@ -306,13 +339,18 @@ def main():
         sys.exit("usage: edge-entry status|hold|yield|stage|release [entry]")
     if len(sys.argv) > 3 and sys.argv[3] != settings["name"]:
         sys.exit(f"edge-entry: '{sys.argv[3]}' is not served here, '{settings['name']}' is")
-    os.makedirs(os.path.dirname(settings["lock"]), exist_ok=True)
-    with open(settings["lock"], "w") as lock:
+    root = os.geteuid() == 0
+    if root:
+        os.makedirs(os.path.dirname(settings["lock"]), exist_ok=True)
+    with open(settings["lock"], "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if action != "apply" and write(settings["stateFile"], ACTIONS[action] + "\n"):
+        if action != "apply" and put_state(settings, ACTIONS[action]):
             say(settings, ACTIONS[action])
-        apply(settings)
+        if root:
+            apply(settings)
     if action != "apply":
+        if not root and not wait_applied(settings, ACTIONS[action]):
+            sys.exit("edge-entry: the state is written, and public-entry-apply.service did not follow it")
         print(f"{settings['name']} {ACTIONS[action]}")
 
 
