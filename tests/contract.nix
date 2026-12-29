@@ -22,6 +22,9 @@
       "DP-S5" = ["G14" "G17" "G18" "G19" "G26" "G29"];
       "DP-H3" = ["G20" "G21" "G22" "G23" "G24" "G25" "G27"];
     };
+    "lib/tailnet-peers/tests/vm/default.nix" = {
+      "D271" = ["TP01" "TP02" "TP03" "TP04" "TP05" "TP06"];
+    };
     "lib/kube-cluster/tests/vm/hostile.nix" = {
       "DP-H4" = ["HT30"];
       "DP-K6" = ["K01" "K02" "K03" "K04" "K08" "K09" "K10" "K13" "K20" "K21" "K22" "K23" "K24" "K27" "K41" "K42"];

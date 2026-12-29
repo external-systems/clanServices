@@ -79,7 +79,7 @@ tailnet address into a configuration.
   worker, the API servers of HAProxy, `node-ip` of k3s and RKE2
   (`config.yaml.d/50-node-ip.yaml`).
 - So a new entry or server needs no change on elastic workers either.
-  *(to prove: suite `tailnet-peers`; the live probe was given the addresses.)*
+  *(the library is proven, suite `tailnet-peers`; its users follow.)*
 - An empty answer never removes the last known peers: a restart of tailscaled
   must not take a cluster down.
 
