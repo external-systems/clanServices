@@ -555,7 +555,7 @@ never owns them. There is no option to hand them away.
   cloud flag exists (DP-K16). With the cloud controller off the distro
   passes the kubelet no `node-ip` for a dual-stack node, so both
   distros pass `node-ip=<v4>,<v6>` themselves.
-- **Drain** (probe Z): every node carries the kubelet's graceful node
+- **Drain** (probe Z; on the tailnet also D288): every node carries the kubelet's graceful node
   shutdown (60 s; a drop-in of `agent/etc/kubelet.conf.d`). A server
   also holds a delay inhibitor: on logind's `PrepareForShutdown` it
   cordons and drains itself (60 s at most), and the next boot uncordons

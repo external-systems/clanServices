@@ -62,6 +62,33 @@
     exec ${python "public-entry" ./public-entry.py} ${settings} "''${@:-status}"
   '';
 
+  # D288: the kubelet stops the pods at a shutdown without a word to the
+  # API, so Cilium announces them to the end, and graceful restart keeps
+  # its routes after that. A preference and no withdrawal (D234): the last
+  # node left still gets the traffic. The next start of FRR serves again.
+  drainWatch = pkgs.writeShellApplication {
+    name = "public-entry-drain-watch";
+    runtimeInputs = [pkgs.systemd pkgs.coreutils pkgs.gnused config.services.frr.package or pkgs.frr];
+    text = ''
+      drain() {
+        asn=$(sed -n 's/^router bgp //p' ${frrConfig})
+        vtysh -c 'configure terminal' -c "router bgp $asn" -c 'bgp graceful-shutdown'
+        echo drained
+        # for the entries to move
+        sleep 3
+      }
+      echo armed
+      while read -r line; do
+        case "$line" in
+          *true*)
+            drain || echo "FRR took no drain: the shutdown goes on" >&2
+            exit 0
+            ;;
+        esac
+      done < <(busctl monitor --system --json=short --match "type='signal',interface='org.freedesktop.login1.Manager',member='PrepareForShutdown'")
+    '';
+  };
+
   keeperSettings = pkgs.writeText "flow-keeper.json" (builtins.toJSON {
     inherit (cfg) pools;
     uplinks = [cfg.uplink];
@@ -318,6 +345,16 @@ in {
         serviceConfig = {
           Type = "oneshot";
           ExecStart = "${config.systemd.package}/bin/systemctl reload-or-restart frr.service";
+        };
+      };
+      public-entry-drain-watch = lib.mkIf cfg.node {
+        description = "Move public traffic to the other nodes when a shutdown begins (a delay inhibitor)";
+        wantedBy = ["multi-user.target"];
+        after = ["frr.service"];
+        serviceConfig = {
+          ExecStart = "${pkgs.systemd}/bin/systemd-inhibit --what=shutdown --mode=delay --who=public-entry-drain --why=drain ${lib.getExe drainWatch}";
+          Restart = "on-failure";
+          RestartSec = 5;
         };
       };
       public-entry-flows = lib.mkIf cfg.entry {

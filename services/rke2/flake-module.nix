@@ -111,6 +111,33 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
+    # A worker that boots the image file itself.
+    rke2-tailnet-elastic-image = let
+      suite =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    in {
+      imports = [
+        (import ./tests/vm/tailnet-elastic-image.nix {
+          inherit lib;
+          imageModule = inputs.org-pkgs.nixosModules.hcloud-image-build;
+          configurationsOf = args:
+            (inputs.clan-core.lib.clan (suite
+              // args
+              // {
+                self = {};
+                inventory = args.inventory // {meta = args.inventory.meta // {name = "suite";};};
+                machines = lib.mapAttrs (_: _: {nixpkgs.hostPlatform = "x86_64-linux";}) args.inventory.machines;
+              }))
+            .config
+            .nixosConfigurations;
+        })
+      ];
+      clan = suite;
+    };
     rke2-hostile = {
       imports = [./tests/vm/hostile.nix];
       inherit clan;

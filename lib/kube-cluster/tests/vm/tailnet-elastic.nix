@@ -181,6 +181,11 @@ in {
 
       ranges = json.dumps({"spec": {"loadBalancerSourceRanges": ["0.0.0.0/0", "::/0"]}})
       alpha.succeed(f"{KUBECTL} patch svc web --type merge -p '{ranges}'")
+      # what the docs ask of a pod: it serves on until the entry has heard
+      # that it stops
+      pause = json.dumps({"spec": {"template": {"spec": {"terminationGracePeriodSeconds": 15, "containers": [{"name": "web", "lifecycle": {"preStop": {"sleep": {"seconds": 5}}}}]}}}})
+      alpha.succeed(f"{KUBECTL} patch daemonset web --type strategic -p '{pause}'")
+      alpha.wait_until_succeeds(f"{KUBECTL} rollout status daemonset/web --timeout=20s", timeout=120)
       client.wait_until_succeeds("curl -s -m 3 http://${vip4}/cgi-bin/ip", timeout=90)
       assert len(nodes()) == 2, nodes()
 
@@ -231,9 +236,17 @@ in {
           start_asking()
           client.succeed("sleep 5")
           started = time.monotonic()
+          address = alpha.succeed(f"{KUBECTL} get node ${distro}-4711 -o json | jq -r '.status.addresses[].address | select(contains(\":\"))'").strip()
+          gate.succeed("ip route show ${vip4} | grep -F " + address)
+          gate.succeed(f"date +%s.%N > /tmp/off; systemd-run --unit=leaves --setenv=PATH=/run/current-system/sw/bin $(command -v bash) -c 'while ip route show ${vip4} | grep -qF {address}; do sleep 0.05; done; date +%s.%N > /tmp/left'")
+          gate.succeed("sleep 0.3; systemctl is-active leaves; test ! -e /tmp/left")
           gamma.succeed("systemd-run --on-active=1 --timer-property=AccuracySec=100ms systemctl poweroff")
           gamma.wait_for_shutdown()
           print(f"the shutdown took {time.monotonic() - started:.0f} s")
+          gate.wait_until_succeeds("test -s /tmp/left", timeout=10)
+          off, left = (float(gate.succeed(f"cat /tmp/{name}")) for name in ("off", "left"))
+          print(f"the entry sends the worker nothing more {left - off - 1:.1f} s after the power off")
+          assert left - off - 1 < 4, "the pause of a pod is 5 s"
           where = alpha.succeed(f"{KUBECTL} get pods -l app=app --field-selector status.phase=Running -o jsonpath='{{.items[*].spec.nodeName}}'").split()
           print(f"the app runs on {where}")
           client.succeed("sleep 10")

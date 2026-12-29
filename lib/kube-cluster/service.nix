@@ -2477,7 +2477,9 @@
         (lib.mkIf isElastic {
           clanServices.elastic = {
             cluster = instanceName;
-            before = ["tailscaled-autoconnect.service" "haproxy.service" distro.agentUnit];
+            # tailscaled tells Headscale the name it starts with: a second
+            # boot logs in by itself, before the unit that asks for it
+            before = ["tailscaled.service" "tailscaled-autoconnect.service" "haproxy.service" distro.agentUnit];
           };
           assertions = [
             {

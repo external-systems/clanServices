@@ -126,6 +126,27 @@ k3s.roles.elastic = {
 };
 ```
 
+Its image file for Hetzner Cloud comes from org-pkgs' module, beside the
+machine's own system. In a flake output of the clan's repo:
+
+```nix
+(self.nixosConfigurations.worker-image.extendModules {
+  modules = [
+    inputs.org-pkgs.nixosModules.hcloud-image-build
+    {hcloudImage.metadata.enable = false;}
+  ];
+}).config.system.build.hcloudImage
+```
+
+- Upload it under its own name: `nixos-image-hcloud-upload --name
+  worker-image <directory> x86`. It is a snapshot, about 1.1 GB.
+- **The cluster must know the name of its network card.** Cilium has one
+  list of devices for all nodes. `netif` names the card in the machine
+  `worker-image` like on every node; build image and cluster from one
+  inventory.
+- It starts with BIOS and UEFI, and its disk grows at the first boot.
+- A new image changes no worker that runs: replace them one by one.
+
 Each machine needs user data of its own. The key works once and for an
 hour, and so does the token:
 
@@ -140,6 +161,10 @@ ssh <headscale server> headscale-tailnet-key worker-image \
   metadata service is Hetzner Cloud's; `clanServices.elastic.metadata`
   names another.
 - **It carries** the label `clan.lol/elastic=true`.
+- **A pod that serves the public address** needs a `preStop` pause of 5 s
+  (`lifecycle.preStop.sleep.seconds`), on every node and at every rollout:
+  the entry hears a moment later that the pod stops, and sends to it until
+  then. Without the pause a request can get lost.
 - **On shutdown** it moves its pods away first, for `elastic.drainTimeout`
   seconds at most (600), and respects a PodDisruptionBudget. A provider
   that cuts the power sooner wins.
@@ -150,7 +175,8 @@ ssh <headscale server> headscale-tailnet-key worker-image \
   Headscale server waits that long. It then only stays in the list; its
   routes went within a second.
 
-The suite `k3s-tailnet-elastic` proves it.
+The suites `k3s-tailnet-elastic` and `k3s-tailnet-elastic-image` (the image
+file itself) prove it.
 
 ## Hardening
 
