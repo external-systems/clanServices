@@ -1075,8 +1075,7 @@
           interfaces = lib.unique (
             lib.subtractLists (edgeUplinks ++ siteKernelLinks) (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))
             ++ extraDevices
-            # requests come by the one, replies leave by the others
-            ++ lib.optionals servesPublic [publicEntry.constants.tunnel "${publicEntry.constants.replyPrefix}+"]
+            ++ lib.optionals servesPublic ([publicEntry.constants.tunnel] ++ publicEntry.constants.replyLinks)
           );
           directRoutingDevice =
             if ownTransport != null

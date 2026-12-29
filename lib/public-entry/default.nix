@@ -22,7 +22,7 @@
     # The one multipoint tunnel device of a machine, and a node's
     # point-to-point devices for replies, one per entry
     tunnel = "pe0";
-    replyPrefix = "pr";
+    replyLinks = map (number: "pr${toString number}") (lib.range 0 7);
     # The next hop of the entry's own pods, on the kernel's end of a veth
     # pair whose other end is a Cilium device
     selfHop = "fd00:5e1f::1";

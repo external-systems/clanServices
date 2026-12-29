@@ -9,12 +9,12 @@ spec = importlib.util.spec_from_file_location("public_entry", SOURCE)
 program = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(program)
 
-OWN, E1, E2 = "fd7a:115c:a1e0::1", "fd7a:115c:a1e0::8", "fd7a:115c:a1e0::9"
+OWN, E1, E2, E3 = (f"fd7a:115c:a1e0::{n}" for n in (1, 8, 9, 10))
 NODE = {
     "role": "node",
     "ownPods": True,
     "tunnel": "pe0",
-    "replyPrefix": "pr",
+    "replyLinks": ["pr0", "pr1", "pr2"],
     "mtu": 1320,
     "pools": ["203.0.113.10/32", "2001:db8:1::100/120"],
     "podRanges": ["10.1.0.0/16", "fd10:1::/56"],
@@ -39,19 +39,27 @@ class PublicEntry(unittest.TestCase):
             rules = program.rules(settings)
             self.assertEqual(program.rule_commands(rules, rules, PREFERENCES), [])
 
-    def test_an_entry_that_goes_takes_only_its_own_device(self):
+    def test_an_entry_keeps_its_device(self):
         held = program.tunnels(NODE, OWN, [E1, E2])
-        wanted = program.tunnels(NODE, OWN, [E2])
-        self.assertEqual(program.tunnel_commands(wanted, held), [["link", "del", program.reply_link("pr", E1)]])
+        self.assertEqual((held["pr0"][1], held["pr1"][1]), (E1, E2))
+        gone = program.tunnels(NODE, OWN, [E2], held)
+        self.assertEqual(program.tunnel_commands(gone, held), [["link", "del", "pr0"]])
+        # the first name is free again: a new entry takes it, E2 stays
+        new = program.tunnels(NODE, OWN, [E3, E2], gone)
+        self.assertEqual((new["pr0"][1], new["pr1"][1]), (E3, E2))
+
+    def test_too_many_entries_change_nothing(self):
+        with self.assertRaises(ValueError):
+            program.tunnels(NODE, OWN, [E1, E2, E3, OWN])
 
     def test_a_new_own_address_makes_every_device_again(self):
         held = program.tunnels(NODE, OWN, [E1])
-        commands = program.tunnel_commands(program.tunnels(NODE, "fd7a:115c:a1e0::7", [E1]), held)
+        commands = program.tunnel_commands(program.tunnels(NODE, "fd7a:115c:a1e0::7", [E1], held), held)
         self.assertEqual([c[1] for c in commands], ["del", "add", "set"] * 2)
 
     def test_a_reply_device_has_room_for_the_ethernet_header(self):
         wanted = program.tunnels(NODE, OWN, [E1])
-        self.assertEqual((wanted["pe0"][2], wanted[program.reply_link("pr", E1)][2]), (1320, 1334))
+        self.assertEqual((wanted["pe0"][2], wanted["pr0"][2]), (1320, 1334))
 
     def test_an_entry_has_no_reply_device(self):
         self.assertEqual(set(program.tunnels(ENTRY, OWN, [E1, E2])), {"pe0"})

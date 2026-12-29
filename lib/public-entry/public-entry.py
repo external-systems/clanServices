@@ -5,7 +5,6 @@ Headscale assigns the addresses, so this runs when `tailnet-peers` has an
 answer. It changes only what differs: a device that is made again cuts
 every connection on it.
 """
-import hashlib
 import ipaddress
 import json
 import os
@@ -49,18 +48,27 @@ def read_query(path):
     return address(own, "ipv4", 4), address(own, "ipv6", 6), peers
 
 
-def reply_link(prefix, entry):
-    """Named by the entry's address: another entry never renames it."""
-    return prefix + hashlib.sha256(entry.encode()).hexdigest()[:10]
-
-
-def tunnels(settings, own6, entries):
-    """name -> (local, remote, mtu). A reply device's MTU is 14 more:
-    Cilium's lookup counts the Ethernet header and drops full packets."""
+def tunnels(settings, own6, entries, held=()):
+    """name -> (local, remote, mtu). The kernel gives a packet from an entry
+    to the device that names it, so requests arrive there too. The names are
+    fixed, for the filters that need them before a device exists: an entry
+    keeps its device, a new one takes a free name. A reply device's MTU is
+    14 more: Cilium's lookup counts the Ethernet header and drops full
+    packets."""
     wanted = {settings["tunnel"]: (own6, "::", settings["mtu"])}
-    if settings["role"] == "node":
-        for entry in entries:
-            wanted[reply_link(settings["replyPrefix"], entry)] = (own6, entry, settings["mtu"] + 14)
+    if settings["role"] != "node":
+        return wanted
+    names = settings["replyLinks"]
+    if len(entries) > len(names):
+        raise ValueError(f"{len(entries)} entries, and a node serves {len(names)} at most")
+    device = {}
+    for name in names:
+        remote = dict(held).get(name, (None, None))[1]
+        if remote in entries and remote not in device:
+            device[remote] = name
+    free = [name for name in names if name not in device.values()]
+    for entry in entries:
+        wanted[device.get(entry) or free.pop(0)] = (own6, entry, settings["mtu"] + 14)
     return wanted
 
 
@@ -68,7 +76,7 @@ def held_tunnels(links, settings):
     held = {}
     for link in links:
         name = link["ifname"]
-        if name == settings["tunnel"] or name.startswith(settings["replyPrefix"]):
+        if name in (settings["tunnel"], *settings["replyLinks"]):
             data = link.get("linkinfo", {}).get("info_data", {})
             remote = data.get("remote", "::")
             held[name] = (data.get("local"), "::" if remote == "any" else remote, link["mtu"])
@@ -196,8 +204,8 @@ def main(settings):
     # always: a reload of nftables empties the set
     subprocess.run([settings["nft"], "-f", "-"], input=nft_commands(settings["table"], peers), text=True, check=True)
 
-    wanted = tunnels(settings, own6, peers)
     held = held_tunnels(ip_json("-d", "link", "show", "type", "ip6tnl"), settings)
+    wanted = tunnels(settings, own6, peers, held)
     for command in tunnel_commands(wanted, held):
         ip(*command)
         print(f"public-entry: ip {' '.join(command)}")

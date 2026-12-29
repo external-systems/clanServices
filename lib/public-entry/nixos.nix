@@ -27,7 +27,7 @@
   python = name: file: pkgs.writers.writePython3 name {flakeIgnore = ["E501"];} (builtins.readFile file);
   settings = pkgs.writeText "public-entry.json" (builtins.toJSON ({
       inherit (cfg) role pools;
-      inherit (c) tunnel replyPrefix replyTable selfReplyTable selfLink selfCiliumLink selfHop selfHopPeer tailnet6;
+      inherit (c) tunnel replyLinks replyTable selfReplyTable selfLink selfCiliumLink selfHop selfHopPeer tailnet6;
       ownPods = false;
       podRanges = [];
       mtu = entry.innerMtu cfg.tailnetMtu;
@@ -133,8 +133,9 @@ in {
             };
           }
           # ahead of Cilium, which takes a packet before nftables sees it:
-          # the tunnel reaches the public addresses and nothing else
-          else {sourceFilter.admit.${c.tunnel} = cfg.pools;}
+          # the tunnel reaches the public addresses and nothing else. The
+          # requests of an entry arrive on its reply device.
+          else {sourceFilter.admit = lib.genAttrs ([c.tunnel] ++ c.replyLinks) (_: cfg.pools);}
         );
     };
 

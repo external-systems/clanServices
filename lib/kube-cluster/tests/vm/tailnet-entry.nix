@@ -68,10 +68,10 @@ in
     testScript =
       base.script
       + ''
-        join(alpha, key_of("${distro}-server"))
-        join(beta, key_of("${distro}-worker"))
-        join(gamma, key_of("${distro}-worker"))
-        join(gate, key_of("${distro}-entry"))
+        join(alpha, key_of("alpha"))
+        join(beta, key_of("beta"))
+        join(gamma, key_of("gamma"))
+        join(gate, key_of("gate"))
         ready(alpha, ["alpha", "beta", "gamma"])
         web = start_web(alpha)
         alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside=allow --overwrite")
