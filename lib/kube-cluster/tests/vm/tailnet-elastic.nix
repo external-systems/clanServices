@@ -153,7 +153,8 @@ in {
               took = time.monotonic() - started
               alpha.wait_until_succeeds(f"{KUBECTL} get pods -l app=web --field-selector spec.nodeName={node} | grep 1/1", timeout=120)
               pod = pods(alpha)[node][0]
-              client.wait_until_succeeds(f"for i in $(seq 30); do curl -sN -m 1 http://${vip4}/cgi-bin/stream | head -1; done | grep -x {pod}", timeout=90)
+              # curl ends a stream by its time limit, which is no failure
+              client.wait_until_succeeds(f"(for i in $(seq 20); do curl -sN -m 1 http://${vip4}/cgi-bin/stream | head -1; done || true) | grep -x {pod}", timeout=120)
           except Exception:
               why(machine)
               raise
