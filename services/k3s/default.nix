@@ -20,6 +20,8 @@ in
       readme = ./README.md;
       # k3s serves joins on the API port: no separate supervisor front.
       supervisor = false;
+      # `network.tailnet`: its addresses come from a drop-in at run time
+      tailnet = true;
       serverUnit = "k3s.service";
       agentUnit = "k3s.service";
 

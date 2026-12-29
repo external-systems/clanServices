@@ -55,6 +55,10 @@
       "DP-K29" = ["K106"];
       "DP-K30" = ["K108" "K109" "K110"];
     };
+    "lib/kube-cluster/tests/vm/tailnet-join.nix" = {
+      "D272" = ["KT01" "KT04" "KT05" "KT07"];
+      "D273" = ["KT02" "KT03" "KT06"];
+    };
     "lib/kube-cluster/tests/vm/native-hostile-lan.nix" = {
       "D178" = ["NS01" "NS02" "NS03" "NS04" "NS05" "NS06" "NS07" "NS08" "NS09" "NS10"];
     };

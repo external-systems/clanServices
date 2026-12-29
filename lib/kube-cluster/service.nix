@@ -1778,7 +1778,13 @@
             ++ [
               {
                 assertion = lib.count (transport: transport != null) [settings.network.site settings.network.fabric settings.network.tailnet] == 1;
-                message = "${name}/${instanceName}: a cluster names a site or a fabric or a tailnet, exactly one (specs/site.md §7): network.site is ${builtins.toJSON settings.network.site}, network.fabric is ${builtins.toJSON settings.network.fabric}, network.tailnet is ${builtins.toJSON settings.network.tailnet}";
+                message = "${name}/${instanceName}: a cluster names a site, a fabric or a tailnet, exactly one (specs/site.md §7): network.site is ${builtins.toJSON settings.network.site}, network.fabric is ${builtins.toJSON settings.network.fabric}, network.tailnet is ${builtins.toJSON settings.network.tailnet}";
+              }
+            ]
+            ++ [
+              {
+                assertion = !onTailnet || distro.tailnet or false;
+                message = "${name}/${instanceName}: network.tailnet is not built for ${distro.displayName} yet (specs/tailnet-services.md §11, step 9); use k3s";
               }
             ]
             # D166: the mesh group is a site cluster's; a fabric is its
@@ -2044,7 +2050,7 @@
           # origin (DP-S1). The kube guard table is verified (DP-H3).
           clanServices.guards = {
             enable = true;
-            tables = ["inet kube-${instanceName}"];
+            tables = ["inet kube-${instanceName}"] ++ lib.optional onTailnet "inet ${kube.tailnet.tableName instanceName}";
             forward = {
               groups = {
                 pods = ["cilium*" "lxc*"];

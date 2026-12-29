@@ -665,12 +665,13 @@
       before = [beforeUnit];
       requiredBy = [beforeUnit];
       # the members are fabric addresses: IfState and FRR come first
-      after = [
-        "network-online.target"
-        "ifstate.service"
-        "frr.service"
-        "tailnet-peers.service"
-      ];
+      after =
+        [
+          "network-online.target"
+          "ifstate.service"
+          "frr.service"
+        ]
+        ++ lib.optional (peersFile != null) "tailnet-peers.service";
       wants = ["network-online.target"];
       # the suites override these in a drop-in to run the decider beside
       # a live cluster

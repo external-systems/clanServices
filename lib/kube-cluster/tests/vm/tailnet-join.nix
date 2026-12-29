@@ -194,6 +194,17 @@ in {
         fact("KT03 the sets are full again", all(at[name][0] in members for name in ["alpha", "beta"]), members)
         fact("KT03 the server still reaches the kubelet", opens(alpha, at["beta"][0], 10250), "open")
 
+        beta.succeed("systemctl restart nftables.service")
+        members = beta.succeed(f"nft list set {TABLE} members4")
+        fact("KT03 also after a restart", all(at[name][0] in members for name in ["alpha", "beta"]) and opens(alpha, at["beta"][0], 10250), members)
+        beta.succeed("systemctl start clan-guard-verifier.service")
+        beta.sleep(12)
+        fact("KT03 the verifier accepts the filled sets", beta.execute("nft list table inet clan-lockdown")[0] != 0, "no lockdown")
+        beta.succeed(f"nft delete table {TABLE}")
+        beta.wait_until_succeeds(f"nft list set {TABLE} members4 | grep -F {at['alpha'][0]}", timeout=60)
+        fact("KT03 a deleted table is put back, with its sets", True, "back")
+        alpha.wait_until_succeeds(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{at['beta'][0]}/10250'", timeout=60)
+
     with subtest("the finder restarts"):
         before = beta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${distro}.service")
         beta.succeed("systemctl restart tailnet-peers.service")
@@ -235,7 +246,11 @@ in {
 
     with subtest("a worker boots while the API is down"):
         block = json.loads(beta.succeed("cat /var/lib/${distro}-${distro}-pod-routes/blocks.json"))
+        boot = alpha.succeed(f"{KUBECTL} get node beta -o jsonpath='{{.status.nodeInfo.bootID}}'").strip()
         beta.succeed("sync")
+        # the Cilium operator on the worker loses its lease with the API: an
+        # exit it means
+        expect_daemon_abort(r"Leader election lost, shutting down")
         alpha.succeed("systemctl stop ${distro}.service")
         beta.shutdown()
         beta.start()
@@ -243,11 +258,15 @@ in {
         beta.wait_until_succeeds(f"tailscale debug prefs | jq -e '.AdvertiseRoutes | contains({json.dumps(block)})'", timeout=60)
         fact("KT07 it announces its pod blocks from disk", alpha.execute("systemctl is-active ${distro}.service")[1].strip() == "inactive", f"{block}")
         alpha.succeed("systemctl start ${distro}.service", timeout=600)
-        alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/beta --timeout=20s", timeout=600)
+        # the API still shows the worker as it was before the reboot
+        alpha.wait_until_succeeds(f"test \"$({KUBECTL} get node beta -o jsonpath='{{.status.nodeInfo.bootID}}')\" != '{boot}' && {KUBECTL} wait --for=condition=Ready node/beta --timeout=10s", timeout=600)
+        alpha.succeed(f"{KUBECTL} delete pod -l app=web --field-selector spec.nodeName=beta --wait=true --timeout=60s")
         alpha.wait_until_succeeds(f"{KUBECTL} rollout status daemonset/web --timeout=20s", timeout=400)
         web = pods()
-        got = seen(web["alpha"][0], web["beta"][1])
-        fact("KT07 and its pods answer once the API is back", got == web["alpha"][1], f"{got}")
+        assert sorted(web) == ["alpha", "beta"], f"{web}"
+        for family in [1, 2]:
+            got = seen(web["alpha"][0], web["beta"][family])
+            fact("KT07 and its pods answer once the API is back", got == web["alpha"][family], f"{got}")
 
     hostile_finish()
     print("TAILNET_JOIN_OK")

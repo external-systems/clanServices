@@ -2094,8 +2094,8 @@ in {
       };
       neither = kubeWith {k3s = cluster {network = {};};};
     in {
-      both = failed (configOf both "alpha") "a cluster names a site or a fabric, exactly one";
-      neither = failed (configOf neither "alpha") "a cluster names a site or a fabric, exactly one";
+      both = failed (configOf both "alpha") "a cluster names a site, a fabric or a tailnet, exactly one";
+      neither = failed (configOf neither "alpha") "a cluster names a site, a fabric or a tailnet, exactly one";
     };
     expected = {
       both = true;

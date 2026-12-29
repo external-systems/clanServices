@@ -37,7 +37,8 @@
       }
     '';
     jump = row: ''iifname "${link}" ${row.protocol or "tcp"} dport ${setOf (map toString row.ports)} jump row-${row.name}'';
-    set = name: type: "set ${name} { type ${type}; }";
+    # `dynamic`: the guard verifier leaves their elements out (lib/guards)
+    set = name: type: "set ${name} { type ${type}; flags dynamic; }";
   in ''
     ${set "members4" "ipv4_addr"}
     ${set "members6" "ipv6_addr"}
@@ -55,8 +56,9 @@
       ${lib.concatMapStringsSep "\n  " jump rows}
     }
   '';
+  tableName = instanceName: "kube-${instanceName}-tailnet";
 in {
-  inherit link ranges;
+  inherit link ranges tableName;
 
   tags = instanceName: {
     server = "tag:${instanceName}-server";
@@ -184,7 +186,7 @@ in {
       '';
     };
     name = "${distroName}-${instanceName}";
-    table = "kube-${instanceName}-tailnet";
+    table = tableName instanceName;
     queries = {
       servers = "${name}-servers";
       members = "${name}-members";
@@ -240,8 +242,12 @@ in {
           RestartSec = 5;
         };
       };
-      # a reload makes the table anew, with empty sets
-      nftables.serviceConfig.ExecReload = lib.mkAfter [run];
+      # a load makes the table anew, with empty sets. At boot there is no
+      # answer yet and nothing to fill; the firewall never fails by it.
+      nftables.serviceConfig = {
+        ExecStartPost = lib.mkAfter ["-${run}"];
+        ExecReload = lib.mkAfter ["${run}"];
+      };
       # its addresses, its servers and its guard come from the peers
       ${lib.removeSuffix ".service" runtimeUnit} = {
         after = ["tailnet-peers.service"];
