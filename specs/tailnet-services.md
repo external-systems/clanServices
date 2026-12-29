@@ -271,7 +271,8 @@ what it replaces.
    `headscale`, `tailnet-headscale-down`.
 3. **`tailnet-peers`** as a library with its suite.
 4. **`k3s` on the tailnet:** three servers, one static worker, native routing,
-   the guards of §8. Suites: join, data plane, hostile.
+   the guards of §8. **Built, without FRR and BGP, which come with step 5**
+   (D272, D273). Suites: `k3s-tailnet-join`, `-hostile`, `-ha`.
 5. **`edge`:** entry, reply path, flow keeper, `floating-ip`. Suites: spread,
    client address, a worker and an entry die, long connections, hostile.
 6. **Elastic workers:** image, user data, clean-up. Suite: joins and leaves under
