@@ -13,6 +13,8 @@
   splitDns ? false,
   # nodes whose uplink has a name of its own, for it is no Cilium device
   ownUplink ? [],
+  # workers of the role `elastic`: the test starts each when it wants it
+  elastic ? [],
 }: let
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   certs = pkgs:
@@ -56,7 +58,7 @@
     cilium.id = 1;
   };
   machines = names: lib.genAttrs names (_: {});
-  everyone = lib.sort builtins.lessThan (["head"] ++ servers ++ workers ++ guests ++ outsiders);
+  everyone = lib.sort builtins.lessThan (["head"] ++ servers ++ workers ++ elastic ++ guests ++ outsiders);
   # the test driver's own addresses: by the order of the names
   number = name: toString (1 + lib.lists.findFirstIndex (other: other == name) null everyone);
   uplinkOf = name:
@@ -90,7 +92,7 @@ in {
             };
             client = {
               settings.authKeyFile = keyFile;
-              machines = machines (servers ++ workers ++ guests);
+              machines = machines (servers ++ workers ++ guests) // lib.genAttrs elastic (_: {settings.elastic = true;});
             };
           };
         };
@@ -99,7 +101,7 @@ in {
         uplink = {
           module.name = "netif";
           module.input = "self";
-          roles.default.machines = lib.genAttrs (servers ++ workers) (name: {
+          roles.default.machines = lib.genAttrs (servers ++ workers ++ elastic) (name: {
             # `match` renames the link to its key here
             settings.links.${uplinkOf name} = {
               ${
@@ -136,6 +138,10 @@ in {
             agent = {
               settings = clusterSettings;
               machines = machines workers;
+            };
+            elastic = {
+              settings = clusterSettings;
+              machines = machines elastic;
             };
           };
         };
@@ -192,7 +198,7 @@ in {
         };
       };
     }
-    // lib.genAttrs (servers ++ workers) (_: node)
+    // lib.genAttrs (servers ++ workers ++ elastic) (_: node)
     // lib.genAttrs guests (_: trust);
 
   # the helpers of the test script
@@ -202,7 +208,9 @@ in {
     KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
     TABLE = "inet kube-${distro}-tailnet"
 
-    start_all()
+    for machine in machines:
+        if machine.name not in ${builtins.toJSON elastic}:
+            machine.start()
 
     def join(machine, key):
         machine.wait_for_unit("tailscaled.service", timeout=120)

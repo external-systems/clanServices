@@ -183,6 +183,9 @@ in {
   # references, D26/D40 airgap).
   inherit (bootstrap) mkBootstrapApply mkGuardsKeeper mkHubblePeers mkShutdownLeftovers mkClustermeshSecretsApply mkHubbleSecretsApply mkTopolvmSecretsApply mkImageDigestAliases;
 
+  # What the servers do for workers outside the inventory.
+  elastic = import ./elastic.nix {};
+
   # Vars generators (bare generator attrsets — the distro service merges
   # them into clan.core.vars.generators, gated by role as documented in
   # vars.nix).

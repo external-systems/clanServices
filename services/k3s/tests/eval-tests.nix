@@ -1310,12 +1310,15 @@ in {
   test_drainAndNodeName = {
     expr = {
       nodeName = map (node: node.clan.kubeClusters.k3s.renderedDistroConfig.node-name) [alphaTransport gammaTransport];
-      shutdown = map (node: lib.any (lib.hasInfix "agent/etc/kubelet.conf.d/90-clan-shutdown.conf") node.systemd.tmpfiles.rules) [alphaTransport gammaTransport];
+      shutdown = map (node: lib.any (lib.hasInfix "f+ /var/lib/rancher/k3s/agent/etc/kubelet.conf.d/90-clan-shutdown.conf") node.systemd.tmpfiles.rules) [alphaTransport gammaTransport];
+      # D282: a server never drops its kubelet's certificate
+      rejoin = map (node: lib.any (lib.hasInfix "-rejoin") (lib.toList (node.systemd.services.k3s.serviceConfig.ExecStartPre or []))) [alphaTransport gammaTransport];
       drain = map (node: node.systemd.services ? k3s-k3s-drain-watch && node.systemd.services ? k3s-k3s-drain) [alphaTransport gammaTransport];
       inhibit = alphaTransport.services.logind.settings.Login.InhibitDelayMaxSec;
     };
     expected = {
       nodeName = ["alpha" "gamma"];
+      rejoin = [false true];
       shutdown = [true true];
       # alpha is a server, gamma an agent: both cordon themselves
       drain = [true true];
@@ -2088,6 +2091,87 @@ in {
       inside = true;
       refusedWithout = true;
       acceptedWith = false;
+    };
+  };
+
+  # An elastic worker is an image: it holds no secret and no name, and no
+  # member knows of it (specs/tailnet-services.md §9).
+  test_elasticWorker = let
+    configOf = elastic:
+      lib.mapAttrs (_: machine: machine.config)
+      (mkEvaled {
+        instances = {
+          net = {
+            module.name = "headscale";
+            module.input = "self";
+            roles.client = {
+              settings.loginServer = "https://hs.test";
+              machines = {
+                alpha = {};
+                beta = {};
+                gamma.settings = {inherit elastic;};
+              };
+            };
+          };
+          wan = {
+            module.name = "netif";
+            module.input = "self";
+            roles.default.machines = lib.genAttrs ["alpha" "beta" "gamma"] (_: {
+              settings.links.wan = {
+                interface = "eth7";
+                dhcp.ipv4 = true;
+              };
+            });
+          };
+          k3s = {
+            module.name = "k3s";
+            module.input = "self";
+            roles = {
+              server = {
+                settings.network.tailnet = "net";
+                machines.alpha.settings.clusterInit = true;
+              };
+              agent = {
+                settings.network.tailnet = "net";
+                machines.beta = {};
+              };
+              elastic = {
+                settings.network.tailnet = "net";
+                machines.gamma = {};
+              };
+            };
+          };
+        };
+      }).config.nixosConfigurations;
+    good = configOf true;
+    inherit (good) alpha beta gamma;
+  in {
+    expr = {
+      role = gamma.services.k3s.role;
+      token = gamma.services.k3s.tokenFile;
+      vars = builtins.filter (lib.hasPrefix "kube-") (builtins.attrNames gamma.clan.core.vars.generators);
+      key = gamma.services.tailscale.authKeyFile;
+      named = lib.any (lib.hasPrefix "--hostname") gamma.services.tailscale.extraUpFlags;
+      hostName = gamma.networking.hostName;
+      first = gamma.systemd.services.clan-elastic.requiredBy;
+      nodeName = map (config: config.clan.kubeClusters.k3s.renderedDistroConfig.node-name or null) [alpha beta gamma];
+      # nobody else has the unit
+      notOnMembers = alpha.systemd.services ? clan-elastic || beta.systemd.services ? clan-elastic;
+      refused = failedAssertion (configOf false).gamma "with `elastic = true`";
+      accepted = failedAssertion gamma "with `elastic = true`";
+    };
+    expected = {
+      role = "agent";
+      token = "/run/clan-elastic/token";
+      vars = [];
+      key = "/run/clan-elastic/authkey";
+      named = false;
+      hostName = "";
+      first = ["tailscaled-autoconnect.service" "haproxy.service" "k3s.service"];
+      nodeName = ["alpha" "beta" null];
+      notOnMembers = false;
+      refused = true;
+      accepted = false;
     };
   };
 

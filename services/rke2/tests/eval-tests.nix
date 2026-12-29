@@ -986,12 +986,15 @@ in {
   test_drainAndNodeName = {
     expr = {
       nodeName = map (node: node.clan.kubeClusters.rke2.renderedDistroConfig.node-name) [alphaTransport gammaTransport];
-      shutdown = map (node: lib.any (lib.hasInfix "agent/etc/kubelet.conf.d/90-clan-shutdown.conf") node.systemd.tmpfiles.rules) [alphaTransport gammaTransport];
+      shutdown = map (node: lib.any (lib.hasInfix "f+ /var/lib/rancher/rke2/agent/etc/kubelet.conf.d/90-clan-shutdown.conf") node.systemd.tmpfiles.rules) [alphaTransport gammaTransport];
+      # D282: a server never drops its kubelet's certificate
+      rejoin = map (node: lib.any (lib.hasInfix "-rejoin") (lib.toList (node.systemd.services.rke2-agent.serviceConfig.ExecStartPre or []))) [alphaTransport gammaTransport];
       drain = map (node: node.systemd.services ? rke2-rke2-drain-watch && node.systemd.services ? rke2-rke2-drain) [alphaTransport gammaTransport];
       inhibit = alphaTransport.services.logind.settings.Login.InhibitDelayMaxSec;
     };
     expected = {
       nodeName = ["alpha" "gamma"];
+      rejoin = [false true];
       shutdown = [true true];
       # alpha is a server, gamma an agent: both cordon themselves
       drain = [true true];

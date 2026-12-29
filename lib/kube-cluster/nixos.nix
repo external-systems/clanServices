@@ -45,14 +45,44 @@
     kubeconfigPath,
     runtimeUnit,
     isServer,
+    # an elastic worker leaves for good: it moves its pods away itself, for
+    # this many seconds at most. Null: the kubelet's shutdown stops them
+    evictFor ? null,
   }: let
     state = "/var/lib/clan-kube-drain";
-    shutdownConf = pkgs.writeText "90-clan-shutdown.conf" (builtins.toJSON {
+    # With the kubelet's identity, which may evict its own node's pods and
+    # nothing else. An eviction a PodDisruptionBudget refuses is asked again.
+    evict = ''
+      own_pods() {
+        kubectl get pods -A --field-selector "spec.nodeName=$node" -o json | jq -r '.items[]
+          | select(.metadata.annotations["kubernetes.io/config.mirror"] == null)
+          | select(any(.metadata.ownerReferences[]?; .kind == "DaemonSet") | not)
+          | select(.status.phase != "Succeeded" and .status.phase != "Failed")
+          | "\(.metadata.namespace) \(.metadata.name)"'
+      }
+      end=$((SECONDS + ${toString evictFor}))
+      while left=$(own_pods) || left=unknown; [ -n "$left" ]; do
+        if [ "$SECONDS" -ge "$end" ]; then
+          echo "pods are left after ${toString evictFor} s: the shutdown goes on" >&2
+          break
+        fi
+        if [ "$left" != unknown ]; then
+          while read -r namespace pod; do
+            jq -n --arg namespace "$namespace" --arg name "$pod" \
+              '{apiVersion: "policy/v1", kind: "Eviction", metadata: {$name, $namespace}}' \
+              | kubectl create --raw "/api/v1/namespaces/$namespace/pods/$pod/eviction" -f - >/dev/null 2>&1 || true
+          done <<< "$left"
+        fi
+        sleep 2
+      done
+      [ -n "$left" ] || echo "drained in $((SECONDS - end + ${toString evictFor})) s"
+    '';
+    shutdownConf = builtins.toJSON {
       apiVersion = "kubelet.config.k8s.io/v1beta1";
       kind = "KubeletConfiguration";
       shutdownGracePeriod = "60s";
       shutdownGracePeriodCriticalPods = "10s";
-    });
+    };
     # an agent has no admin kubeconfig: its kubelet's identity cordons
     nodeKubeconfig =
       if isServer
@@ -67,7 +97,7 @@
     '';
     stop = pkgs.writeShellApplication {
       name = "${namePrefix}-drain-stop";
-      runtimeInputs = [pkgs.kubectl pkgs.coreutils];
+      runtimeInputs = [pkgs.kubectl pkgs.coreutils pkgs.jq];
       text = ''
         ${head}
         echo "shutdown: draining $node"
@@ -88,6 +118,8 @@
               echo "the drain is not complete after 60 s (a PodDisruptionBudget?): the shutdown goes on" >&2
             fi
           ''
+          else if evictFor != null
+          then evict
           else ''
             echo "an agent: the kubelet's graceful shutdown stops the pods"
           ''
@@ -136,13 +168,20 @@
   in {
     # The kubelet reads the drop-ins of this directory (k3s and rke2
     # start it with `--config-dir`); the flags take no shutdown period.
+    # `f+` writes the file at every boot. `C+` keeps one that is there: an
+    # old one, or the empty one a power cut leaves, with which no kubelet
+    # starts (D282).
     systemd.tmpfiles.rules = [
       "d ${dataDir}/agent/etc/kubelet.conf.d 0755 root root -"
-      "C+ ${dataDir}/agent/etc/kubelet.conf.d/90-clan-shutdown.conf 0644 root root - ${shutdownConf}"
+      "f+ ${dataDir}/agent/etc/kubelet.conf.d/90-clan-shutdown.conf 0644 root root - ${shutdownConf}"
     ];
     # the kubelet's inhibitor and the server's drain both need more
     # than logind's 5 s
-    services.logind.settings.Login.InhibitDelayMaxSec = lib.mkDefault 150;
+    services.logind.settings.Login.InhibitDelayMaxSec = lib.mkDefault (
+      if evictFor == null
+      then 150
+      else evictFor + 150
+    );
     systemd.services = {
       "${namePrefix}-drain" = {
         description = "Uncordon the node after a planned reboot that cordoned it";
@@ -171,6 +210,53 @@
         };
       };
     };
+  };
+
+  # D282: a worker whose Node is gone (deleted, or it stopped between its
+  # certificate and its Node) joins with its token again. The distro means
+  # to do so by itself, but sends its second request without a body
+  # (k3s-io/k3s#15187) and then tries for ever. So before it starts: where
+  # the API says that the Node does not exist, the kubelet's certificate
+  # goes. Any other answer, or none, changes nothing.
+  mkRejoin = {
+    pkgs,
+    namePrefix,
+    nodeName,
+    dataDir,
+    runtimeUnit,
+    # the API's front on this node
+    apiUrl,
+  }: let
+    agent = "${dataDir}/agent";
+    rejoin = pkgs.writeShellApplication {
+      name = "${namePrefix}-rejoin";
+      runtimeInputs = [pkgs.kubectl pkgs.coreutils];
+      text = ''
+        [ -s ${agent}/client-kubelet.crt ] || exit 0
+        # quoted: a machine may be named like a command (shellcheck SC2209)
+        node="${nodeName}"
+        export KUBECONFIG=/dev/null
+        # HAProxy may only be starting
+        for _ in 1 2 3 4 5; do
+          if answer=$(kubectl --server=${apiUrl} --certificate-authority=${agent}/server-ca.crt \
+            --client-certificate=${agent}/client-kubelet.crt --client-key=${agent}/client-kubelet.key \
+            --request-timeout=3s get node "$node" -o name 2>&1); then
+            exit 0
+          fi
+          case "$answer" in
+            *"(NotFound)"*)
+              echo "the cluster has no Node $node: it joins with its token again"
+              rm -f ${agent}/client-kubelet.crt ${agent}/client-kubelet.key
+              exit 0
+              ;;
+          esac
+          sleep 1
+        done
+        echo "the API does not say whether the Node $node exists: nothing changed"
+      '';
+    };
+  in {
+    systemd.services.${lib.removeSuffix ".service" runtimeUnit}.serviceConfig.ExecStartPre = lib.mkAfter ["-${lib.getExe rejoin}"];
   };
 
   # specs/site.md §4.2 (D148, D170): a node of an `hcloud` site writes

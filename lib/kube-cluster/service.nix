@@ -152,6 +152,26 @@
             shutdown is refused: the service owns those.
           '';
         };
+        elastic = {
+          drainTimeout = lib.mkOption {
+            type = lib.types.ints.between 1 600;
+            default = 600;
+            description = ''
+              Role `elastic`: how many seconds a worker that shuts down may
+              take to move its pods away. It ends as soon as they are gone.
+              A provider that cuts the power sooner wins.
+            '';
+          };
+          nodeTimeout = lib.mkOption {
+            type = lib.types.ints.positive;
+            default = 600;
+            description = ''
+              On the servers: a Node of an elastic worker that was not
+              ready for this many seconds is deleted. A worker that comes
+              back later has to be made anew.
+            '';
+          };
+        };
         apiServer.args = lib.mkOption {
           type = flagSet "apiServer.args" kube.flags.apiServer;
           default = {};
@@ -196,7 +216,12 @@
     meta,
     ...
   }: let
+    # The members the inventory names. An elastic worker is none of them:
+    # its machine here is an image, and nobody may count on it
+    # (specs/tailnet-services.md §9).
     allMembers = (roles.server.machines or {}) // (roles.agent.machines or {});
+    elasticMembers = roles.elastic.machines or {};
+    elastic = import ../elastic {};
 
     roleMembers =
       (lib.mapAttrsToList (name: m: {
@@ -248,7 +273,8 @@
     # export from network.fabric; mkClusterAssertions names it).
     # On the tailnet the headscale client's export names the link and its
     # MTU.
-    tailnetFacts = lib.genAttrs members (
+    # An elastic worker's image has the link of any other.
+    tailnetFacts = lib.genAttrs (members ++ builtins.attrNames elasticMembers) (
       machineName: let
         clients = builtins.filter (network: network != null) (
           map (value: value.private_network or null) (
@@ -285,8 +311,10 @@
 
     # SPEC.md D71: the default-route link and a router's WAN of every
     # member, from the netif and router exports (lib/kube-cluster/devices.nix).
+    # An elastic worker's uplink may have a name no member's has.
     extraDevices = kube.devices.extra {
-      inherit clanLib exports members;
+      inherit clanLib exports;
+      members = members ++ builtins.attrNames elasticMembers;
     };
     # the uplinks of the members that are edge borders (entry kind `ecmp`)
     edgeUplinks = kube.devices.edgeUplinks {
@@ -346,7 +374,7 @@
     # A member's node addresses: its node_transport export (null
     # without one; the assertion names the member).
     memberAddr = name:
-      if allTransportFacts.${name} != null
+      if allTransportFacts.${name} or null != null
       then {
         inherit (allTransportFacts.${name}) ipv4 ipv6;
       }
@@ -690,7 +718,13 @@
         then "server"
         else "agent";
       isServer = role == "server";
-      machineSettings = allMembers.${machine.name}.settings;
+      isElastic = elasticMembers ? ${machine.name};
+      machineSettings = (elasticMembers // allMembers).${machine.name}.settings;
+      # in a script's double quotes
+      nodeNameInShell =
+        if isElastic
+        then elastic.nameInShell
+        else machine.name;
       # Mode scoping (N4): rendered only in the instance's modes.
       modeActive = modeScope.active config machineSettings.modes;
 
@@ -724,7 +758,7 @@
       nodeIPv4 = ownAddr.ipv4;
       nodeIPv6 = ownAddr.ipv6;
 
-      ownTransport = allTransportFacts.${machine.name};
+      ownTransport = allTransportFacts.${machine.name} or null;
       # Every datapath interface of this machine (D58: the transport's
       # exported interfaces — the fabric loopback and one per fabric
       # adjacency). Empty only without an export (asserted).
@@ -1051,11 +1085,18 @@
       # instance name (empty overrides are eval-asserted in
       # mkClusterAssertions). One source with the mesh placement.
       computedNodeLabels = lib.mapAttrsToList (k: v: "${k}=${v}") (
-        kube.mesh.effectiveLabels {
-          inherit instanceName role;
-          machineName = machine.name;
-          settings = machineSettings;
-        }
+        lib.filterAttrs (_: value: value != null) (
+          kube.mesh.effectiveLabels {
+            inherit instanceName role;
+            # the image's name says nothing of a machine made from it
+            machineName =
+              if isElastic
+              then null
+              else machine.name;
+            settings = machineSettings;
+          }
+          // lib.optionalAttrs isElastic {${elastic.label} = "true";}
+        )
       );
 
       # The canonical Cilium profile (§6.4) with the admin's
@@ -1390,7 +1431,9 @@
       serverTokenPath =
         config.clan.core.vars.generators."kube-server-token-${instanceName}".files.server-token.path;
       agentTokenPath =
-        config.clan.core.vars.generators."kube-agent-token-${instanceName}".files.agent-token.path;
+        if isElastic
+        then elastic.files.token
+        else config.clan.core.vars.generators."kube-agent-token-${instanceName}".files.agent-token.path;
 
       # --- HAProxy healthcheck material (vars) ---------------------
       # The kube-haproxy-<instance> shared generator renders the
@@ -1410,8 +1453,14 @@
         enableSupervisor = distro.supervisor;
         backends = haproxyBackends;
         runtimeServers = onTailnet;
-        caCrtPath = haproxyHealthcheckFiles."kubeapi-ca.crt".path;
-        clientPemPath = haproxyHealthcheckFiles."kubeapi-client.pem".path;
+        caCrtPath =
+          if isElastic
+          then elastic.files.apiCa
+          else haproxyHealthcheckFiles."kubeapi-ca.crt".path;
+        clientPemPath =
+          if isElastic
+          then elastic.files.apiClient
+          else haproxyHealthcheckFiles."kubeapi-client.pem".path;
         healthCheckSni = kubeapiAddr;
       };
 
@@ -1571,8 +1620,14 @@
           server = joinUrl;
           token-file = agentTokenPath;
           node-label = computedNodeLabels;
-          # DP-K18: the node is named like the machine
-          node-name = machine.name;
+          # DP-K18: the node is named like the machine. An elastic one has
+          # its name from its provider: the host's, the distro's default
+          ${
+            if isElastic
+            then null
+            else "node-name"
+          } =
+            machine.name;
         }
         // nodeTaintConfig
         // distro.agentConfig {inherit settings nodeIPv4 nodeIPv6;};
@@ -1648,6 +1703,7 @@
         ../../lib/guards
         ../../lib/tailnet-peers
         ../../lib/public-entry/nixos.nix
+        ../../lib/elastic/nixos.nix
       ];
 
       # D19: the ONE host routing stack (FRR) is owned by
@@ -1951,7 +2007,8 @@
           # K1: a machine gets only the secrets its role reads. An agent
           # joins with the agent token; the server token is a server's.
           clan.core.vars.generators = lib.mkMerge (
-            [
+            # the image of an elastic worker holds no secret
+            lib.optionals (!isElastic) [
               (kube.vars.mkAgentTokenGenerator {inherit pkgs instanceName;})
               (kube.vars.mkHaproxyGenerator {inherit pkgs instanceName;})
             ]
@@ -2351,7 +2408,7 @@
         (lib.mkIf (modeActive && onTailnet) (
           kube.tailnet.mkNode {
             inherit config pkgs instanceName isServer podSources dataDir;
-            nodeName = machine.name;
+            nodeName = nodeNameInShell;
             distroName = name;
             runtimeUnit =
               if isServer
@@ -2385,7 +2442,7 @@
           kube.nixos.mkPodBlocks {
             inherit pkgs dataDir;
             namePrefix = "${name}-${instanceName}";
-            nodeName = machine.name;
+            nodeName = nodeNameInShell;
             runtimeUnit =
               if isServer
               then distro.serverUnit
@@ -2402,16 +2459,61 @@
           }
         ))
 
+        # Its name, its join key and its token come from the provider
+        (lib.mkIf isElastic {
+          clanServices.elastic = {
+            cluster = instanceName;
+            before = ["tailscaled-autoconnect.service" "haproxy.service" distro.agentUnit];
+          };
+          assertions = [
+            {
+              assertion = onTailnet && config.services.tailscale.authKeyFile == elastic.files.authKey;
+              message = "${name}/${instanceName}: '${machine.name}' is an elastic worker: give it the role `client` of the cluster's `headscale` instance with `elastic = true`";
+            }
+          ];
+        })
+
+        # What the machines of the role `elastic` are given at boot, and
+        # what is left of them when they are gone
+        (lib.mkIf (modeActive && isServer && elasticMembers != {}) (
+          kube.elastic.mkServer {
+            inherit pkgs instanceName kubeconfigPath;
+            namePrefix = "${name}-${instanceName}";
+            nodeName = machine.name;
+            inherit (distro) serverUnit;
+            distroPackage = effectivePackage;
+            distroName = name;
+            nodeTimeout = settings.elastic.nodeTimeout;
+            caCrt = haproxyHealthcheckFiles."kubeapi-ca.crt".path;
+            clientPem = haproxyHealthcheckFiles."kubeapi-client.pem".path;
+          }
+        ))
+
         # A planned reboot moves the pods away first (probe Z)
         (lib.mkIf modeActive (
           kube.nixos.mkDrain {
             inherit pkgs dataDir kubeconfigPath isServer;
+            evictFor =
+              if isElastic
+              then machineSettings.elastic.drainTimeout
+              else null;
             namePrefix = "${name}-${instanceName}";
-            nodeName = machine.name;
+            nodeName = nodeNameInShell;
             runtimeUnit =
               if isServer
               then distro.serverUnit
               else distro.agentUnit;
+          }
+        ))
+
+        # D282: a worker whose Node is gone joins again
+        (lib.mkIf (modeActive && !isServer) (
+          kube.nixos.mkRejoin {
+            inherit pkgs dataDir;
+            namePrefix = "${name}-${instanceName}";
+            nodeName = nodeNameInShell;
+            runtimeUnit = distro.agentUnit;
+            apiUrl = "https://${kubeapiAddr}:${toString haproxyKubeapiPort}";
           }
         ))
 
@@ -2746,6 +2848,12 @@ in {
 
   roles.agent = {
     description = "${distro.displayName} agent (worker node).";
+    interface = roleInterface;
+    perInstance = perInstanceFn;
+  };
+
+  roles.elastic = {
+    description = "The image of ${distro.displayName} workers that come and go: one machine here, any number of them at the provider, none in the inventory.";
     interface = roleInterface;
     perInstance = perInstanceFn;
   };

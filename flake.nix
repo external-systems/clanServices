@@ -65,6 +65,7 @@
         ./lib/gateway/flake-module.nix
         ./lib/tailnet-peers/flake-module.nix
         ./lib/public-entry/flake-module.nix
+        ./lib/elastic/flake-module.nix
         ./lib/guards/flake-module.nix
       ];
     };

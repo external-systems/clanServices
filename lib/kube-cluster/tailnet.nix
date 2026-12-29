@@ -173,7 +173,7 @@ in {
           tailscale set --accept-routes --snat-subnet-routes=false
         fi
         export KUBECONFIG=${dataDir}/agent/kubelet.kubeconfig
-        until blocks=$(kubectl --request-timeout=10s get node ${lib.escapeShellArg nodeName} -o json 2>/dev/null \
+        until blocks=$(kubectl --request-timeout=10s get node "${nodeName}" -o json 2>/dev/null \
           | jq -ce '.spec.podCIDRs // [] | if length == 2 then . else error("no blocks yet") end' 2>/dev/null); do
           sleep 2
         done

@@ -219,10 +219,12 @@ The promises stay; what keeps them changes.
 4. k3s or RKE2 starts as an agent. The token can only add workers.
 5. FRR announces its pods' Services. About 65 s in the probe, 45 s of it BPF
    compiling and image pulls; an image with Cilium in it saves the pull.
+   **Built** (D280), all of this but the image file for a provider.
 6. On shutdown it is cordoned and drained (R3-4), withdraws its routes, waits,
    and stops. Shown without the drain: 0 lost.
 7. When it dies: BFD removes its routes in under a second. Headscale forgets it
-   after `ephemeralTimeout`. A job in the cluster deletes its Node object (R3-1).
+   after `ephemeralTimeout`, which starts once the kernel gives up on the dead
+   machine's connection (16 minutes at most). A timer on the servers deletes its Node object (R3-1, D280).
 
 **Its secrets.** User data stays readable from the machine for as long as it
 lives. So:
