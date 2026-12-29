@@ -180,9 +180,28 @@ in {
     def key_of(name):
         return head.succeed(f"headscale-tailnet-key {name}").strip()
 
-    def ready(api, names, timeout=900):
+    def explain(machine):
+        """What stands between this machine and the others."""
+        print(f"=== {machine.name}")
+        for command in [
+            f"nft list table {TABLE}",
+            "tailscale status --peers; tailscale debug prefs | jq -c '{AdvertiseTags, AdvertiseRoutes, RouteAll}'",
+            "tailscale debug netmap | jq -c '{PacketFilter, Peers: [.Peers[]? | {Name, Addresses, AllowedIPs, Tags}]}'",
+            "clan-source-filter hits",
+            "ip rule; ip route show table 52; ip -6 route show table 52",
+            "journalctl -b -u tailscaled --no-pager | grep -E 'Drop|no rules' | tail -n 20",
+        ]:
+            print(f"--- {command}\n{machine.execute(command + ' 2>&1')[1]}")
+
+    def ready(api, names, timeout=420):
         nodes = " ".join(f"node/{name}" for name in names)
-        api.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready {nodes} --timeout=20s", timeout=timeout)
+        try:
+            api.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready {nodes} --timeout=20s", timeout=timeout)
+        except Exception:
+            for machine in machines:
+                if machine.name in names:
+                    explain(machine)
+            raise
 
     def pods(api):
         """The running pods: {node: (name, IPv4, IPv6)}."""

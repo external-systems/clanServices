@@ -111,8 +111,10 @@ The generated policy. Everything not listed is refused.
 - Protocols 4 and 41 must be named: `"*"` means TCP, UDP and ICMP. Shown.
 - The BFD port is 3784 or 4784, by how FRR sees the session *(to check)*.
 - Pod ranges are approved by the cluster's tags (`autoApprovers`). Within one
-  cluster a node could announce another node's range: a cluster is one trust
-  domain, and evaluation keeps the ranges of two clusters apart.
+  cluster a node can announce another node's range, and a single pod address
+  of it is approved and takes that pod's traffic until the claim is withdrawn
+  (measured, KH08): a cluster is one trust domain. Evaluation keeps the ranges
+  of two clusters apart, and a machine without the tag gets nothing approved.
 - Two clusters reach each other only when they share a mesh group (§7).
 
 ## 5. The cluster: `k3s` and `rke2`

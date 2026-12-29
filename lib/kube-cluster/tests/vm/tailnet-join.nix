@@ -16,32 +16,12 @@
     workers = ["beta"];
     guests = ["guest"];
   };
-  kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
-  keyFile = "/var/lib/headscale-test/authkey";
 in {
   name = "${distro}-tailnet-join";
   inherit (base) clan nodes;
 
   testScript = ''
-    import json
-
-    KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
-    TABLE = "inet kube-${distro}-tailnet"
-
-    start_all()
-
-    def join(machine, key):
-        machine.wait_for_unit("tailscaled.service")
-        machine.succeed(f"mkdir -p /var/lib/headscale-test && printf %s '{key}' > ${keyFile} && sync")
-        machine.succeed("systemctl restart --no-block tailscaled-autoconnect.service")
-        machine.wait_until_succeeds("test \"$(tailscale ip | wc -l)\" = 2", timeout=120)
-        return machine.succeed("tailscale ip").split()
-
-    def opens(machine, address, port):
-        host = f"[{address}]" if ":" in address else address
-        return machine.execute(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{host.strip('[]')}/{port}'")[0] == 0
-
-    head.wait_for_unit("headscale-tailnet-users.service")
+    ${base.script}
     keys = {name: head.succeed(f"headscale-tailnet-key {name}").strip() for name in ["alpha", "beta"]}
     plain = head.succeed("headscale auth keys create tailnet --expiry 1h").strip()
 
@@ -50,7 +30,7 @@ in {
         at = {"alpha": join(alpha, keys["alpha"]), "beta": join(beta, keys["beta"])}
         alpha.wait_for_unit("${distro}.service", timeout=600)
         beta.wait_for_unit("${distro}.service", timeout=600)
-        alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta --timeout=20s", timeout=900)
+        ready(alpha, ["alpha", "beta"])
         for name in ["alpha", "beta"]:
             found = alpha.succeed(f"{KUBECTL} get node {name} -o jsonpath='{{.status.addresses[?(@.type==\"InternalIP\")].address}}'").split()
             control(f"KT01 {name} is Ready with its tailnet addresses", sorted(found) == sorted(at[name]), f"{found}")
@@ -91,37 +71,32 @@ in {
         after = beta.succeed("systemctl show -p ActiveEnterTimestampMonotonic ${distro}.service")
         fact("KT04 the cluster's unit keeps running", before == after, after.strip())
 
-    def pods():
-        """The running pods: {node: (name, IPv4, IPv6)}."""
-        found = {}
-        for item in json.loads(alpha.succeed(f"{KUBECTL} get pods -l app=web -o json"))["items"]:
-            ips = [entry["ip"] for entry in item["status"].get("podIPs", [])]
-            if item["status"].get("phase") == "Running" and len(ips) == 2 and not item["metadata"].get("deletionTimestamp"):
-                v6, v4 = sorted(ips, key=lambda ip: ":" not in ip)
-                found[item["spec"]["nodeName"]] = (item["metadata"]["name"], v4, v6)
-        return found
-
-    def seen(source, address):
-        """The address the pod at `address` sees when the pod `source` asks."""
-        host = f"[{address}]" if ":" in address else address
-        return alpha.succeed(f"for i in $(seq 40); do {KUBECTL} exec {source} -- wget -q -T 4 -O - http://{host}:8080/cgi-bin/ip && exit 0; sleep 2; done; exit 1", timeout=300).strip().strip("[]").removeprefix("::ffff:")
-
     with subtest("pods across nodes"):
         for machine in [alpha, beta]:
             machine.wait_until_succeeds("test -s /var/lib/${distro}-${distro}-pod-routes/blocks.json", timeout=120)
-        alpha.succeed(f"{KUBECTL} apply -f /etc/tailnet/web.json")
-        alpha.wait_until_succeeds(f"{KUBECTL} rollout status daemonset/web --timeout=20s", timeout=400)
-        web = pods()
+        web = start_web(alpha)
         assert sorted(web) == ["alpha", "beta"], f"{web}"
         for source, target in [("alpha", "beta"), ("beta", "alpha")]:
             for family in [1, 2]:
-                got = seen(web[source][0], web[target][family])
+                got = seen(alpha, web[source][0], web[target][family])
                 fact(f"KT05 the pod on {target} sees the pod on {source} at its own address", got == web[source][family], f"{got} for {web[source][family]}")
         for address in web["beta"][1:]:
             control(f"KT06 the server's node reaches the pod at {address}", opens(alpha, address, 8080), "open")
             guest.succeed("tailscale set --accept-routes")
             guest.sleep(3)
             verdict(f"KT06 the guest does not reach the pod at {address}, also with the routes accepted", not opens(guest, address, 8080), "closed")
+
+    with subtest("the cluster's DNS"):
+        code, _ = alpha.execute(f"{KUBECTL} -n kube-system rollout status deployment/coredns --timeout=120s", timeout=140)
+        if code != 0:
+            print(alpha.execute(f"{KUBECTL} -n kube-system get pods -o wide; {KUBECTL} -n kube-system describe pods -l k8s-app=kube-dns | tail -40")[1])
+            print(alpha.execute(f"for pod in $({KUBECTL} -n kube-system get pods -o name | grep coredns); do {KUBECTL} -n kube-system logs --previous --tail=15 $pod; done 2>&1")[1])
+            for machine in [alpha, beta]:
+                print(machine.execute("cat /run/systemd/resolve/resolv.conf; resolvectl status")[1])
+        fact("KT08 CoreDNS runs on both nodes", code == 0, "deployment/coredns")
+        for name in ["alpha", "beta"]:
+            code, out = alpha.execute(f"{KUBECTL} exec {web[name][0]} -- nslookup kubernetes.default.svc.cluster.local 2>&1")
+            fact(f"KT08 the pod on {name} resolves a name of the cluster", code == 0, out.strip()[-120:])
 
     with subtest("a worker boots while the API is down"):
         block = json.loads(beta.succeed("cat /var/lib/${distro}-${distro}-pod-routes/blocks.json"))
@@ -141,10 +116,10 @@ in {
         alpha.wait_until_succeeds(f"test \"$({KUBECTL} get node beta -o jsonpath='{{.status.nodeInfo.bootID}}')\" != '{boot}' && {KUBECTL} wait --for=condition=Ready node/beta --timeout=10s", timeout=600)
         alpha.succeed(f"{KUBECTL} delete pod -l app=web --field-selector spec.nodeName=beta --wait=true --timeout=60s")
         alpha.wait_until_succeeds(f"{KUBECTL} rollout status daemonset/web --timeout=20s", timeout=400)
-        web = pods()
+        web = pods(alpha)
         assert sorted(web) == ["alpha", "beta"], f"{web}"
         for family in [1, 2]:
-            got = seen(web["alpha"][0], web["beta"][family])
+            got = seen(alpha, web["alpha"][0], web["beta"][family])
             fact("KT07 and its pods answer once the API is back", got == web["alpha"][family], f"{got}")
 
     hostile_finish()

@@ -56,11 +56,11 @@
       "DP-K30" = ["K108" "K109" "K110"];
     };
     "lib/kube-cluster/tests/vm/tailnet-join.nix" = {
-      "D272" = ["KT01" "KT04" "KT05" "KT07"];
+      "D272" = ["KT01" "KT04" "KT05" "KT07" "KT08"];
       "D273" = ["KT02" "KT03" "KT06"];
     };
     "lib/kube-cluster/tests/vm/tailnet-hostile.nix" = {
-      "D273" = ["KH01" "KH02" "KH03" "KH04" "KH05" "KH06" "KH07"];
+      "D273" = ["KH01" "KH02" "KH03" "KH04" "KH05" "KH06" "KH07" "KH08"];
     };
     "lib/kube-cluster/tests/vm/tailnet-ha.nix" = {
       "D272" = ["KA01" "KA02" "KA03"];

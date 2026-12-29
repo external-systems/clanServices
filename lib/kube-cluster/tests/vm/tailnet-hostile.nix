@@ -2,7 +2,8 @@
 # attack (specs/tailnet-services.md §8, D273).
 #
 #   alpha    the server
-#   beta     a worker, later one that turns bad
+#   beta     a worker, at the end one that turns bad
+#   gamma    a worker, whose pods beta then claims
 #   guest    on the tailnet, no member of the cluster
 #   mallory  on the underlay only; forges addresses, and holds the address
 #            of a provider's metadata service
@@ -13,7 +14,7 @@
   base = import ./tailnet-base.nix {
     inherit lib distro;
     servers = ["alpha"];
-    workers = ["beta"];
+    workers = ["beta" "gamma"];
     guests = ["guest"];
     outsiders = ["mallory"];
   };
@@ -41,10 +42,10 @@ in {
 
     with subtest("the cluster"):
         plain = head.succeed("headscale auth keys create tailnet --expiry 1h").strip()
-        at = {"alpha": join(alpha, key_of("alpha")), "beta": join(beta, key_of("beta")), "guest": join(guest, plain)}
-        ready(alpha, ["alpha", "beta"])
+        at = {"alpha": join(alpha, key_of("alpha")), "beta": join(beta, key_of("beta")), "gamma": join(gamma, key_of("gamma")), "guest": join(guest, plain)}
+        ready(alpha, ["alpha", "beta", "gamma"])
         web = start_web(alpha)
-        assert sorted(web) == ["alpha", "beta"], f"{web}"
+        assert sorted(web) == ["alpha", "beta", "gamma"], f"{web}"
         lan = {name: machine.succeed("ip -j addr show dev eth1 | jq -r '.[0].addr_info[] | select(.scope == \"global\") | .local'").split() for name, machine in [("alpha", alpha), ("beta", beta)]}
 
     with subtest("a machine of the underlay takes a worker's tailnet address"):
@@ -120,6 +121,20 @@ in {
         verdict("KH06 an empty set lets nobody in", not opens(beta, at["alpha"][0], 6443), "closed")
         alpha.succeed("systemctl reload nftables.service")
         fact("KH06 a reload fills it again", opens(beta, at["alpha"][0], 6443), "open")
+
+    with subtest("a worker that turns bad claims another node's pod"):
+        # Accepted, and measured here: a cluster is one trust zone
+        # (specs/tailnet-services.md §8), and the policy approves a pod
+        # route by the tag every worker holds.
+        victim = web["gamma"][1]
+        control("KH08 the pod on gamma answers alpha", seen(alpha, web["alpha"][0], victim) == web["alpha"][1], victim)
+        beta.succeed(f"tailscale set --advertise-routes={','.join(blocks['beta'] + [victim + '/32'])}")
+        beta.sleep(10)
+        taken = f"{victim}/32" in approved("beta")
+        reached = alpha.execute(f"{KUBECTL} exec {web['alpha'][0]} -- wget -q -T 4 -O - http://{victim}:8080/cgi-bin/ip")[0] == 0
+        print(f"FINDING KH08 beta's claim of {victim}/32: approved {taken}, the pod still answers alpha {reached}")
+        beta.succeed(f"tailscale set --advertise-routes={','.join(blocks['beta'])}")
+        fact("KH08 the pod answers again once the claim is gone", seen(alpha, web["alpha"][0], victim) == web["alpha"][1], victim)
 
     hostile_finish()
     print("TAILNET_HOSTILE_OK")
