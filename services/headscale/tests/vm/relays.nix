@@ -244,13 +244,26 @@ in {
         a.start()
         a.wait_for_unit("multi-user.target")
         a.wait_until_succeeds("test \"$(tailscale ip | wc -l)\" = 2", timeout=60)
-        # Without Headscale nobody changes its relay (Tailscale's own rule:
-        # the others could not learn it), so r1 does not help these two
-        rc = a.execute(f"for i in $(seq 8); do curl -sf --max-time 4 -o /dev/null http://{at['b'][0]}:8000/ && exit 0; sleep 1; done; exit 1")[0]
-        print(f"HR05 meanwhile, with the other relay up: {'connected' if rc == 0 else 'cut off'}")
+
+        def tries(what):
+            rc = a.execute(f"for i in $(seq 8); do curl -sf --max-time 4 -o /dev/null http://{at['b'][0]}:8000/ && exit 0; sleep 1; done; exit 1")[0]
+            print(f"HR05 {what}: {'connected' if rc == 0 else 'cut off'}")
+
+        # Without Headscale a node that knows it is gone keeps its relay. A
+        # server that vanishes is noticed after two minutes only: until then
+        # b may still move to r1, and a cannot learn it.
+        tries("meanwhile, with the other relay up")
         r2.start()
         r2.wait_for_unit("headscale-tailnet-relay.service")
-        fact("HR05 the relay's return is enough", reaches(a, b, 240) and reaches(b, a, 240), "Headscale is still off")
+        tries("the relay is back, only the rebooted node sends")
+        # A measured limit, no promise: b may have moved to r1 before it
+        # noticed the loss, and the relay's return did not join them again
+        b.succeed(f"systemd-run --unit=sender -- bash -c 'while :; do curl -s --max-time 4 -o /dev/null http://{at['a'][0]}:8000/; sleep 1; done'")
+        b.sleep(30)
+        tries("the relay is back, both send")
+        server.start()
+        server.wait_for_unit("headscale-tailnet-users.service")
+        fact("HR05 Headscale's return joins them again", reaches(a, b, 120) and reaches(b, a, 120), "both ways, both families")
 
     hostile_finish()
     print("HEADSCALE_RELAYS_OK")

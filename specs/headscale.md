@@ -325,7 +325,7 @@ and D270:
 | HR02 | The relay does not answer on the other address: no STUN, no DERP (control: its own addresses) |
 | HR03 | A client that reaches it by IPv4 only and one by IPv6 only talk through it |
 | HR04 | With one of two relays lost and Headscale up, clients move to the other |
-| HR05 | With a relay and Headscale lost and a node rebooted, the relay's return is enough |
+| HR05 | With a relay and Headscale lost and a node rebooted, Headscale's return joins the nodes again |
 
 `headscale-state` (`services/headscale/tests/vm/state.nix`), clause D265:
 
@@ -411,11 +411,13 @@ suite boots a deploy over the tailnet.
 - With a relay in the instance, Headscale's own (region 999) is off
   (§5): no client sits on a relay that goes down with Headscale.
 - Losing a relay is no problem while Headscale runs: clients move to
-  another one (HR04). Without Headscale nobody moves: Tailscale keeps a
-  node on its relay when it cannot tell the others. So with a relay
-  **and** Headscale lost, a node that reboots does not reach the peers
-  that sit on that relay, until one of the two is back (HR05). Nodes that
-  keep running keep their direct paths.
+  another one (HR04).
+- With a relay **and** Headscale lost, a node that reboots can be cut off
+  from its peers until Headscale is back (HR05). A second relay does not
+  prevent it, and the lost relay's return alone did not end it in the
+  suite. So bring Headscale back first. A peer can change its relay in the
+  two minutes it takes to notice that Headscale vanished, and nobody can
+  tell the rebooted node.
 - **Chosen addresses (D270):** with `listen` the relay leaves the port on
   the machine's other addresses alone, a floating one for example. There
   is one `derper` per family, and the two forward to each other with a
