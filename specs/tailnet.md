@@ -25,7 +25,7 @@
       time the provider needs to move the address.
 - [ ] The same on real servers, with long connections.
 - [ ] The other probes of "Steps", in that order.
-- [ ] Round 2 of the questions: answered but for Q13 (the default) and how Q12 is enforced.
+- [x] Round 2 of the questions.
 - [ ] The new spec, the keep/change/delete list, the build order.
 
 ## The shape that works (2026-12-29)
@@ -178,15 +178,17 @@ to a machine with KVM and about 16 GiB free for each run:
 
 ✅ **Q11 - Entries are static, workers are not.** Public addresses belong to chosen static machines, so entries are in the inventory. **Requirement: a worker that is not in the inventory joins without an update of any other machine.** Adding a worker must never deploy an entry.
 
-✅ **Q12 - Who may announce a public address: per cluster.** Open: how an entry tells clusters apart. All tailnet addresses come from one range and FRR takes a listen range once, so an address range or an AS number that the worker states itself proves nothing.
+✅ **Q12 and Q16 - Who may announce a public address: per cluster, and each entry serves one cluster.** Headscale tags let only that cluster's workers reach the entry (BGP, BFD and the tunnel protocols). An entry shared by clusters is not built: all tailnet addresses come from one range and FRR takes a listen range once, so it could not tell clusters apart.
 
-⏸ **Q13 - Tailnet MTU:** an option per clan, one value for the whole tailnet. Default proposed: 1360, not confirmed.
-- WireGuard adds 60 bytes over IPv4 and 80 over IPv6. The entry's tunnel takes 40 more inside, and IPv6 needs 1280 there: **1320 is the minimum** with public addresses on Services.
-- 1360 is at most 1440 on the wire: fits 1450 and 1500, over both families. 1390 fits 1450 over IPv4 only, and 1500 over both. 1420 is the ceiling for 1500 over IPv6.
-- Evaluation refuses less than 1320 when a cluster has an entry.
+✅ **Q13 - Tailnet MTU: 1360 by default**, an option per clan, one value for the whole tailnet.
+- WireGuard adds 60 bytes over IPv4 and 80 over IPv6. The entry's tunnel takes 40 more inside, and IPv6 needs 1280 there: **1320 is the minimum** with public addresses on Services. Evaluation refuses less when a cluster has an entry.
+- 1360 is at most 1440 on the wire: fits 1450 and 1500, over both families.
+- 1390 fits a 1450 private network over IPv4. 1420 is the ceiling for 1500, and only when no machine of the tailnet has a smaller path (a 1450 private network, a 1492 home line). Full 1500 byte packets passed between two cloud servers over public IPv4 and IPv6.
 
 ✅ **Q14 - Elastic workers: ephemeral keys, a new name for every join.**
 
 ✅ **Q15 - Own DERP relays:** a role of the Headscale service makes chosen machines relays. No public Tailscale relays.
 
-Later rounds, once these are settled: tags and policy, how a worker outside the inventory gets its secrets, Cluster Mesh, `clan network`, and moving the live cluster.
+✅ **Q17 - Secrets of a worker outside the inventory: cloud-init**, with a short-lived join key that works once and a cluster token that can only add workers, never managers.
+
+Later rounds, once these are settled: tags and policy, Cluster Mesh, `clan network`, and moving the live cluster.
