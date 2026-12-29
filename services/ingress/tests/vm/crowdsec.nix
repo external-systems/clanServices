@@ -5,7 +5,8 @@
 #           both (go-httpbin)
 #   one,    the entry machines of the instances `one` and `two`, each with
 #   two     an engine and a firewall bouncer
-#   client  many clients: every address below is one
+#   client  many clients: every address below is one. Also a stand-in for
+#           CrowdSec's Central API (api.crowdsec.net), off at first
 #
 # No machine has a way to the internet: the rules are in the closure.
 {lib, ...}: let
@@ -27,6 +28,10 @@
     byHand = "192.168.1.56";
     after = "192.168.1.57";
     site = "192.168.1.58";
+    # on the community blocklist, with `never`
+    listed = "192.168.1.59";
+    second = "192.168.1.60";
+    third = "192.168.1.61";
     # a public address the location database knows
     located = "8.8.8.8";
     # two addresses of one /64, and one of the next
@@ -43,6 +48,49 @@
         -addext "subjectAltName=DNS:${host}"
     '';
   entries = ["one" "two"];
+  centralCerts = pkgs:
+    pkgs.runCommand "ingress-crowdsec-central-certs" {nativeBuildInputs = [pkgs.openssl];} ''
+      mkdir -p $out
+      openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes \
+        -out $out/cert.pem -keyout $out/key.pem -subj '/CN=api.crowdsec.net' \
+        -addext "subjectAltName=DNS:api.crowdsec.net"
+    '';
+  # The four calls of the real one the engine makes, and a log of all.
+  central = pkgs:
+    pkgs.writeText "central.py" ''
+      import base64, datetime, http.server, json, ssl
+
+      def part(value):
+          return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+      class Central(http.server.BaseHTTPRequestHandler):
+          def answer(self):
+              body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+              with open("/tmp/central.log", "a") as log:
+                  log.write(f"{self.command} {self.path} {body}\n")
+              path, status, reply = self.path.split("?")[0], 200, {"message": "OK"}
+              if path == "/v3/watchers/login":
+                  end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(hours=1)
+                  token = ".".join([part({"alg": "HS256", "typ": "JWT"}), part({"exp": int(end.timestamp()), "id": "test"}), "c2ln"])
+                  reply = {"code": 200, "expire": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "token": token}
+              elif path == "/v3/decisions/stream":
+                  decisions = [{"duration": "24h", "value": ip} for ip in ["${from.listed}", "${from.never}"]]
+                  reply = {"new": [{"scenario": "crowdsecurity/community-blocklist", "scope": "Ip", "decisions": decisions}], "deleted": [], "links": {"blocklists": []}}
+              data = json.dumps(reply).encode()
+              self.send_response(status)
+              self.send_header("Content-Type", "application/json")
+              self.send_header("Content-Length", str(len(data)))
+              self.end_headers()
+              self.wfile.write(data)
+
+          do_GET = do_POST = do_PUT = do_DELETE = answer
+
+      server = http.server.ThreadingHTTPServer(("", 443), Central)
+      context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+      context.load_cert_chain("${centralCerts pkgs}/cert.pem", "${centralCerts pkgs}/key.pem")
+      server.socket = context.wrap_socket(server.socket, server_side=True)
+      server.serve_forever()
+    '';
 in {
   name = "ingress-crowdsec";
 
@@ -103,6 +151,10 @@ in {
                   never = [from.never];
                   neverFor.${host} = [from.site];
                   location.enable = true;
+                  community = {
+                    enable = true;
+                    share = true;
+                  };
                 };
               };
               machines.${name} = {};
@@ -126,6 +178,8 @@ in {
   nodes =
     {
       api = {pkgs, ...}: {
+        security.pki.certificateFiles = ["${centralCerts pkgs}/cert.pem"];
+        networking.hosts.${address.client} = ["api.crowdsec.net"];
         systemd.services.bin = {
           wantedBy = ["multi-user.target"];
           serviceConfig = {
@@ -138,6 +192,9 @@ in {
       client = {pkgs, ...}: {
         security.pki.certificateFiles = ["${certs pkgs}/cert.pem"];
         environment.systemPackages = [pkgs.curlHTTP3 pkgs.netcat];
+        # started by the test
+        systemd.services.central.serviceConfig.ExecStart = "${lib.getExe pkgs.python3} ${central pkgs}";
+        networking.firewall.allowedTCPPorts = [443];
         networking.interfaces.eth1 = {
           ipv4.addresses =
             map (address: {
@@ -160,6 +217,7 @@ in {
     });
 
   testScript = ''
+    import json
     import time
 
     ONE, TWO, API = "${address.one}", "${address.two}", "${address.api}"
@@ -326,6 +384,65 @@ in {
         api.succeed("systemctl start ingress-crowdsec")
         took = wait_ban(two, SCANNER, timeout=60)
         fact("IC16 it serves without it, and fetches every ban when it is back", serving == "200" and took is not None, f"served {serving}, the ban after {took} s")
+
+    with subtest("the community blocklist"):
+        login = "/run/ingress-crowdsec/central.yaml"
+        without = api.succeed(f"stat -c %s {login}").strip()
+        served = [status(LISTED, t) for t in [ONE, TWO]]
+        fact("IC21 with the Central API away the engine runs, and every test above passed so", without == "0" and set(served) == {"200"}, f"login of {without} bytes, {served}")
+        client.succeed("systemctl start central")
+        client.wait_until_succeeds("nc -z ${address.client} 443", timeout=20)
+        api.succeed("systemctl start ingress-crowdsec-community.service")
+        took = [wait_ban(machine, LISTED, timeout=90) for machine in [one, two]]
+        shut = [status(LISTED, t) for t in [ONE, TWO]]
+        verdict("IC22 when it is back the engine joins it, and a listed address reaches nothing on either machine", None not in took and set(shut) == {"000"}, f"after {took} s: {shut}")
+        spared = [status(s, t) for s in [READER, NEVER] for t in [ONE, TWO]]
+        control("IC22 an address not listed is served, and one of `never` that is", set(spared) == {"200"}, str(spared))
+        # the engine sends within 17 s
+        scan("${from.second}", ONE)
+        scan(NEVER, ONE)
+        two.succeed(f"ingress-cscli decisions add --ip {BYHAND} --duration 1h --reason test")
+        caught = wait_ban(one, "${from.second}")
+        time.sleep(25)
+
+
+        def sent():
+            """Every report that reached the stand-in."""
+            lines = client.succeed("grep '^POST /v3/signals' /tmp/central.log || true").splitlines()
+            return [signal for line in lines for signal in json.loads(line.split(" ", 2)[2])]
+
+
+        reports = sent()
+        about = {report["source"]["value"] for report in reports}
+        genuine = [r for r in reports if r["scenario_trust"] == "certified" and len(r["scenario_hash"]) == 64 and r["scenario_version"] not in ["", "?"]]
+        fact("IC23 a scan is reported as a genuine rule's: its published hash and version", caught is not None and "${from.second}" in about and len(genuine) == len(reports), str([(r["scenario"], r["scenario_version"], r["scenario_trust"]) for r in reports])[:400])
+        verdict("IC25 no report names a ban by hand or an address of `never`, and none says what was asked", not about & {BYHAND, NEVER} and not any(r.get("context") for r in reports) and "htpasswd" not in json.dumps(reports), str(about))
+        control("IC25 the reports are there to look at", len(reports) > 0, f"{len(reports)} reports with {sorted(reports[0]) if reports else []}")
+        two.succeed(f"ingress-cscli decisions delete --ip {BYHAND}")
+
+        # the same engine with `share` off
+        api.succeed(
+            "conf=$(systemctl show ingress-crowdsec -p ExecStart --value | grep -oE '/nix/store/[^ ]*ingress-crowdsec.yaml' | head -1); "
+            "sed 's/\"sharing\":true/\"sharing\":false/' $conf > /etc/quiet.yaml && ! cmp -s $conf /etc/quiet.yaml && chmod 644 /etc/quiet.yaml && "
+            "start=$(systemctl show ingress-crowdsec -p ExecStart --value | sed -E 's/.*argv\\[\\]=([^;]*) ;.*/\\1/') && mkdir -p /run/systemd/system/ingress-crowdsec.service.d && "
+            "printf '[Service]\\nExecStart=\\nExecStart=%s\\n' \"$(echo $start | sed s,$conf,/etc/quiet.yaml,)\" > /run/systemd/system/ingress-crowdsec.service.d/quiet.conf && "
+            "systemctl daemon-reload && systemctl restart ingress-crowdsec && systemctl show ingress-crowdsec -p ExecStart | grep quiet"
+        )
+        before = len(sent())
+        one.wait_until_succeeds("ingress-cscli decisions list -o json >/dev/null", timeout=60)
+        scan("${from.third}", ONE)
+        caught = wait_ban(one, "${from.third}", timeout=90)
+        time.sleep(25)
+        said = client.succeed("cat /tmp/central.log")
+        verdict("IC26 with `share` off no address of an attacker is sent", len(sent()) == before and "${from.third}" not in said, f"{before} reports before, {len(sent())} after")
+        control("IC26 it was banned meanwhile", caught is not None, f"after {caught} s")
+        api.succeed("rm -r /run/systemd/system/ingress-crowdsec.service.d && systemctl daemon-reload")
+
+        client.succeed("systemctl stop central")
+        api.succeed("systemctl restart ingress-crowdsec")
+        kept = [status(LISTED, t) for t in [ONE, TWO]]
+        two.succeed(f"ingress-cscli decisions add --ip {BYHAND} --duration 1h --reason test")
+        fact("IC24 a start without it again keeps the list, and new bans act", set(kept) == {"000"} and wait_ban(one, BYHAND, timeout=30) is not None, str(kept))
 
     hostile_finish()
     print("INGRESS_CROWDSEC_OK")

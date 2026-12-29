@@ -11,8 +11,12 @@
     flake-parts.follows = "org-pkgs/flake-parts";
     import-tree.follows = "org-pkgs/import-tree";
 
+    # The org's one clan-core pin: home and the infra clans follow it
+    # (`clan-core.follows = "clanServices/clan-core"`). An exact revision,
+    # so `nix flake update` cannot move it: a bump is a new revision here
+    # and a run of the VM suites.
     clan-core = {
-      url = "https://git.clan.lol/clan/clan-core/archive/main.tar.gz";
+      url = "https://git.clan.lol/clan/clan-core/archive/0838d09589a0babaeeaab9a1103c159c49a80486.tar.gz";
       inputs = {
         nixpkgs.follows = "nixpkgs";
         flake-parts.follows = "flake-parts";

@@ -151,12 +151,13 @@ The fleet checks (duplicate cluster names, ids and Cilium ASNs,
 symmetric same-fabric `mesh.peers`, same-fabric CIDR overlap, a node in
 two clusters across rke2 and k3s, mixed `maxConnectedClusters`, mesh VIP
 collisions) are computed from exports by the shared library's
-fleet-checks module. Wire it into a consumer clan with
-`clan.imports = [inputs.clanServices.lib.fleetChecksModule]` (this
-flake's own clan and the eval-test clans already do). A consumer clan
-also declares the services' export interfaces, in one line:
-`clan.exportInterfaces = inputs.clanServices.lib.exportInterfaces`. No secrets ever appear in
-exports. Each owning service also publishes per-node
+fleet-checks module. A consumer imports
+`inputs.clanServices.flakeModules.default`, which wires it into the clan
+and declares the services' export interfaces
+([Clan repos](../guides/clan-repos.md)). A clan without flake-parts sets
+`clan.imports = [inputs.clanServices.lib.fleetChecksModule]` and
+`clan.exportInterfaces = inputs.clanServices.lib.exportInterfaces`
+itself. No secrets ever appear in exports. Each owning service also publishes per-node
 `clan.networkFacts` (D57), which consumer-owned diagram tooling reads;
 see [Network diagrams](network-diagrams.md).
 

@@ -11,7 +11,8 @@ in {
   # (`clan.imports`), and the eval-test throwaway clans import it too.
   clan.imports = [kube.fleetChecksModule];
 
-  # DP-E1: the same checks for every consumer. In the fleet's flake:
+  # DP-E1: the same checks for every consumer: flakeModules.default
+  # wires them in, or without flake-parts:
   #   clan.imports = [inputs.clanServices.lib.fleetChecksModule];
   flake.lib.fleetChecksModule = kube.fleetChecksModule;
 

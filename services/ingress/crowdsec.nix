@@ -3,14 +3,16 @@
 # for other machines, or both. A machine may also have the bouncer only
 # (D253): it drops what another machine's Local API holds.
 #
-# Nothing is fetched at run time: the rules and their data are
+# No rule is fetched at run time: the rules and their data are
 # `crowdsec-rules` of org-pkgs. nixpkgs' module downloads them at every
-# start, so it is not used.
+# start, so it is not used. `community` fetches addresses, never rules.
 #
 #   ingress-crowdsec   reads the access logs, raises alerts; on the
 #                      machine `api` it also holds the Local API
 #   ingress-bans       the nftables table with the sets and the rules
 #   ingress-bouncer    fills the sets from the Local API's decisions
+#   ingress-crowdsec-community  a timer: joins the Central API when it was
+#                      away as the engine started
 {
   # this machine, and the one with the Local API
   machine,
@@ -38,6 +40,10 @@
   neverFor ? {},
   # alerts name the country and the network of an address
   location ? false,
+  # the Local API here also bans who is on CrowdSec's community blocklist
+  community ? false,
+  # and reports whom its rules caught there
+  share ? false,
   rulesFor,
   # [{machine, instance}]: the Traefiks whose plugin reads the Local API
   # here, and this machine's own; and the name of a plugin's key
@@ -61,6 +67,9 @@
   runs = engine || here;
   remote = builtins.filter (name: name != machine) clients;
   state = "/var/lib/${user}";
+  central = here && community;
+  # The login the engine reads. Empty: it runs without the Central API.
+  centralLogin = "/run/${user}/central.yaml";
   yaml = name: value: pkgs.writeText name (builtins.toJSON value);
   rules = rulesFor pkgs.stdenv.hostPlatform.system;
   secrets = name: "ingress-crowdsec-${name}";
@@ -144,9 +153,48 @@
     ];
   };
 
+  # The scenarios as the hub's own items: with their entries of the hub's
+  # index the engine finds each file's hash and version, and puts them
+  # into a report. A report without them does not count as one of an
+  # unmodified rule (D263). Parsers need none of it and stay local files.
+  hub =
+    pkgs.runCommand "ingress-crowdsec-hub" {
+      nativeBuildInputs = [pkgs.jq];
+      strictDeps = true;
+    } ''
+      mkdir -p $out/items/scenarios
+      names="$PWD/names"
+      cd ${rules.src}/scenarios
+      for file in */*.y*ml; do
+        name="''${file%.*}"
+        used="${rules}/config/scenarios/''${name/\//-}.yaml"
+        [ -e "$used" ] || continue
+        cmp "$file" "$used" >&2
+        mkdir -p "$out/items/scenarios/''${file%/*}"
+        cp "$file" "$out/items/scenarios/$file"
+        echo "$name"
+      done > "$names"
+      jq --rawfile names "$names" \
+        '($names | split("\n") | map(select(. != ""))) as $n | {scenarios: (.scenarios | with_entries(select(.key | IN($n[]))))}' \
+        ${rules.src}/.index.json > $out/index.json
+      # every scenario is there, in a version the index knows
+      test "$(jq '.scenarios | length' $out/index.json)" = "$(ls ${rules}/config/scenarios | wc -l)"
+      while read -r name; do
+        hash="$(sha256sum $out/items/scenarios/$name.y*ml | cut -d' ' -f1)"
+        jq -e --arg n "$name" --arg h "$hash" 'any(.scenarios[$n].versions[]; .digest == $h)' $out/index.json > /dev/null \
+          || { echo "$name is not a published version"; exit 1; }
+      done < "$names"
+    '';
+
   configDir = pkgs.runCommand "ingress-crowdsec-config" {} ''
     mkdir -p $out/{notifications,plugins,parsers/s02-enrich}
     cp -r --no-preserve=mode ${rules}/config/. $out/
+    rm -r $out/scenarios
+    mkdir $out/scenarios
+    for file in ${hub}/items/scenarios/*/*; do
+      author="$(basename "$(dirname "$file")")"
+      ln -s "$file" "$out/scenarios/$author-$(basename "$file")"
+    done
     cp ${whitelist} $out/parsers/s02-enrich/00-never.yaml
     ${lib.concatMapStringsSep "\n    " (file: "cp ${file} $out/parsers/s02-enrich/${file.name}") (siteWhitelists ++ lib.optional location geoip)}
     cp ${clientNet} $out/parsers/s02-enrich/zz-client-net.yaml
@@ -161,9 +209,8 @@
     config_paths = {
       config_dir = configDir;
       data_dir = "${state}/data";
-      hub_dir = "${state}/hub";
-      # every rule is a local item: there is no hub
-      index_path = yaml "index.json" {};
+      hub_dir = "${hub}/items";
+      index_path = "${hub}/index.json";
       simulation_path = yaml "simulation.yaml" {simulation = false;};
       notification_dir = "${configDir}/notifications";
       plugin_dir = "${configDir}/plugins";
@@ -205,6 +252,16 @@
       client.credentials_path = "/run/${user}/credentials.yaml";
       server =
         {enable = here;}
+        // lib.optionalAttrs central {
+          online_client = {
+            credentials_path = centralLogin;
+            sharing = share;
+            pull = {
+              community = true;
+              blocklists = false;
+            };
+          };
+        }
         // lib.optionalAttrs here {
           listen_uri =
             if remote == []
@@ -212,7 +269,14 @@
             else "[::]:${toString port}";
           log_level = "warning";
           disable_usage_metrics_export = true;
-          console_path = yaml "console.yaml" {};
+          # What `sharing` covers: alerts of the hub's own rules, never a
+          # ban by hand, another rule's, or what a request said.
+          console_path = yaml "console.yaml" {
+            share_manual_decisions = false;
+            share_custom = false;
+            share_tainted = false;
+            share_context = false;
+          };
           profiles_path = yaml "profiles.yaml" {
             name = "ban";
             filters = ["Alert.Remediation == true && Alert.GetScope() == 'Ip'"];
@@ -387,6 +451,16 @@ in {
       lib.optional (list != []) "${family} saddr ${set list} tcp dport ${toString port} accept") ["ip" "ip6"]));
   };
 
+  systemd.timers.ingress-crowdsec-community = lib.mkIf central {
+    description = "Join CrowdSec's Central API if it was away before";
+    wantedBy = ["timers.target"];
+    timerConfig = {
+      OnActiveSec = "10min";
+      OnUnitActiveSec = "1h";
+      RandomizedDelaySec = "5min";
+    };
+  };
+
   systemd.services = {
     ingress-crowdsec = lib.mkIf runs {
       description = "CrowdSec for the ingress instances of this machine";
@@ -397,7 +471,7 @@ in {
       preStart =
         ''
           umask 077
-          mkdir -p ${state}/data ${state}/hub
+          mkdir -p ${state}/data
           # the engine writes into this directory too
           find ${state}/data -maxdepth 1 -type l -delete
           ln -sfn ${rules}/data/* ${state}/data/
@@ -409,6 +483,26 @@ in {
         ''
         + ''
           printf '{"url":"%s","login":"%s","password":"%s"}\n' '${url}' '${machine}' "$(cat "$CREDENTIALS_DIRECTORY/${machine}-engine-password")" > /run/${user}/credentials.yaml
+        ''
+        # The engine does not start when its login at the Central API fails
+        # (NewAPIC, 1.8.2), and then nobody new is banned. So the login is
+        # tried first, and without it the engine starts without the list.
+        # The registration is anonymous: a random name and password.
+        + lib.optionalString central ''
+          saved=${state}/central.yaml
+          : > ${centralLogin}
+          if [ ! -s "$saved" ] && timeout 20 cscli -c ${settings} capi register --file "$saved.new"; then
+            mv "$saved.new" "$saved"
+          fi
+          if [ -s "$saved" ]; then
+            cat "$saved" > ${centralLogin}
+            if ! timeout 20 cscli -c ${settings} capi status > /dev/null; then
+              : > ${centralLogin}
+            fi
+          fi
+          if [ ! -s ${centralLogin} ]; then
+            echo "CrowdSec's Central API does not answer: starting without new entries of the community blocklist"
+          fi
         ''
         + lib.optionalString here ''
           # Who may use this Local API is what the inventory says: a
@@ -460,6 +554,19 @@ in {
             ++ map (c: "${c.tokenName}:${c.tokenPath}") clusterLogs
             ++ lib.optionals here (map (p: "${p.machine}-${p.instance}-plugin-key:${generators.${pluginGenerator p.machine p.instance}.files.key.path}") (builtins.filter (p: lib.elem p.machine clients) plugins));
         };
+    };
+
+    # The engine keeps its bans over a restart (IC15).
+    ingress-crowdsec-community = lib.mkIf central {
+      description = "Join CrowdSec's Central API if it was away before";
+      after = ["ingress-crowdsec.service"];
+      path = [pkgs.curl];
+      script = ''
+        if [ ! -s ${centralLogin} ] && curl -s --max-time 20 -o /dev/null https://api.crowdsec.net/; then
+          systemctl try-restart ingress-crowdsec.service
+        fi
+      '';
+      serviceConfig.Type = "oneshot";
     };
 
     # Not one of `networking.nftables.tables`: a reload of the firewall

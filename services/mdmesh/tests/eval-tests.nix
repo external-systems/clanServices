@@ -145,6 +145,37 @@ in {
     };
   };
 
+  # The console behind a middleware, the devices' paths not
+  test_consoleMiddlewares = {
+    expr = let
+      c =
+        (fleet {
+          front.middlewares.home.ipAllowList.sourceRange = ["192.0.2.0/24"];
+          settings = {
+            apks.directory = "/etc/mdmesh/apks";
+            console.middlewares = ["home"];
+          };
+        }).apps.config;
+      files = lib.filterAttrs (name: _: lib.hasPrefix "ingress/front/backend-" name) c.environment.etc;
+      routers = lib.concatMap (f: lib.attrValues (builtins.fromJSON f.source.text).http.routers) (lib.attrValues files);
+    in {
+      routes = lib.listToAttrs (map (r: lib.nameValuePair r.rule (r.middlewares or [])) routers);
+      problems = lib.filter (m: lib.hasPrefix "mdmesh" m || lib.hasPrefix "ingress" m) (failed c);
+    };
+    expected = {
+      routes = {
+        "Host(`mdm.example.com`)" = ["home@file"];
+        "Host(`mdm.example.com`) && PathPrefix(`/agent/ws/`)" = [];
+        "Host(`mdm.example.com`) && PathPrefix(`/apks/`)" = [];
+        "Host(`mdm.example.com`) && PathPrefix(`/files/`)" = [];
+        "Host(`mdm.example.com`) && PathPrefix(`/rest/public/agent/`)" = [];
+        "Host(`mdm.example.com`) && PathPrefix(`/update/agent.apk`)" = [];
+      };
+      problems = [];
+    };
+  };
+  test_refusesAnUnknownMiddleware = refuses "names the middleware 'nobody'" {settings.console.middlewares = ["nobody"];} "apps";
+
   # MDMesh's edge believes this machine or others, not both
   test_refusesBothPlacements = refuses "MDMesh's edge cannot believe both" {entries = names;} "apps";
   test_refusesAnUnknownEntryAddress =
