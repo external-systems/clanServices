@@ -147,7 +147,8 @@
     "services/ingress/tests/vm/crowdsec.nix" = {
       "D187" = ["IC01" "IC02" "IC03" "IC04" "IC05" "IC06" "IC07" "IC08" "IC10" "IC12"];
       "D259" = ["IC17" "IC18" "IC19" "IC20"];
-      "D262" = ["IC21" "IC22" "IC23" "IC24"];
+      "D262" = ["IC21" "IC22" "IC24" "IC26"];
+      "D263" = ["IC23" "IC25"];
       "D195" = ["IC09" "IC11" "IC13" "IC14" "IC15" "IC16"];
     };
     "services/ingress/tests/vm/cluster-logs.nix" = {

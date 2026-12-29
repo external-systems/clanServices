@@ -31,6 +31,7 @@
     # on the community blocklist, with `never`
     listed = "192.168.1.59";
     second = "192.168.1.60";
+    third = "192.168.1.61";
     # a public address the location database knows
     located = "8.8.8.8";
     # two addresses of one /64, and one of the next
@@ -150,7 +151,10 @@ in {
                   never = [from.never];
                   neverFor.${host} = [from.site];
                   location.enable = true;
-                  community.enable = true;
+                  community = {
+                    enable = true;
+                    share = true;
+                  };
                 };
               };
               machines.${name} = {};
@@ -213,6 +217,7 @@ in {
     });
 
   testScript = ''
+    import json
     import time
 
     ONE, TWO, API = "${address.one}", "${address.two}", "${address.api}"
@@ -393,12 +398,46 @@ in {
         verdict("IC22 when it is back the engine joins it, and a listed address reaches nothing on either machine", None not in took and set(shut) == {"000"}, f"after {took} s: {shut}")
         spared = [status(s, t) for s in [READER, NEVER] for t in [ONE, TWO]]
         control("IC22 an address not listed is served, and one of `never` that is", set(spared) == {"200"}, str(spared))
+        # the engine sends within 17 s
         scan("${from.second}", ONE)
-        banned_now = wait_ban(one, "${from.second}")
+        scan(NEVER, ONE)
+        two.succeed(f"ingress-cscli decisions add --ip {BYHAND} --duration 1h --reason test")
+        caught = wait_ban(one, "${from.second}")
+        time.sleep(25)
+
+
+        def sent():
+            """Every report that reached the stand-in."""
+            lines = client.succeed("grep '^POST /v3/signals' /tmp/central.log || true").splitlines()
+            return [signal for line in lines for signal in json.loads(line.split(" ", 2)[2])]
+
+
+        reports = sent()
+        about = {report["source"]["value"] for report in reports}
+        genuine = [r for r in reports if r["scenario_trust"] == "certified" and len(r["scenario_hash"]) == 64 and r["scenario_version"] not in ["", "?"]]
+        fact("IC23 a scan is reported as a genuine rule's: its published hash and version", caught is not None and "${from.second}" in about and len(genuine) == len(reports), str([(r["scenario"], r["scenario_version"], r["scenario_trust"]) for r in reports])[:400])
+        verdict("IC25 no report names a ban by hand or an address of `never`, and none says what was asked", not about & {BYHAND, NEVER} and not any(r.get("context") for r in reports) and "htpasswd" not in json.dumps(reports), str(about))
+        control("IC25 the reports are there to look at", len(reports) > 0, f"{len(reports)} reports with {sorted(reports[0]) if reports else []}")
+        two.succeed(f"ingress-cscli decisions delete --ip {BYHAND}")
+
+        # the same engine with `share` off
+        api.succeed(
+            "conf=$(systemctl show ingress-crowdsec -p ExecStart --value | grep -oE '/nix/store/[^ ]*ingress-crowdsec.yaml' | head -1); "
+            "sed 's/\"sharing\":true/\"sharing\":false/' $conf > /etc/quiet.yaml && ! cmp -s $conf /etc/quiet.yaml && chmod 644 /etc/quiet.yaml && "
+            "start=$(systemctl show ingress-crowdsec -p ExecStart --value | sed -E 's/.*argv\\[\\]=([^;]*) ;.*/\\1/') && mkdir -p /run/systemd/system/ingress-crowdsec.service.d && "
+            "printf '[Service]\\nExecStart=\\nExecStart=%s\\n' \"$(echo $start | sed s,$conf,/etc/quiet.yaml,)\" > /run/systemd/system/ingress-crowdsec.service.d/quiet.conf && "
+            "systemctl daemon-reload && systemctl restart ingress-crowdsec && systemctl show ingress-crowdsec -p ExecStart | grep quiet"
+        )
+        before = len(sent())
+        one.wait_until_succeeds("ingress-cscli decisions list -o json >/dev/null", timeout=60)
+        scan("${from.third}", ONE)
+        caught = wait_ban(one, "${from.third}", timeout=90)
         time.sleep(25)
         said = client.succeed("cat /tmp/central.log")
-        verdict("IC23 no address of an attacker is sent there", "/signals" not in said and "${from.second}" not in said and SCANNER not in said, " ".join(sorted({line.split("?")[0].split(" {")[0] for line in said.splitlines()})))
-        control("IC23 a ban was made meanwhile, and the log has the engine's calls", banned_now is not None and "/v3/decisions/stream" in said, f"banned after {banned_now} s")
+        verdict("IC26 with `share` off no address of an attacker is sent", len(sent()) == before and "${from.third}" not in said, f"{before} reports before, {len(sent())} after")
+        control("IC26 it was banned meanwhile", caught is not None, f"after {caught} s")
+        api.succeed("rm -r /run/systemd/system/ingress-crowdsec.service.d && systemctl daemon-reload")
+
         client.succeed("systemctl stop central")
         api.succeed("systemctl restart ingress-crowdsec")
         kept = [status(LISTED, t) for t in [ONE, TWO]]
