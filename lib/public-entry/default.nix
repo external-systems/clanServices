@@ -2,10 +2,16 @@
 # §6): an entry spreads each connection over the cluster's nodes, the
 # client's address stays, and the reply leaves by the entry it came from.
 #
-# Two FRR configurations. The entry's names no node: it listens on the
+# Three FRR configurations. The entry's names no node: it listens on the
 # tailnet's range and takes only single addresses of the cluster's public
-# pools. A node finds its entries by tag at run time, so its configuration
-# is a template (`@ROUTER_ID@`, a line `@ENTRIES@`), the same on every node.
+# pools. A node finds its entries by tag at run time. A machine that is
+# both has one FRR that does both. Each is a template: public-entry.py
+# writes `@ROUTER_ID@`, `@ASN@`, `@METRIC@` and the line `@ENTRIES@`.
+#
+# Entries have an AS number each (from the tailnet address), or two of
+# them would refuse each other's routes. Nodes share one, and every Cilium
+# of the cluster dials it, so an entry that is a node answers its own
+# Cilium with the nodes' number (`local-as`).
 #
 # FRR's defaults are not written: a line FRR does not print again is taken
 # out and put back on every reload. They are BFD at 3 times 300 ms and
@@ -17,7 +23,8 @@
   constants = {
     # AS numbers: Cilium's is the cluster's own (lib/kube-cluster/bgp.nix)
     nodeAsn = 4209999001;
-    entryAsn = 4209999002;
+    # an entry's is this and the last 22 bits of its tailnet IPv4 address
+    entryAsnBase = 4220000000;
     tailnet6 = "fd7a:115c:a1e0::/48";
     # The one multipoint tunnel device of a machine, and a node's
     # point-to-point devices for replies, one per entry
@@ -47,8 +54,11 @@
   in ''
     ${render "4" "ip" "32" (builtins.filter (pool: !(isV6 pool)) pools)}
     ${render "6" "ipv6" "128" (builtins.filter isV6 pools)}'';
+  # The timer: a changed metric that no `clear` follows is said within a
+  # second and not five. Never 0, which turns that off (DP-F4).
   common = pools: ''
     allow-reserved-ranges
+    bgp route-map delay-timer 1
     ${lists "PUBLIC" pools}
     ip prefix-list DEFAULT4 seq 5 permit 0.0.0.0/0
     ipv6 prefix-list DEFAULT6 seq 5 permit ::/0
@@ -80,6 +90,24 @@
     families;
   # No route of a session may fill the table (DP-F5)
   limit = pools: toString (64 + 256 * lib.length pools);
+  holder = ''
+    route-map HOLDER permit 10
+     set metric @METRIC@
+    exit'';
+  # What an entry says to the cluster's nodes, which it does not know
+  listenNodes = ''
+     neighbor NODES peer-group
+     neighbor NODES remote-as external
+    ${session "NODES"}
+     neighbor NODES bfd
+     bgp listen range ${c.tailnet6} peer-group NODES
+     bgp listen limit 512'';
+  toNodes = pools: ''
+    neighbor NODES activate
+    neighbor NODES route-map FROM-NODE in
+    neighbor NODES route-map NOTHING out
+    neighbor NODES maximum-prefix ${limit pools} restart 5
+    neighbor NODES default-originate route-map HOLDER'';
 in {
   inherit constants;
 
@@ -93,7 +121,8 @@ in {
     service integrated-vtysh-config
   '';
 
-  # What the two sides may send each other. `*` would not name the tunnel's
+  # What they may send each other, entries among themselves too: one may be
+  # a node, and serves what arrives on another. `*` would not name the tunnel's
   # protocols (4 and 41).
   grants = {
     nodeTags,
@@ -108,53 +137,86 @@ in {
     }
     {
       src = [entryTag];
-      dst = nodeTags;
+      dst = nodeTags ++ [entryTag];
       inherit ip;
     }
   ];
 
-  entryFrr = {
-    pools,
-    routerId,
-    # the cluster's Cilium AS number when the entry is a node of it, or null
-    ciliumAsn,
-    # lower wins: the entry that holds the addresses
-    metric ? 10,
-  }: let
-    ownPods = ciliumAsn != null;
-  in ''
+  entryFrr = {pools}: ''
     no zebra nexthop kernel enable
     ${common pools}
     ${perFamily "FROM-NODE" "PUBLIC" ""}
-    ${lib.optionalString ownPods (perFamily "OWN" "PUBLIC" " set ipv6 next-hop global ${c.selfHop}\n set as-path prepend ${toString c.nodeAsn}")}
-    route-map HOLDER permit 10
-     set metric ${toString metric}
-    exit
-    router bgp ${toString c.entryAsn}
-     bgp router-id ${routerId}
+    ${holder}
+    router bgp @ASN@
+     bgp router-id @ROUTER_ID@
      no bgp default ipv4-unicast
      bgp bestpath as-path multipath-relax
      bgp allow-martian-nexthop
-     neighbor NODES peer-group
-     neighbor NODES remote-as ${toString c.nodeAsn}
-    ${session "NODES"}
-     neighbor NODES bfd
-     bgp listen range ${c.tailnet6} peer-group NODES
-     bgp listen limit 512
-    ${lib.optionalString ownPods " neighbor ::1 remote-as ${toString ciliumAsn}\n${session "::1"}"}
+    ${listenNodes}
+    ${forFamilies (toNodes pools)}
+    exit
+  '';
+
+  # An entry that is a node too. Its own pods are one next hop among the
+  # nodes', so the length of the AS path does not count. It tells the other
+  # entries of its own pods only, and of them always, also when another
+  # path is its best (`addpath-tx-all-paths`).
+  bothFrr = {
+    pools,
+    ciliumAsn,
+  }: ''
+    no zebra nexthop kernel enable
+    ${common pools}
+    bgp as-path access-list OWN seq 5 permit ^${toString ciliumAsn}$
+    ${perFamily "FROM-NODE" "PUBLIC" ""}
+    ${perFamily "OWN" "PUBLIC" " set ipv6 next-hop global ${c.selfHop}"}
+    route-map FROM-ENTRY permit 10
+     match ip address prefix-list DEFAULT4
+     set table ${toString c.replyTable}
+    exit
+    route-map FROM-ENTRY permit 20
+     match ipv6 address prefix-list DEFAULT6
+     set table ${toString c.replyTable}
+    exit
+    route-map FROM-ENTRY permit 30
+     match ip address prefix-list PUBLIC4
+    exit
+    route-map FROM-ENTRY permit 40
+     match ipv6 address prefix-list PUBLIC6
+    exit
+    route-map TO-ENTRY permit 10
+     match as-path OWN
+     set ipv6 next-hop peer-address
+    exit
+    ${holder}
+    router bgp @ASN@
+     bgp router-id @ROUTER_ID@
+     no bgp default ipv4-unicast
+     bgp bestpath as-path ignore
+     bgp bestpath as-path multipath-relax
+     bgp allow-martian-nexthop
+     bgp always-compare-med
+    ${listenNodes}
+     neighbor ENTRIES peer-group
+     neighbor ENTRIES remote-as external
+    ${session "ENTRIES"}
+     neighbor ENTRIES bfd
+    @ENTRIES@
+     neighbor ::1 remote-as ${toString ciliumAsn}
+     neighbor ::1 local-as ${toString c.nodeAsn} no-prepend replace-as
+    ${session "::1"}
     ${forFamilies ''
-        neighbor NODES activate
-        neighbor NODES route-map FROM-NODE in
-        neighbor NODES route-map NOTHING out
-        neighbor NODES maximum-prefix ${limit pools} restart 5
-        neighbor NODES default-originate route-map HOLDER
-      ${lib.optionalString ownPods (lib.concatMapStringsSep "\n" (line: "  neighbor ::1 ${line}") [
-        "activate"
-        "route-map OWN in"
-        "route-map NOTHING out"
-        "maximum-prefix ${limit pools} restart 5"
-      ])}
-    ''}
+      ${toNodes pools}
+      neighbor ENTRIES activate
+      neighbor ENTRIES route-map FROM-ENTRY in
+      neighbor ENTRIES route-map TO-ENTRY out
+      neighbor ENTRIES addpath-tx-all-paths
+      neighbor ENTRIES maximum-prefix ${limit pools} restart 5
+      neighbor ENTRIES default-originate route-map HOLDER
+      neighbor ::1 activate
+      neighbor ::1 route-map OWN in
+      neighbor ::1 route-map NOTHING out
+      neighbor ::1 maximum-prefix ${limit pools} restart 5''}
     exit
   '';
 
@@ -175,7 +237,7 @@ in {
      bgp allow-martian-nexthop
      bgp always-compare-med
      neighbor ENTRIES peer-group
-     neighbor ENTRIES remote-as ${toString c.entryAsn}
+     neighbor ENTRIES remote-as external
     ${session "ENTRIES"}
      neighbor ENTRIES bfd
     @ENTRIES@

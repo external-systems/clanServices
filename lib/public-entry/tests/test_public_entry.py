@@ -3,6 +3,7 @@ import importlib.util
 import os
 import pathlib
 import unittest
+import unittest.mock
 
 SOURCE = os.environ.get("PUBLIC_ENTRY", str(pathlib.Path(__file__).parent.parent / "public-entry.py"))
 spec = importlib.util.spec_from_file_location("public_entry", SOURCE)
@@ -11,8 +12,9 @@ spec.loader.exec_module(program)
 
 OWN, E1, E2, E3 = (f"fd7a:115c:a1e0::{n}" for n in (1, 8, 9, 10))
 NODE = {
-    "role": "node",
-    "ownPods": True,
+    "node": True,
+    "entry": False,
+    "entryAsnBase": 4220000000,
     "tunnel": "pe0",
     "replyLinks": ["pr0", "pr1", "pr2"],
     "mtu": 1320,
@@ -22,8 +24,9 @@ NODE = {
     "selfReplyTable": 7300,
     "selfLink": "peo",
 }
-ENTRY = {**NODE, "role": "entry"}
-PREFERENCES = {80, 81, 91, 5280, 5281}
+ENTRY = {**NODE, "node": False, "entry": True}
+BOTH = {**NODE, "entry": True}
+PREFERENCES = {79, 80, 81, 90, 91, 5280, 5281}
 
 
 def links(wanted):
@@ -33,10 +36,10 @@ def links(wanted):
 
 class PublicEntry(unittest.TestCase):
     def test_nothing_changes_when_nothing_changed(self):
-        for settings in (NODE, ENTRY):
+        for settings in (NODE, ENTRY, BOTH):
             wanted = program.tunnels(settings, OWN, [E1, E2])
             self.assertEqual(program.tunnel_commands(wanted, program.held_tunnels(links(wanted), settings)), [])
-            rules = program.rules(settings)
+            rules = program.rules(settings, wanted, "held")
             self.assertEqual(program.rule_commands(rules, rules, PREFERENCES), [])
 
     def test_an_entry_keeps_its_device(self):
@@ -61,7 +64,21 @@ class PublicEntry(unittest.TestCase):
         self.assertEqual(set(program.tunnels(ENTRY, OWN, [E1, E2])), {"pe0"})
 
     def test_an_entry_outside_the_cluster_needs_no_rule(self):
-        self.assertEqual(program.rules({**ENTRY, "ownPods": False}), [])
+        self.assertEqual(program.rules(ENTRY, ["pe0"], "held"), [])
+
+    def test_own_pods_answer_by_the_holder(self):
+        def answers(state):
+            return {pref for _, pref, _, _ in program.rules(BOTH, ["pe0", "pr0"], state) if pref in (79, 90, 91)}
+        self.assertEqual([answers(s) for s in ("held", "unset", "yielding")], [{90}] * 3)
+        self.assertEqual([answers(s) for s in ("staged", "released")], [{79, 90}] * 2)
+
+    def test_the_holder_is_preferred(self):
+        order = ["held", "yielding", "staged", "unset", "released"]
+        self.assertEqual(sorted(program.METRICS, key=program.METRICS.get), order)
+
+    def test_every_entry_has_a_number_of_its_own(self):
+        first, last = (program.as_number(BOTH, a) for a in ("100.64.0.0", "100.127.255.255"))
+        self.assertEqual((first, last), (4220000000, 4220000000 + 2**22 - 1))
 
     def test_a_list_without_our_devices(self):
         # what `ip` prints before the kernel knows the tunnel's type
@@ -72,7 +89,7 @@ class PublicEntry(unittest.TestCase):
         self.assertEqual(program.rule_commands([], others, PREFERENCES), [])
 
     def test_new_rules_come_before_old_ones_go(self):
-        commands = program.rule_commands(program.rules(ENTRY), program.rules(NODE), PREFERENCES)
+        commands = program.rule_commands(program.rules(BOTH, ["pe0"], "held"), program.rules(NODE, ["pe0"], "held"), PREFERENCES)
         verbs = [c[2] for c in commands]
         self.assertEqual(verbs, sorted(verbs))
 
@@ -82,10 +99,21 @@ class PublicEntry(unittest.TestCase):
 
     def test_the_frr_template(self):
         template = "router bgp 1\n bgp router-id @ROUTER_ID@\n@ENTRIES@\nexit\n"
-        self.assertEqual(program.frr_config(template, "100.64.0.1", []), "router bgp 1\n bgp router-id 100.64.0.1\nexit\n")
-        self.assertIn(f" neighbor {E1} peer-group ENTRIES\n", program.frr_config(template, "100.64.0.1", [E1]))
+        self.assertEqual(program.frr_config(template, NODE, "100.64.0.1", [], "unset"), "router bgp 1\n bgp router-id 100.64.0.1\nexit\n")
+        self.assertIn(f" neighbor {E1} peer-group ENTRIES\n", program.frr_config(template, NODE, "100.64.0.1", [E1], "unset"))
         with self.assertRaises(ValueError):
-            program.frr_config("router bgp 1\n", "100.64.0.1", [])
+            program.frr_config("router bgp 1\n", NODE, "100.64.0.1", [], "unset")
+        both = program.frr_config("router bgp @ASN@\n metric @METRIC@\n" + template, BOTH, "100.64.0.1", [E1], "held")
+        self.assertNotIn("@", both)
+        self.assertIn("router bgp 4220000001\n metric 10\n", both)
+
+    def test_the_nodes_are_told_at_once(self):
+        """After the metric, in the same call, FRR is made to send it."""
+        with unittest.mock.patch.object(program.subprocess, "run") as run:
+            program.say({"vtysh": "vtysh"}, "held")
+        words = run.call_args.args[0][2::2]
+        self.assertEqual(words[2:4], ["set metric 10", "end"])
+        self.assertEqual(words[4:], ["clear bgp ipv4 unicast * soft out", "clear bgp ipv6 unicast * soft out"])
 
     def test_without_peers_nobody_is_let_in(self):
         self.assertEqual(program.nft_commands("t", []), "flush set inet t peers6\n")

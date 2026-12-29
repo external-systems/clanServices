@@ -279,12 +279,13 @@ in {
           # a link named only here is filtered too
           eth2 = ["198.51.100.1/32"];
         };
+        answering = ["eth2" "eth2"];
       };
     };
     inherit (config.clanServices.guards.rendered) filter;
   in {
     expr = {
-      inherit (filter) links deny allow admit;
+      inherit (filter) links deny allow admit answering;
       unit = config.systemd.services ? clan-source-filter;
       first = lib.elem "network-pre.target" config.systemd.services.clan-source-filter.after;
     };
@@ -296,6 +297,7 @@ in {
         eth1 = ["203.0.113.10/32" "fe80::/10"];
         eth2 = ["198.51.100.1/32"];
       };
+      answering = ["eth2"];
       unit = true;
       first = true;
     };
@@ -350,12 +352,20 @@ in {
           admit.eth1 = [];
         };
       });
+      answeringUnknown = failed (eval {
+        sourceFilter = {
+          links = ["eth1"];
+          deny = ["10.1.0.0/16"];
+          answering = ["eth1"];
+        };
+      });
       fine = failed base;
     };
     expected = {
       undefinedGroup = ["clanServices.guards: forward.allow names a group that forward.groups does not define: nowhere"];
       filterWithoutDeny = ["clanServices.guards: sourceFilter.links is set and sourceFilter.deny is empty: the filter would drop nothing"];
       admitEmpty = ["clanServices.guards: a link in sourceFilter.admit has no destinations: it would take nothing"];
+      answeringUnknown = ["clanServices.guards: a link in sourceFilter.answering is not in sourceFilter.admit: it has no addresses to answer from"];
       fine = [];
     };
   };

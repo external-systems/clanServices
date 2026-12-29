@@ -1,16 +1,27 @@
 """The devices, rules and FRR configuration of a public entry or of a node
-that serves one (specs/tailnet-services.md §6).
+that serves one, or of a machine that is both (specs/tailnet-services.md §6).
+
+    public-entry <settings.json> [apply | status | hold | yield | stage | release]
+
+`floating-ip` says with the last four where the provider sends the public
+addresses. The nodes answer by the entry with the lowest metric.
 
 Headscale assigns the addresses, so this runs when `tailnet-peers` has an
 answer. It changes only what differs: a device that is made again cuts
 every connection on it.
 """
+import fcntl
 import ipaddress
 import json
 import os
 import subprocess
 import sys
 
+METRICS = {"held": 10, "yielding": 20, "staged": 30, "unset": 50, "released": 100}
+ACTIONS = {"hold": "held", "yield": "yielding", "stage": "staged", "release": "released"}
+# In these states an entry's own pods answer by its own uplink, else by the
+# entry that holds the addresses
+OWN_UPLINK = ("held", "yielding", "unset")
 VETH_MACS = ("02:00:00:00:77:01", "02:00:00:00:77:02")
 
 
@@ -55,7 +66,7 @@ def tunnels(settings, own6, entries, held=()):
     fixed, for the filters that need them before a device exists: an entry
     keeps its device, a new one takes a free name."""
     wanted = {settings["tunnel"]: (own6, "::", settings["mtu"])}
-    if settings["role"] != "node":
+    if not settings["node"]:
         return wanted
     names = settings["replyLinks"]
     if len(entries) > len(names):
@@ -95,19 +106,27 @@ def tunnel_commands(wanted, held):
     return commands
 
 
-def rules(settings):
+def rules(settings, links, state):
     """(family, preference, selector, table)"""
+    if not settings["node"]:
+        return []
     found = []
+    both = settings["entry"]
     for pool in settings["pools"]:
         version = f"-{ipaddress.ip_network(pool).version}"
-        if settings["role"] == "node":
+        if not both:
             found.append((version, 91, ("from", pool), settings["replyTable"]))
-        elif settings["ownPods"]:
-            # what comes back from a node leaves by the uplink; what the
-            # entry's own pods answer goes through Cilium's end first
-            found.append((version, 81, ("from", pool, "iif", settings["tunnel"]), "main"))
-            found.append((version, 91, ("from", pool), settings["selfReplyTable"]))
-    if settings["role"] == "entry" and settings["ownPods"]:
+        else:
+            # what comes back from a node leaves by the uplink
+            found += [(version, 81, ("from", pool, "iif", link), "main") for link in sorted(links)]
+            # Its own pods answer through Cilium's end of the veth pair, and
+            # the kernel chooses from there: the uplink (80), or the entry
+            # that holds the addresses. Not Cilium: sent from that link to
+            # another, it put the pod's own address on the wire (2026-12-29).
+            found.append((version, 90, ("from", pool), settings["selfReplyTable"]))
+            if state not in OWN_UPLINK:
+                found.append((version, 79, ("from", pool, "iif", settings["selfLink"]), settings["replyTable"]))
+    if both:
         for version in ("-4", "-6"):
             found.append((version, 80, ("iif", settings["selfLink"]), "main"))
         for pods in settings["podRanges"]:
@@ -164,11 +183,23 @@ def self_link(settings):
     ip("-6", "route", "replace", "default", "via", back, "dev", cilium, "onlink", "table", table)
 
 
-def frr_config(template, own4, entries):
-    if "@ROUTER_ID@" not in template or "\n@ENTRIES@\n" not in template:
-        raise ValueError("the FRR template lacks a marker")
+def as_number(settings, own4):
+    """An entry's own AS number: the tailnet gives no address twice."""
+    return settings["entryAsnBase"] + (int(ipaddress.ip_address(own4)) & 0x3FFFFF)
+
+
+def frr_config(template, settings, own4, entries, state):
     lines = "".join(f" neighbor {entry} peer-group ENTRIES\n" for entry in entries)
-    return template.replace("@ROUTER_ID@", own4).replace("\n@ENTRIES@\n", "\n" + lines)
+    values = {"@ROUTER_ID@": own4}
+    if settings["entry"]:
+        values |= {"@ASN@": str(as_number(settings, own4)), "@METRIC@": str(METRICS[state])}
+    if settings["node"]:
+        values["\n@ENTRIES@\n"] = "\n" + lines
+    for marker, value in values.items():
+        if marker not in template:
+            raise ValueError(f"the FRR template lacks {marker.strip()}")
+        template = template.replace(marker, value)
+    return template
 
 
 def nft_commands(table, peers):
@@ -194,17 +225,31 @@ def write(path, text):
     return True
 
 
-def main(settings):
+def held_state(settings):
+    """What `floating-ip` said last. Nothing yet, or no `floating-ip` at
+    all: this entry takes part and answers by its own uplink."""
+    try:
+        with open(settings["stateFile"]) as file:
+            state = file.read().strip()
+    except FileNotFoundError:
+        return "unset"
+    return state if state in METRICS else "unset"
+
+
+def apply(settings):
     answer = read_query(settings["query"])
-    if answer is None:
+    entries = read_query(settings["entryQuery"]) if settings["node"] else answer
+    if answer is None or entries is None:
         print("public-entry: no answer of the tailnet yet")
         return
     own4, own6, peers = answer
+    entries = entries[2]
+    state = held_state(settings)
     # always: a reload of nftables empties the set
     subprocess.run([settings["nft"], "-f", "-"], input=nft_commands(settings["table"], peers), text=True, check=True)
 
     held = held_tunnels(ip_json("-d", "link", "show", "type", "ip6tnl"), settings)
-    wanted = tunnels(settings, own6, peers, held)
+    wanted = tunnels(settings, own6, entries, held)
     for command in tunnel_commands(wanted, held):
         ip(*command)
         print(f"public-entry: ip {' '.join(command)}")
@@ -214,22 +259,49 @@ def main(settings):
     for name, (_, remote, _) in wanted.items():
         if remote != "::":
             ip("-6", "route", "replace", f"{remote}/128", "dev", name, "metric", "1024")
-    if settings["role"] == "entry" and settings["ownPods"]:
+    if settings["entry"] and settings["node"]:
         self_link(settings)
     shown = [rule for version in ("-4", "-6") for rule in held_rules(ip_json(version, "rule", "show"), version)]
-    for command in rule_commands(rules(settings), shown, set(settings["preferences"])):
+    for command in rule_commands(rules(settings, wanted, state), shown, set(settings["preferences"])):
         ip(*command)
         print(f"public-entry: ip {' '.join(command)}")
 
-    if settings["role"] == "node":
-        with open(settings["frrTemplate"]) as file:
-            config = frr_config(file.read(), own4, peers)
-        if write(settings["frrConfig"], config):
-            print(f"public-entry: {len(peers)} entries")
-            # not FRR itself: systemd drops a reload while a unit still starts
-            subprocess.run([settings["systemctl"], "--no-block", "restart", "public-entry-frr.service"], check=True)
+    with open(settings["frrTemplate"]) as file:
+        config = frr_config(file.read(), settings, own4, entries, state)
+    if write(settings["frrConfig"], config):
+        print(f"public-entry: {len(peers)} peers, {len(entries)} entries, {state}")
+        # not FRR itself: systemd drops a reload while a unit still starts
+        subprocess.run([settings["systemctl"], "--no-block", "restart", "public-entry-frr.service"], check=True)
+
+
+def say(settings, state):
+    """Tell the nodes at once; the reload that follows changes nothing.
+    FRR looks at a changed route-map only every few seconds, `clear ... soft
+    out` makes it speak now (0.2 s, up to 4 s without) and ends no session."""
+    lines = ["configure terminal", "route-map HOLDER permit 10", f"set metric {METRICS[state]}", "end", *(f"clear bgp {family} unicast * soft out" for family in ("ipv4", "ipv6"))]
+    subprocess.run([settings["vtysh"], *(word for line in lines for word in ("-c", line))], stdout=subprocess.DEVNULL, check=False)
+
+
+def main():
+    with open(sys.argv[1]) as file:
+        settings = json.load(file)
+    action = sys.argv[2] if len(sys.argv) > 2 else "apply"
+    if action == "status":
+        print(f"{settings['name']} {held_state(settings)}")
+        return
+    if action not in ("apply", *ACTIONS):
+        sys.exit("usage: edge-entry status|hold|yield|stage|release [entry]")
+    if len(sys.argv) > 3 and sys.argv[3] != settings["name"]:
+        sys.exit(f"edge-entry: '{sys.argv[3]}' is not served here, '{settings['name']}' is")
+    os.makedirs(os.path.dirname(settings["lock"]), exist_ok=True)
+    with open(settings["lock"], "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if action != "apply" and write(settings["stateFile"], ACTIONS[action] + "\n"):
+            say(settings, ACTIONS[action])
+        apply(settings)
+    if action != "apply":
+        print(f"{settings['name']} {ACTIONS[action]}")
 
 
 if __name__ == "__main__":
-    with open(sys.argv[1]) as file:
-        main(json.load(file))
+    main()

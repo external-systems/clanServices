@@ -141,6 +141,7 @@
     deny = lib.unique cfg.sourceFilter.deny;
     allow = lib.mapAttrs (_: lib.unique) (lib.filterAttrs (link: _: lib.elem link filterSets.links) cfg.sourceFilter.allow);
     admit = lib.mapAttrs (_: lib.unique) cfg.sourceFilter.admit;
+    answering = lib.unique cfg.sourceFilter.answering;
     guard = {
       links = lib.unique cfg.sourceFilter.guard.links;
       destinations = lib.unique cfg.sourceFilter.guard.destinations;
@@ -458,6 +459,17 @@ in {
       '';
     };
 
+    sourceFilter.answering = mkOption {
+      type = types.listOf types.str;
+      default = [];
+      example = ["pe0"];
+      description = ''
+        Links of `admit` that also take a packet whose source is an
+        admitted address, whatever its destination: a tunnel that
+        carries requests to the addresses and replies from them.
+      '';
+    };
+
     # The destination guard (DP-K1, DP-F21): part of the same program, so
     # it runs ahead of Cilium too.
     sourceFilter.guard = {
@@ -576,6 +588,10 @@ in {
         {
           assertion = lib.all (cidrs: cidrs != []) (builtins.attrValues cfg.sourceFilter.admit);
           message = "clanServices.guards: a link in sourceFilter.admit has no destinations: it would take nothing";
+        }
+        {
+          assertion = lib.all (link: cfg.sourceFilter.admit ? ${link}) cfg.sourceFilter.answering;
+          message = "clanServices.guards: a link in sourceFilter.answering is not in sourceFilter.admit: it has no addresses to answer from";
         }
         {
           assertion = cfg.sourceFilter.links == [] || cfg.sourceFilter.deny != [];

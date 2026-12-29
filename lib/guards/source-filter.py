@@ -30,13 +30,15 @@ The guard holds on every link the program is on (`links` and
 `guard.sources`. A link only in `guard.links` is inside: the deny sets
 do not apply there. `admit` ({link: [cidrs]}, links of `links` only)
 names the only destinations a link takes: any other is dropped and
-counted on the link (DP-F26).
+counted on the link (DP-F26). `answering` ([names], links of `admit`
+only): there a packet may also come FROM an admitted address.
 
 State lives in bpffs under /sys/fs/bpf/clan-source-filter: the pinned
 program (`prog/clan_src_filter`) and its maps (`maps/deny4`,
 `maps/deny6`, `maps/allow4`, `maps/allow6`, `maps/gdst4`, `maps/gdst6`,
 `maps/gsrc4`, `maps/gsrc6`, `maps/admit4`, `maps/admit6`,
-`maps/admitting`, `maps/inside`, `maps/ownsrc`) and one tcx `bpf_link` per link
+`maps/admitting`, `maps/answering`, `maps/inside`, `maps/ownsrc`) and one tcx
+`bpf_link` per link
 (`links/<link>`). The attachment is a pinned link, not a program
 attachment: a plain detach (`bpftool net detach`, BPF_PROG_DETACH) is
 refused for it, and "attached" is a stat of the pin plus the link's own
@@ -347,6 +349,7 @@ def link_maps(config, indexes):
         "admit4": admit4,
         "admit6": admit6,
         "admitting": {indexes[link].to_bytes(4, sys.byteorder) for link in config.get("admit", {}) if link in outside},
+        "answering": {indexes[link].to_bytes(4, sys.byteorder) for link in config.get("answering", []) if link in outside},
         "inside": {indexes[link].to_bytes(4, sys.byteorder) for link in config.get("guard", {}).get("links", []) if link in indexes and link not in outside},
     }
 
@@ -357,7 +360,7 @@ def host_entry(key):
     return int(int.from_bytes(key[:4], sys.byteorder) == 32 + 8 * (len(key) - 8))
 
 
-MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "admit4", "admit6", "admitting", "inside", "ownsrc", "own4", "own6")
+MAP_NAMES = ("deny4", "deny6", "allow4", "allow6", "gdst4", "gdst6", "gsrc4", "gsrc6", "admit4", "admit6", "admitting", "answering", "inside", "ownsrc", "own4", "own6")
 
 
 def map_args():
@@ -531,7 +534,7 @@ def apply(config):
     sync_map(f"{MAPS}/gsrc4", {key_of(n) for n in sources if n.version == 4})
     sync_map(f"{MAPS}/gsrc6", {key_of(n) for n in sources if n.version == 6})
     # a link enters `admitting` only with its admitted destinations in place
-    for name in ("admit4", "admit6", "admitting", "inside"):
+    for name in ("admit4", "admit6", "answering", "admitting", "inside"):
         sync_map(f"{MAPS}/{name}", by_link[name])
 
     ours = prog_id(PROG)

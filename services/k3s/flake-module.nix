@@ -90,6 +90,16 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
+    # The same with nodes that are entries, and the addresses move.
+    k3s-tailnet-entry-node = {
+      imports = [(import ./tests/vm/tailnet-entry-node.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
     # Their tunnel under attack (§8).
     k3s-tailnet-entry-hostile = {
       imports = [(import ./tests/vm/tailnet-entry-hostile.nix {inherit lib;})];

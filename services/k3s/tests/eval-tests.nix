@@ -745,6 +745,7 @@ in {
       pairs = ["pods-pods" "pods-fabric" "fabric-pods" "pods-outside"];
       filter = {
         admit = {};
+        answering = [];
         allow = {};
         # the members, then the pod CIDRs: no outside sender may claim them
         deny = ["10.42.0.1/32" "fd10:42::1/128" "10.42.0.2/32" "fd10:42::2/128" "10.42.0.3/32" "fd10:42::3/128" "10.1.0.0/16" "fd10:1::/56"];
@@ -2144,14 +2145,20 @@ in {
         };
       }).config.nixosConfigurations;
     good = configOf {};
-    part = machine: {inherit (good.${machine}.config.clanServices.publicEntry) role pools peerTags;};
+    part = config: {
+      inherit (config.clanServices.publicEntry) entry node pools;
+      peers = config.clanServices.tailnetPeers.queries.public-entry.tags;
+    };
+    combined = (configOf {entry = "alpha";}).alpha.config;
     pools = ["203.0.113.10/32" "2001:db8:f::10/128"];
   in {
     expr = {
-      entry = part "gamma";
-      node = part "alpha";
+      entry = part good.gamma.config;
+      node = part good.alpha.config;
+      both = part combined;
+      # the uplink of an entry is the kernel's, not Cilium's, and still filtered
+      bothFiltersUplink = lib.elem "eth0" combined.clanServices.guards.rendered.filter.links;
       frrBefore = map (name: good.${name}.config.systemd.services.frr.before) ["alpha" "gamma"];
-      refusedAsNode = failedAssertion (configOf {entry = "alpha";}).alpha.config "is a node of 'k3s'";
       # with a public pool the fleet check `edge-entry-public-pool` stops it first
       refusedCluster =
         failedAssertion
@@ -2160,21 +2167,29 @@ in {
           public = false;
         }).gamma.config "there is no cluster 'other'";
       refusedPool = failedAssertion (configOf {public = false;}).gamma.config "has no pool with 'public = true'";
-      accepted = lib.any (failedAssertion good.gamma.config) ["is a node of" "there is no cluster" "has no pool"];
+      accepted = lib.any (failedAssertion good.gamma.config) ["there is no cluster" "has no pool"];
     };
     expected = {
       entry = {
-        role = "entry";
+        entry = true;
+        node = false;
         inherit pools;
-        peerTags = ["tag:k3s-server" "tag:k3s-worker"];
+        peers = ["tag:k3s-server" "tag:k3s-worker"];
       };
-      node = {
-        role = "node";
+      both = {
+        entry = true;
+        node = true;
         inherit pools;
-        peerTags = ["tag:k3s-entry"];
+        peers = ["tag:k3s-server" "tag:k3s-worker" "tag:k3s-entry"];
+      };
+      bothFiltersUplink = true;
+      node = {
+        entry = false;
+        node = true;
+        inherit pools;
+        peers = ["tag:k3s-entry"];
       };
       frrBefore = [[] []];
-      refusedAsNode = true;
       refusedCluster = true;
       refusedPool = true;
       accepted = false;

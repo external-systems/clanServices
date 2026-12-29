@@ -21,6 +21,9 @@
 // a packet to any other destination is dropped and counted on the link.
 // An edge tunnel carries outside sources to entry addresses only; Cilium
 // would hand a packet to a pod's own address straight to the pod.
+// On a link in the map `answering` the admitted addresses may be the
+// source instead: the tunnel of a machine that is an entry and a node
+// carries requests to them and other nodes' replies from them.
 //
 // No outside sender may claim one of this host's own addresses either
 // (DP-S1): Cilium names such a source `host`, which a pod guard admits.
@@ -156,6 +159,14 @@ struct {
 	__type(value, __u64);
 	__uint(max_entries, 1024);
 } admitting SEC(".maps");
+/* the links of `admitting` that also take a packet FROM an admitted
+ * address, by index */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__type(key, __u32);
+	__type(value, __u64);
+	__uint(max_entries, 1024);
+} answering SEC(".maps");
 /* this host's own addresses (exact), kept by the loader from procfs at
  * every apply and every full check (3 s): a packet from outside with one
  * as its source is forged (Cilium would name it `host`, R2) */
@@ -223,8 +234,11 @@ int clan_src_filter(struct __sk_buff *skb)
 		if (hits) {
 			own.addr = dst.addr;
 			if (!bpf_map_lookup_elem(&admit4, &own)) {
-				__sync_fetch_and_add(hits, 1);
-				return TCX_DROP;
+				own.addr = key.addr;
+				if (!bpf_map_lookup_elem(&answering, &ifindex) || !bpf_map_lookup_elem(&admit4, &own)) {
+					__sync_fetch_and_add(hits, 1);
+					return TCX_DROP;
+				}
 			}
 		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
@@ -256,8 +270,11 @@ int clan_src_filter(struct __sk_buff *skb)
 		if (hits) {
 			__builtin_memcpy(own.addr, dst.addr, 16);
 			if (!bpf_map_lookup_elem(&admit6, &own)) {
-				__sync_fetch_and_add(hits, 1);
-				return TCX_DROP;
+				__builtin_memcpy(own.addr, key.addr, 16);
+				if (!bpf_map_lookup_elem(&answering, &ifindex) || !bpf_map_lookup_elem(&admit6, &own)) {
+					__sync_fetch_and_add(hits, 1);
+					return TCX_DROP;
+				}
 			}
 		}
 		if (bpf_map_lookup_elem(&inside, &ifindex))
