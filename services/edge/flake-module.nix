@@ -20,7 +20,13 @@ in {
     exportInterfaces.edge = ./edge-interface.nix;
   };
 
-  perSystem = _: {
+  perSystem = {pkgs, ...}: {
+    checks.edge-flow-keeper = pkgs.runCommand "edge-flow-keeper-check" {nativeBuildInputs = [pkgs.python3];} ''
+      export FLOW_KEEPER=${./flow-keeper.py}
+      python3 ${./tests/test_flow_keeper.py} -v
+      touch $out
+    '';
+
     nix-unit.tests.edge = import ./tests/eval-tests.nix {
       inherit clanLib exportInterfaces lib module;
     };
