@@ -80,6 +80,34 @@ connection on a worker that did not change.
   are deleted. On an entry with the helper: `no zebra nexthop kernel enable`,
   and the helper's route in its own table, or FRR withdraws its own route.
 
+## Private against public path, and etcd, on the servers
+
+Tailnet MTU 1360, host to host, three rounds in changing order. The path was
+forced, and checked before and after each run.
+
+| Path under the tailnet | Gbit/s | cores, sender |
+|---|---|---|
+| private network | 2.4 to 2.8 | 1.5 to 1.8 |
+| public IPv4 | 4.6 to 5.6 | 2.7 to 3.4 |
+| public IPv6 | 5.3 to 5.7 | 3.1 to 3.4 |
+
+- The private network is **half as fast** for Tailscale. The reason is not known:
+  both cards show the same driver, features and queues. It may also explain the
+  factor of two in the native runs above, where the path was not checked.
+- Direct paths came up on IPv4 with Tailscale's port closed in the provider's
+  firewall, and on IPv6 with it open.
+
+Writes through the API, one after another, three servers with embedded etcd:
+
+| | p50 | p99 |
+|---|---|---|
+| tailnet, idle | 3.8 ms | 5.3 to 6.2 ms |
+| tailnet, 5.8 Gbit/s beside it | 4.1 ms | 7.1 ms |
+| private network without tailnet, idle | 3.1 ms | 4.9 ms |
+| the same, 8.0 Gbit/s beside it | 6.0 ms | 11.5 ms |
+
+No leader change, no late heartbeat, no failed proposal in any run.
+
 ## The whole chain in VMs, native mode
 
 `bgp-cilium.nix`, `peering = "frr"`, two entries outside the cluster, plain
@@ -132,4 +160,4 @@ FRR stays.
 - The move of a public address between entries on the servers, and what long
   connections do when an entry dies (not measured in the VMs either).
 - More than three workers, and traffic for hours.
-- What causes the factor of two in native speed.
+- Why the private network is slower for Tailscale.

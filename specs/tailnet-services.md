@@ -44,6 +44,9 @@ purpose (Q1).
 - tailscaled runs with `--netfilter-mode=off`: our own tables decide. The rule it
   would have set is then ours: **a packet with a tailnet source that did not come
   from `tailscale0` is dropped** (§8).
+- A cloud cluster needs no private network, and is faster without one: Tailscale
+  reached 4.6 to 5.7 Gbit/s over public addresses and 2.4 to 2.8 over the
+  private network of the same servers.
 - Machines keep their public SSH port for the admins. The tailnet is never the
   only way to repair a machine.
 
@@ -187,6 +190,9 @@ The promises stay; what keeps them changes.
 - The tunnel is the new hole: WireGuard proves who sent the outer packet, and
   nothing proves the inner one. The two rules on the tunnel device are not
   optional, and the hostile suite attacks them.
+- A node's public address is an outside address like any other. Today's source
+  filter treats the other nodes' /64s as inside and drops them, and with them
+  Tailscale's IPv6 path (seen on the servers).
 - tailscaled announces a node's pod addresses as its own endpoints. Another node
   could then try to reach it through the tailnet itself *(to prove harmless, or
   to filter)*.
