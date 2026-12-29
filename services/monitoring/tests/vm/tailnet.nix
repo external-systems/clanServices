@@ -4,7 +4,7 @@
 #   beta    k3s worker, target; runs the pods that push
 #   gamma   an elastic worker, target: it joins late, and `mon` finds it
 #   mon     the monitoring server and a target; no node
-#   other   a machine of the tailnet with no role in the service
+#   other   the owner's machine: in the tailnet, with no role and no tag
 #   client  the elastic worker's provider; no tailnet
 {lib, ...}: let
   base = import ../../../../lib/kube-cluster/tests/vm/tailnet-base.nix {
@@ -189,8 +189,11 @@ in {
           return machine.execute(f"curl -sk -m 4 -o /dev/null {scheme}://{host}:{port}/")[0] == 0
 
       at = {}
-      for machine in [alpha, beta, mon, other]:
+      for machine in [alpha, beta, mon]:
           at[machine.name] = join(machine, key_of(machine.name))
+      # the owner's own machine: no tag, and the policy lets it reach all.
+      # What refuses it is the machine it asks.
+      at["other"] = join(other, head.succeed("headscale auth keys create tailnet --expiry 1h").strip())
       ready(alpha, ["alpha", "beta"])
       for unit in ("prometheus", "alertmanager", "grafana", "nginx", "monitoring-push-k3s", "monitoring-announce"):
           mon.wait_for_unit(f"{unit}.service", timeout=180)
