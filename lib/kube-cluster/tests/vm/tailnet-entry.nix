@@ -60,8 +60,12 @@ in
       base.nodes
       // {
         client = {pkgs, ...}: {
-          environment.systemPackages = [pkgs.curl];
+          environment.systemPackages = [pkgs.curl pkgs.tcpdump];
           environment.etc."service.json".text = service;
+        };
+        gate = {pkgs, ...}: {
+          imports = [base.nodes.gate];
+          environment.systemPackages = [pkgs.tcpdump];
         };
         alpha.imports = [base.nodes.alpha {environment.etc."tailnet/service.json".text = service;}];
       };
@@ -82,6 +86,19 @@ in
         client4 = client.succeed("ip -4 -o addr show eth1 | grep -oE '192[0-9.]+' | head -1").strip()
         client6 = client.succeed("ip -6 -o addr show eth1 | grep -oE '2001[0-9a-f:]+' | head -1").strip()
         client.succeed(f"ip route add ${vip4}/32 via {gate4}; ip -6 route add ${vip6}/128 via {gate6}")
+
+        def follow(address):
+            """Each packet of a few requests, at every step of the way."""
+            host = f"[{address}]" if ":" in address else address
+            watched = [gate, alpha, beta, gamma]
+            for machine in watched:
+                machine.succeed("nft reset counters table inet public-entry > /dev/null; rm -f /tmp/way; (timeout 12 tcpdump -lnvi any -s 160 'not udp and not port 22 and not port 6443 and not port 2379 and not port 2380 and (tcp or icmp or icmp6 or proto 4 or proto 41 or ip6 proto 4 or ip6 proto 41)' > /tmp/way 2>&1 &) ; sleep 1")
+            for _ in range(3):
+                print(client.execute(f"curl -sv -m 2 http://{host}/cgi-bin/ip 2>&1 | tail -3")[1])
+            for machine in watched:
+                machine.execute("sleep 6")
+                print(f"--- {machine.name}: the way of {address}\n{machine.execute(f'grep -aF -B1 {address} /tmp/way | cut -c1-230 | head -40; echo; echo dropped by the entry table:; nft list table inet public-entry | grep -E counter.*drop')[1]}")
+            print(gate.execute("nft list ruleset | grep -E 'counter packets [1-9].*drop'; nstat -asz | grep -vE ' 0 +0.0' | grep -iE 'drop|discard|InNoRoutes|RPFilter|invalid|InAddrErrors'")[1])
 
         def state():
             for machine, commands in [
@@ -116,6 +133,7 @@ in
                     print(f"{address}: {len(answers)} answers, {set(answers)}")
                     assert answers == [own] * 60, answers
                 except Exception:
+                    follow(address)
                     state()
                     raise
         print("TAILNET_ENTRY_OK")

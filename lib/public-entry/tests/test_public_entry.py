@@ -57,10 +57,6 @@ class PublicEntry(unittest.TestCase):
         commands = program.tunnel_commands(program.tunnels(NODE, "fd7a:115c:a1e0::7", [E1], held), held)
         self.assertEqual([c[1] for c in commands], ["del", "add", "set"] * 2)
 
-    def test_a_reply_device_has_room_for_the_ethernet_header(self):
-        wanted = program.tunnels(NODE, OWN, [E1])
-        self.assertEqual((wanted["pe0"][2], wanted["pr0"][2]), (1320, 1334))
-
     def test_an_entry_has_no_reply_device(self):
         self.assertEqual(set(program.tunnels(ENTRY, OWN, [E1, E2])), {"pe0"})
 

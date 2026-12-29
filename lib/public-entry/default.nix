@@ -84,7 +84,8 @@ in {
   inherit constants;
 
   tag = cluster: "tag:${cluster}-entry";
-  # A packet to a public address travels in one IPv6 header more
+  # A packet to a public address travels in one IPv6 header more. The pods
+  # stay 16 bytes below it, as on every link (`podMtu`, lib/kube-cluster).
   innerMtu = tailnetMtu: tailnetMtu - 40;
   frrHeader = ''
     frr defaults datacenter

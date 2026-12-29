@@ -28,6 +28,7 @@ in {
   }: {
     directRoutingDevice = link;
     mtu = fabric.podMtu mtu;
+    linkMtu = mtu;
     interfaces = [link];
     inherit insideRanges;
     asn = null;

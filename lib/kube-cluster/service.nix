@@ -2087,7 +2087,7 @@
             pools = publicBlocks;
             peerTags = [(publicEntry.tag instanceName)];
             ciliumAsn = dp.bgpBundle.asns.cilium;
-            tailnetMtu = transportProfile.mtu;
+            tailnetMtu = ownTransport.linkMtu;
           };
 
           clanServices.guards = {

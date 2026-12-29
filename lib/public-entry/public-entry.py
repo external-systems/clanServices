@@ -53,9 +53,7 @@ def tunnels(settings, own6, entries, held=()):
     """name -> (local, remote, mtu). The kernel gives a packet from an entry
     to the device that names it, so requests arrive there too. The names are
     fixed, for the filters that need them before a device exists: an entry
-    keeps its device, a new one takes a free name. A reply device's MTU is
-    14 more: Cilium's lookup counts the Ethernet header and drops full
-    packets."""
+    keeps its device, a new one takes a free name."""
     wanted = {settings["tunnel"]: (own6, "::", settings["mtu"])}
     if settings["role"] != "node":
         return wanted
@@ -69,7 +67,7 @@ def tunnels(settings, own6, entries, held=()):
             device[remote] = name
     free = [name for name in names if name not in device.values()]
     for entry in entries:
-        wanted[device.get(entry) or free.pop(0)] = (own6, entry, settings["mtu"] + 14)
+        wanted[device.get(entry) or free.pop(0)] = (own6, entry, settings["mtu"])
     return wanted
 
 
