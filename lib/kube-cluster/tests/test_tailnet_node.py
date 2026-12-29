@@ -87,6 +87,18 @@ class TailnetNode(unittest.TestCase):
         self.assertIn("flush set inet kube-test servers4\nadd element inet kube-test servers4 { 100.64.0.1, 100.64.0.9 }", rules)
         self.assertIn("members6 { fd7a:115c:a1e0::1, fd7a:115c:a1e0::8, fd7a:115c:a1e0::9 }", rules)
 
+    def test_scrapers_come_when_they_come(self):
+        self.answer("servers", machine(9), [machine(1)])
+        self.answer("members", machine(9), [machine(1)])
+        self.run_node()
+        self.assertNotIn("scrapers", self.calls[0][1])
+        self.settings["queries"]["scrapers"] = str(self.root / "scrapers.json")
+        self.run_node()
+        self.assertNotIn("scrapers", self.calls[-1][1])
+        self.answer("scrapers", machine(9), [machine(5)])
+        self.run_node()
+        self.assertIn("scrapers4 { 100.64.0.5, 100.64.0.9 }", self.calls[-1][1])
+
     def test_incomplete_answer_changes_nothing(self):
         self.answer("servers", machine(9), [machine(1)])
         self.assertEqual(self.run_node(), 0)

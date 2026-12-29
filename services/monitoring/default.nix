@@ -26,7 +26,10 @@
 # remote-write receiver. Prometheus's port is for Grafana and the owner.
 #
 # Every machine of the service holds a `routed-fabric` role: scrapes and
-# pushes travel over the fabric loopbacks only (§1 rule 1).
+# pushes travel over the fabric loopbacks only (§1 rule 1). Or the server
+# sets `tailnetAddress` and they travel over the clan's tailnet
+# (specs/tailnet-services.md §5b, D284): the targets and the clusters'
+# nodes are found by tag, so an elastic worker is watched with no deploy.
 #
 # The rule (D97): what Nix deploys is scraped; what GitOps deploys on
 # day 2 pushes (an agent in the cluster writes to the endpoint; the
@@ -83,6 +86,19 @@
   # A second listener on the fabric loopback's IPv6 address: the
   # Prometheus tools take `--web.listen-address` more than once.
   listenV6 = own: port: lib.optional ((own.ipv6 or null) != null) "--web.listen-address=${url own.ipv6 port}";
+  # The clan's tailnet (D284)
+  tailnetLink = "tailscale0";
+  tailnetRange = "100.64.0.0/10";
+  # tailscaled's WireGuard is in its own process: no link to read
+  tailnetExporters = removeAttrs exporters ["wireguard"];
+  tagsOf = instanceName: {
+    server = "tag:${instanceName}-server";
+    target = "tag:${instanceName}-target";
+  };
+  tailnetProgram = pkgs: name: settings: let
+    program = pkgs.writers.writePython3 "monitoring-tailnet" {flakeIgnore = ["E501"];} (builtins.readFile ./tailnet.py);
+  in
+    pkgs.writeShellScript name "exec ${program} ${pkgs.writeText "${name}.json" (builtins.toJSON settings)}";
 in {
   _class = "clan.service";
   manifest = {
@@ -98,7 +114,7 @@ in {
         # the routers among the targets: their CoreDNS and CoreRAD (G18)
         "router"
       ];
-      out = ["host_service"];
+      out = ["host_service" "tailnet"];
     };
   };
 
@@ -111,6 +127,21 @@ in {
           default = [];
           example = ["k3s"];
           description = "The cluster instances this server watches: it reads their nodes' metrics ports (tier A) and, with `kubeMetrics`, their kubelet and API metrics (tier B); their pods may push to it from namespaces labelled `clan.lol/to-remote-write=allow`.";
+        };
+        tailnetAddress = mkOption {
+          type = types.nullOr (types.submodule {
+            options = lib.genAttrs ["ipv4" "ipv6"] (family:
+              mkOption {
+                type = types.str;
+                description = "The server's ${family} address, one that nothing else in the clan uses.";
+              });
+          });
+          default = null;
+          example = {
+            ipv4 = "10.90.0.1";
+            ipv6 = "fd00:90::1";
+          };
+          description = "Watch over the clan's tailnet: the server announces these two addresses there and binds its listeners to them, and finds the targets and the nodes of `clusters` by their tags. Pods push to `ipv4` or `ipv6`. Every machine of the instance is a client of the clan's `headscale`. null: over the `routed-fabric` loopbacks.";
         };
         kubeMetrics = mkOption {
           type = types.bool;
@@ -200,7 +231,12 @@ in {
       mkExports,
       ...
     }: let
-      own = transportOf exports machine.name;
+      onTailnet = settings.tailnetAddress != null;
+      own =
+        if onTailnet
+        then settings.tailnetAddress
+        else transportOf exports machine.name;
+      tags = tagsOf instanceName;
       servers = builtins.attrNames (roles.server.machines or {});
       targets = builtins.attrNames (roles.target.machines or {});
       # the watched clusters' facts (one kube_cluster export per member;
@@ -224,18 +260,59 @@ in {
         ];
       }) (lib.sort builtins.lessThan (builtins.filter (name: clusterFacts ? ${name}) settings.clusters));
       sourceless = map (cluster: cluster.name) (builtins.filter (cluster: cluster.sources == []) pushClusters);
+      ownPrefixes = ["${own.ipv4}/32" "${own.ipv6}/128"];
       # the watched machines that are routers: their CoreDNS and CoreRAD
       # (G18)
-      routers = builtins.filter (name: builtins.any (value: (value.router or null) != null) (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == name && scope.serviceName == "router") exports))) targets;
+      routers = builtins.filter (name: !onTailnet && builtins.any (value: (value.router or null) != null) (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == name && scope.serviceName == "router") exports))) targets;
     in {
       exports = mkExports {
+        # who reaches whom on the tailnet; Headscale's policy refuses the rest
+        tailnet = lib.mkIf onTailnet {
+          tags = [tags.server];
+          grants = let
+            tcp = map (port: "tcp:${toString port}");
+            nodeTags = cluster: ["tag:${cluster}-server" "tag:${cluster}-worker"];
+          in
+            [
+              {
+                src = [tags.server];
+                dst = [tags.target];
+                ip = tcp (builtins.attrValues tailnetExporters);
+              }
+            ]
+            ++ lib.concatLists (lib.mapAttrsToList (cluster: facts: [
+                {
+                  src = [tags.server];
+                  dst = nodeTags cluster;
+                  ip = tcp (builtins.attrValues clusterPorts ++ lib.optional settings.kubeMetrics kubeletPort);
+                }
+                {
+                  src = [tags.server];
+                  dst = ["tag:${cluster}-server"];
+                  ip = tcp ([etcdPort] ++ lib.optional settings.kubeMetrics facts.apiPort);
+                }
+              ])
+              clusterFacts)
+            ++ map (cluster: {
+              src = cluster.sources;
+              dst = ownPrefixes;
+              ip = tcp [settings.push.port];
+            })
+            pushClusters;
+          routes = lib.genAttrs ownPrefixes (_: [tags.server]);
+        };
         host_service = {
           scrape = {
             inherit (settings) clusters kubeMetrics;
+            tag =
+              if onTailnet
+              then tags.server
+              else null;
             hostPorts = lib.sort builtins.lessThan (builtins.attrValues clusterPorts ++ [etcdPort]);
           };
           # R13: the push front, never Prometheus's port
           endpoints.remote-write = {
+            address = settings.tailnetAddress;
             inherit (settings.push) port;
             fromClusters = settings.clusters;
           };
@@ -257,6 +334,71 @@ in {
               labels = {instance = name;} // extraLabels;
             })
             hosts;
+        };
+        # D284: the machines of one group, found on the tailnet by tag; the
+        # job adds its port
+        found = group: "/run/monitoring-${instanceName}/${group}.json";
+        foundJob = job: port: group: labels: {
+          job_name = job;
+          file_sd_configs = [
+            {
+              files = [(found group)];
+              refresh_interval = "30s";
+            }
+          ];
+          relabel_configs =
+            [
+              {
+                source_labels = ["__address__"];
+                regex = "(.+)";
+                replacement = "$1:${toString port}";
+                target_label = "__address__";
+              }
+            ]
+            ++ lib.mapAttrsToList (label: value: {
+              target_label = label;
+              replacement = value;
+            })
+            labels;
+        };
+        groups =
+          {targets = [tags.target];}
+          // lib.concatMapAttrs (cluster: _: {
+            "${cluster}-nodes" = ["tag:${cluster}-server" "tag:${cluster}-worker"];
+            "${cluster}-servers" = ["tag:${cluster}-server"];
+          })
+          clusterFacts;
+        queryOf = group: "monitoring-${instanceName}-${group}";
+        findTargets = tailnetProgram pkgs "monitoring-${instanceName}-targets" {
+          server =
+            lib.mapAttrsToList (group: groupTags: {
+              query = "/run/tailnet-peers/${queryOf group}.json";
+              file = found group;
+              tags = groupTags;
+            })
+            groups;
+        };
+        # the server's own addresses: on a link of their own, announced
+        # beside whatever else this machine announces
+        addressLink = "monitoring0";
+        addAddress = pkgs.writeShellApplication {
+          name = "monitoring-address";
+          runtimeInputs = [pkgs.iproute2];
+          text = ''
+            ip link show ${addressLink} >/dev/null 2>&1 || ip link add ${addressLink} type dummy
+            ip address replace ${own.ipv4}/32 dev ${addressLink}
+            ip address replace ${own.ipv6}/128 dev ${addressLink} nodad
+            ip link set ${addressLink} up
+          '';
+        };
+        announce = pkgs.writeShellApplication {
+          name = "monitoring-announce";
+          runtimeInputs = [config.services.tailscale.package pkgs.jq];
+          text = ''
+            routes=$(tailscale debug prefs | jq -er '((.AdvertiseRoutes // []) + ${builtins.toJSON ownPrefixes}) | unique | join(",")')
+            # and the way back to the pods
+            tailscale set --advertise-routes="$routes" --accept-routes
+          '';
         };
         secrets = "monitoring-${instanceName}-grafana";
         # R13: the cluster label of everything one cluster pushes
@@ -336,15 +478,26 @@ in {
           key_file = (kubeFiles cluster)."client.key".path;
         };
         clusterJobs = cluster: facts: let
-          nodes = withFabric (builtins.attrNames facts.members);
-          serverNodes = builtins.filter (name: facts.members.${name}.server or false) nodes;
+          members = withFabric (builtins.attrNames facts.members);
+          nodes =
+            if onTailnet
+            then "${cluster}-nodes"
+            else members;
+          serverNodes =
+            if onTailnet
+            then "${cluster}-servers"
+            else builtins.filter (name: facts.members.${name}.server or false) members;
           labels = {inherit cluster;};
+          job =
+            if onTailnet
+            then foundJob
+            else staticJob;
         in
-          lib.mapAttrsToList (job: port: staticJob "${cluster}-${job}" port nodes labels) clusterPorts
-          ++ [(staticJob "${cluster}-etcd" etcdPort serverNodes labels)]
+          lib.mapAttrsToList (name: port: job "${cluster}-${name}" port nodes labels) clusterPorts
+          ++ [(job "${cluster}-etcd" etcdPort serverNodes labels)]
           ++ lib.optionals settings.kubeMetrics (
-            lib.mapAttrsToList (job: path:
-              staticJob "${cluster}-${job}" kubeletPort nodes labels
+            lib.mapAttrsToList (name: path:
+              job "${cluster}-${name}" kubeletPort nodes labels
               // {
                 scheme = "https";
                 metrics_path = path;
@@ -352,7 +505,7 @@ in {
               })
             kubeletPaths
             ++ [
-              (staticJob "${cluster}-apiserver" facts.apiPort serverNodes labels
+              (job "${cluster}-apiserver" facts.apiPort serverNodes labels
                 // {
                   scheme = "https";
                   tls_config = tlsOf cluster;
@@ -360,6 +513,7 @@ in {
             ]
           );
       in {
+        imports = [../../lib/tailnet-peers];
         config = lib.mkMerge [
           {
             assertions = [
@@ -373,7 +527,7 @@ in {
                 message = "monitoring/${instanceName}: an instance has exactly one server; it has ${toString (builtins.length servers)} (${lib.concatStringsSep ", " servers})";
               }
               {
-                assertion = lib.all (name: transportOf exports name != null) targets;
+                assertion = onTailnet || lib.all (name: transportOf exports name != null) targets;
                 message = "monitoring/${instanceName}: these targets hold no routed-fabric role: ${lib.concatStringsSep ", " (builtins.filter (name: transportOf exports name == null) targets)}. A machine outside the fabric is no target";
               }
               {
@@ -391,6 +545,67 @@ in {
               }
             ];
           }
+          (lib.mkIf onTailnet {
+            clanServices.tailnetPeers.queries =
+              lib.mapAttrs' (group: groupTags:
+                lib.nameValuePair (queryOf group) {
+                  tags = groupTags;
+                  details = true;
+                  run = findTargets;
+                  # a cluster on this machine never waits for its monitoring
+                  required = false;
+                })
+              groups;
+            systemd = {
+              tmpfiles.rules = ["d /run/monitoring-${instanceName} 0755 root root -"];
+              services = {
+                monitoring-address = {
+                  description = "The monitoring server's own addresses";
+                  wantedBy = ["multi-user.target"];
+                  before = ["prometheus.service" "alertmanager.service" "grafana.service" "nginx.service"];
+                  serviceConfig = {
+                    Type = "oneshot";
+                    RemainAfterExit = true;
+                    ExecStart = lib.getExe addAddress;
+                  };
+                };
+                # tailscaled-set writes the routes of the configuration:
+                # again after it
+                monitoring-announce = {
+                  description = "Announce the monitoring server's addresses on the tailnet";
+                  wantedBy = ["multi-user.target"];
+                  after = ["tailscaled.service" "tailscaled-set.service" "monitoring-address.service"];
+                  partOf = ["tailscaled-set.service"];
+                  serviceConfig = {
+                    Type = "oneshot";
+                    RemainAfterExit = true;
+                    ExecStart = lib.getExe announce;
+                    Restart = "on-failure";
+                    RestartSec = 5;
+                  };
+                };
+              };
+            };
+            # The pods' pushes, and Grafana for whom the policy lets in: it
+            # asks for a password. Prometheus and Alertmanager ask nobody,
+            # so they answer on this machine only.
+            networking.firewall.extraInputRules = lib.concatStrings (
+              lib.concatMap (cluster:
+                map (source: ''
+                  iifname "${tailnetLink}" ${
+                    if lib.hasInfix ":" source
+                    then "ip6 saddr ${source} ip6 daddr ${own.ipv6}"
+                    else "ip saddr ${source} ip daddr ${own.ipv4}"
+                  } tcp dport ${toString settings.push.port} accept
+                '')
+                cluster.sources)
+              pushClusters
+              ++ lib.optional settings.grafana.enable ''
+                iifname "${tailnetLink}" ip daddr ${own.ipv4} tcp dport 3000 accept
+                iifname "${tailnetLink}" ip6 daddr ${own.ipv6} tcp dport 3000 accept
+              ''
+            );
+          })
           (lib.mkIf (own != null) {
             clan.core.vars.generators =
               lib.optionalAttrs settings.grafana.enable {
@@ -468,7 +683,11 @@ in {
               # tier A: the targets' exporters and the clusters' host
               # ports; tier B: the kubelet and API metrics
               scrapeConfigs =
-                lib.mapAttrsToList (job: port: staticJob job port (withFabric targets) {}) exporters
+                (
+                  if onTailnet
+                  then lib.mapAttrsToList (job: port: foundJob job port "targets" {}) tailnetExporters
+                  else lib.mapAttrsToList (job: port: staticJob job port (withFabric targets) {}) exporters
+                )
                 # G18: a router's CoreDNS and CoreRAD, which the target
                 # role moves to the fabric loopback
                 ++ lib.optionals (routers != []) (lib.mapAttrsToList (job: port: staticJob job port (withFabric routers) {}) routerPorts)
@@ -649,13 +868,23 @@ in {
       roles,
       machine,
       exports,
+      mkExports,
       ...
     }: let
-      own = transportOf exports machine.name;
+      # D284: the server decides which network carries the scrapes
+      onTailnet = lib.any (server: (server.settings.tailnetAddress or null) != null) (lib.attrValues (roles.server.machines or {}));
+      tags = tagsOf instanceName;
+      own =
+        if onTailnet
+        then null
+        else transportOf exports machine.name;
+      listening = onTailnet || own != null;
       servers = builtins.filter (value: value != null) (map (transportOf exports) (builtins.attrNames (roles.server.machines or {})));
       links = lib.optionals (own != null) (builtins.attrNames (own.interfaces or {}));
       quoted = "{ ${lib.concatMapStringsSep ", " (name: ''"${name}"'') links} }";
     in {
+      exports = mkExports {tailnet = lib.mkIf onTailnet {tags = [tags.target];};};
+
       nixosModule = {
         config,
         options,
@@ -719,56 +948,87 @@ in {
             mv "$out.tmp" "$out"
           '';
         };
+        # the address the exporters bind, found at run time
+        # the server reads IPv4: on the tailnet that is the only listener
+        v6 = port: lib.optionals (!onTailnet) (listenV6 own port);
+        address =
+          if onTailnet
+          then "\${TAILNET_IPV4}"
+          else own.ipv4;
+        environment = "/run/monitoring-${instanceName}/address.env";
+        exporterUnits = map (name: "prometheus-${name}-exporter") (builtins.attrNames tailnetExporters);
+        table = "monitoring-${instanceName}";
+        query = "monitoring-${instanceName}-server";
+        findServer = tailnetProgram pkgs "monitoring-${instanceName}-server" {
+          target = {
+            query = "/run/tailnet-peers/${query}.json";
+            inherit environment table;
+            units = map (unit: "${unit}.service") exporterUnits;
+            nft = lib.getExe pkgs.nftables;
+            systemctl = "${config.systemd.package}/bin/systemctl";
+          };
+        };
+        frr = config.services.frr.bgpd.enable;
       in {
+        imports = [../../lib/tailnet-peers];
         # explicit `config`: its second half depends on the options the
         # machine has (a router's)
         config = lib.mkMerge [
           {
             assertions = [
               {
-                assertion = own != null;
+                assertion = listening;
                 message = "monitoring/${instanceName}: the target '${machine.name}' holds no routed-fabric role (specs/host-services.md §9.1)";
               }
             ];
 
-            services.prometheus.exporters = lib.mkIf (own != null) {
+            services.prometheus.exporters = lib.mkIf listening {
               node = {
                 enable = true;
-                listenAddress = own.ipv4;
+                listenAddress = address;
                 port = exporters.node;
                 # §9.7: the clan state probe's file
-                extraFlags = listenV6 own exporters.node ++ ["--collector.textfile.directory=${textfiles}"];
+                extraFlags = v6 exporters.node ++ ["--collector.textfile.directory=${textfiles}"];
               };
               # FRR's BGP and BFD state, through its vty socket (group
               # frrvty). No ospfd runs: its collector would log an error at
               # every scrape.
               frr = {
                 enable = true;
-                listenAddress = own.ipv4;
+                # Every target answers, so a silent one is a fault. Without
+                # FRR there is nothing to read, and no user of its own.
+                disabledCollectors = lib.mkIf (onTailnet && !frr) ["bgp" "bfd" "route" "status"];
+                user = lib.mkIf (onTailnet && !frr) "frr-exporter";
+                group = lib.mkIf (onTailnet && !frr) "frr-exporter";
+                listenAddress = address;
                 port = exporters.frr;
-                extraFlags = listenV6 own exporters.frr ++ ["--no-collector.ospf"];
+                extraFlags = v6 exporters.frr ++ ["--no-collector.ospf"];
               };
               # one series set per WireGuard peer: the last handshake and the
               # bytes (labels: the peer's public key and allowed IPs). It
               # binds one address: its IPv6 listener is a socket proxy below.
-              wireguard = {
+              wireguard = lib.mkIf (!onTailnet) {
                 enable = true;
-                listenAddress = own.ipv4;
+                listenAddress = address;
                 port = exporters.wireguard;
               };
               # services and timers only: every unit and state is about 2600
               # series (`[.]`, not `\.`: systemd reads escapes in ExecStart)
               systemd = {
                 enable = true;
-                listenAddress = own.ipv4;
+                listenAddress = address;
                 port = exporters.systemd;
-                extraFlags = listenV6 own exporters.systemd ++ ["--systemd.collector.unit-include=.+[.](service|timer)"];
+                extraFlags = v6 exporters.systemd ++ ["--systemd.collector.unit-include=.+[.](service|timer)"];
               };
             };
-            systemd = lib.mkIf (own != null) {
+            systemd = lib.mkIf listening {
               tmpfiles.rules = ["d ${textfiles} 0755 root root -"];
               services =
-                lib.genAttrs (map (name: "prometheus-${name}-exporter") (builtins.attrNames exporters)) (_: {after = ["ifstate.service"];})
+                lib.genAttrs (map (name: "prometheus-${name}-exporter") (builtins.attrNames (
+                  if onTailnet
+                  then {}
+                  else exporters
+                ))) (_: {after = ["ifstate.service"];})
                 // {
                   monitoring-clan-probe = {
                     description = "The clan state for the alert rules, as node exporter text (specs/host-services.md §9.7)";
@@ -778,7 +1038,7 @@ in {
                     };
                   };
                 }
-                // lib.optionalAttrs ((own.ipv6 or null) != null) {
+                // lib.optionalAttrs (own != null && (own.ipv6 or null) != null) {
                   monitoring-wireguard-v6 = {
                     description = "The WireGuard exporter on the fabric loopback's IPv6 address";
                     requires = ["monitoring-wireguard-v6.socket"];
@@ -796,7 +1056,7 @@ in {
                   OnUnitActiveSec = "30s";
                 };
               };
-              sockets = lib.optionalAttrs ((own.ipv6 or null) != null) {
+              sockets = lib.optionalAttrs (own != null && (own.ipv6 or null) != null) {
                 monitoring-wireguard-v6 = {
                   wantedBy = ["sockets.target"];
                   listenStreams = [(url own.ipv6 exporters.wireguard)];
@@ -815,6 +1075,57 @@ in {
               servers
             );
           }
+          # D284: the firewall lets the tailnet in, and this table only the
+          # servers. Its sets are empty until the first answer.
+          (lib.mkIf onTailnet {
+            clanServices.tailnetPeers.queries.${query} = {
+              tags = [tags.server];
+              required = false;
+              run = findServer;
+            };
+            networking = {
+              nftables = {
+                enable = true;
+                tables.${table} = {
+                  family = "inet";
+                  content = ''
+                    set servers4 { type ipv4_addr; flags dynamic; }
+                    set servers6 { type ipv6_addr; flags dynamic; }
+                    chain input {
+                      type filter hook input priority filter - 10; policy accept;
+                      iifname "lo" accept
+                      iifname "${tailnetLink}" ip saddr @servers4 accept
+                      iifname "${tailnetLink}" ip6 saddr @servers6 accept
+                      tcp dport { ${lib.concatMapStringsSep ", " toString (builtins.attrValues tailnetExporters)} } counter drop
+                    }
+                  '';
+                };
+              };
+              firewall.extraInputRules = ''
+                iifname "${tailnetLink}" ip saddr ${tailnetRange} tcp dport { ${lib.concatMapStringsSep ", " toString (builtins.attrValues tailnetExporters)} } accept
+              '';
+            };
+            systemd = {
+              tmpfiles.rules = ["d /run/monitoring-${instanceName} 0755 root root -"];
+              services =
+                lib.genAttrs exporterUnits (_: {
+                  after = ["tailnet-peers.service"];
+                  # until the machine has its address
+                  startLimitIntervalSec = 0;
+                  serviceConfig = {
+                    EnvironmentFile = environment;
+                    RestartSec = 5;
+                  };
+                })
+                // {
+                  # a load makes the table anew, with empty sets
+                  nftables.serviceConfig = {
+                    ExecStartPost = lib.mkAfter ["-${findServer}"];
+                    ExecReload = lib.mkAfter ["${findServer}"];
+                  };
+                };
+            };
+          })
           # G18: on a router the metrics listeners bind the fabric
           # loopback (IPv4: the server scrapes IPv4)
           (lib.optionalAttrs (options ? clanServices.gateway.router.metricsAddress && own != null) {

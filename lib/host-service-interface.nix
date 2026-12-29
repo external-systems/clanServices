@@ -19,6 +19,12 @@ in {
         default = [];
         description = "The cluster instances this machine scrapes.";
       };
+      tag = mkOption {
+        type = types.nullOr (types.strMatching "tag:[a-z][a-z0-9-]*");
+        default = null;
+        example = "tag:monitoring-server";
+        description = "The tag this machine carries on the clan's tailnet: a cluster there knows its scrapers by it. null: the machine is known by its fabric address.";
+      };
       hostPorts = mkOption {
         type = types.listOf types.port;
         default = [];
@@ -42,6 +48,17 @@ in {
             type = types.enum ["tcp" "udp"];
             default = "tcp";
             description = "The port's protocol: the firewall rows (node and fabric) and the cluster's egress guard open and close this protocol only.";
+          };
+          address = mkOption {
+            type = types.nullOr (types.submodule {
+              options = lib.genAttrs ["ipv4" "ipv6"] (family:
+                mkOption {
+                  type = types.str;
+                  description = "The ${family} address.";
+                });
+            });
+            default = null;
+            description = "The addresses it listens on, when it is no fabric member: the machine announces them on the clan's tailnet. null: its fabric addresses.";
           };
           fromClusters = mkOption {
             type = types.listOf types.str;

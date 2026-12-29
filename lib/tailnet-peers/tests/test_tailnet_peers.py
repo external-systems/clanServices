@@ -25,6 +25,12 @@ class Answer(unittest.TestCase):
         self.assertEqual(ends(found), [2, 4])
         self.assertEqual(found["self"], {"ipv4": "100.64.0.1", "ipv6": "fd7a:115c:a1e0::1"})
 
+    def test_details(self):
+        peer = {**node(2, "tag:b", "tag:a"), "DNSName": "beta.tail.test."}
+        found = t.answer(status(peer, node(3, "tag:a")), ["tag:a"], details=True)
+        self.assertEqual([(p["name"], p["tags"]) for p in found["peers"]], [("beta", ["tag:a", "tag:b"]), (None, ["tag:a"])])
+        self.assertEqual(found["self"]["tags"], ["tag:c-worker"])
+
     def test_nothing_known(self):
         for state in ["NeedsLogin", "Stopped", "NoState", "Starting"]:
             self.assertIsNone(t.answer(status(node(2, "tag:a"), state=state), ["tag:a"]))

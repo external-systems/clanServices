@@ -18,6 +18,8 @@ in {
     clusterName,
     # the cluster's member names
     members,
+    # it runs on the clan's tailnet: a scraper is known by its tag
+    onTailnet ? false,
   }: let
     addressOf = name: let
       found = builtins.filter (value: (value.node_transport or null) != null && (value.node_transport.ipv4 or null) != null) (exportsOf clanLib exports name);
@@ -40,6 +42,7 @@ in {
         inherit (entry) machine;
         inherit (entry.host_service.scrape) hostPorts;
         kubeMetrics = entry.host_service.scrape.kubeMetrics or false;
+        tag = entry.host_service.scrape.tag or null;
         address = addressOf entry.machine;
       }) (
         builtins.filter (entry: lib.elem clusterName entry.host_service.scrape.clusters && (entry.host_service.scrape.hostPorts != [] || (entry.host_service.scrape.kubeMetrics or false)))
@@ -53,17 +56,32 @@ in {
             inherit (entry) machine;
             inherit (endpoint) port;
             protocol = endpoint.protocol or "tcp";
-            address = addressOf entry.machine;
+            address =
+              if (endpoint.address or null) != null
+              then endpoint.address
+              else addressOf entry.machine;
             onNode = lib.elem entry.machine members;
           }) (lib.filterAttrs (_: endpoint: lib.elem clusterName endpoint.fromClusters) entry.host_service.endpoints)
       )
       hostServices;
   in {
     inherit scrapers endpoints;
-    # messages: an export from a machine with no fabric role (§1 rule 1)
+    # messages: an export from a machine the cluster's network does not
+    # know (§1 rule 1)
     withoutFabric =
-      map (scraper: "'${scraper.machine}' scrapes ${clusterName} and holds no routed-fabric role") (builtins.filter (scraper: scraper.address == null) scrapers)
-      ++ map (endpoint: "'${endpoint.machine}' offers '${endpoint.name}' to ${clusterName} and holds no routed-fabric role") (builtins.filter (endpoint: endpoint.address == null) endpoints);
+      map (scraper:
+        if onTailnet
+        then "'${scraper.machine}' scrapes ${clusterName}, which runs on the tailnet, and names no tag"
+        else "'${scraper.machine}' scrapes ${clusterName} and holds no routed-fabric role") (builtins.filter (scraper:
+          if onTailnet
+          then scraper.tag == null
+          else scraper.address == null)
+        scrapers)
+      ++ map (endpoint: "'${endpoint.machine}' offers '${endpoint.name}' to ${clusterName} and ${
+        if onTailnet
+        then "declares no address"
+        else "holds no routed-fabric role"
+      }") (builtins.filter (endpoint: endpoint.address == null) endpoints);
     # messages: two endpoints of one machine on one port, or two of one name
     duplicates = let
       keys = map (endpoint: "${endpoint.machine}:${endpoint.protocol}/${toString endpoint.port}") endpoints;

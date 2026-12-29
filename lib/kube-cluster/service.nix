@@ -819,11 +819,13 @@
       # input rules and, on a site, Cilium's host policy.
       firewallRows = let
         nonNull = lib.filter (x: x != null);
+        scrapedPorts = lib.optionals onTailnet (lib.unique (lib.concatMap (scraper: scraper.hostPorts) hostServices.scrapers));
       in
         kube.render.firewallMatrix {
           inherit isServer kubeapiPort supervisorPort beaconPort;
           inherit (distro) supervisor;
           inherit (settings.firewall) kubeletFromPods;
+          metricsFromScrapers = onTailnet && lib.any (scraper: scraper.kubeMetrics) hostServices.scrapers;
           # DP-K20: a scraper reads the declared node ports;
           # DP-K24: pods reach a host service of THIS node
           hostServiceRows =
@@ -833,7 +835,13 @@
               name = "scrape-${scraper.machine}";
               ports = lib.unique (scraper.hostPorts ++ lib.optionals scraper.kubeMetrics ([10250] ++ lib.optional isServer kubeapiPort));
               from = ["scraper-${scraper.machine}"];
-            }) (builtins.filter (scraper: scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
+            }) (builtins.filter (scraper: !onTailnet && scraper.address != null && scraper.machine != machine.name) hostServices.scrapers)
+            # on the tailnet a scraper is its tag
+            ++ lib.optional (scrapedPorts != []) {
+              name = "scrape";
+              ports = scrapedPorts;
+              from = ["scrapers"];
+            }
             ++ map (endpoint: {
               name = "host-service-${endpoint.name}";
               ports = [endpoint.port];
@@ -884,6 +892,7 @@
         {
           members = addrs roleMembers;
           servers = addrs serverMembers;
+          scrapers = addrs [];
           ingressEntries = {
             v4 = lib.unique (lib.concatMap (i: i.addresses.v4) apiUsers);
             v6 = lib.unique (lib.concatMap (i: i.addresses.v6) apiUsers);
@@ -1171,6 +1180,7 @@
         inherit clanLib exports;
         clusterName = instanceName;
         members = builtins.attrNames allMembers;
+        inherit onTailnet;
       };
       guardPolicies = kube.render.mkGuardPolicies {
         inherit manifestLabels offLimits;
@@ -2420,6 +2430,7 @@
               {api = kubeapiPort;}
               // lib.optionalAttrs distro.supervisor {supervisor = supervisorPort;};
             tags = tailnetTags;
+            scraperTags = lib.unique (map (scraper: scraper.tag) (builtins.filter (scraper: scraper.tag != null) hostServices.scrapers));
           }
         ))
 
