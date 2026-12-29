@@ -60,6 +60,26 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
+    # Its guards under attack (§8).
+    k3s-tailnet-hostile = {
+      imports = [(import ./tests/vm/tailnet-hostile.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # Three servers, the third added later, the first lost.
+    k3s-tailnet-ha = {
+      imports = [(import ./tests/vm/tailnet-ha.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
     # A cluster on a `lan` site (specs/site.md §9): three nodes on one
     # dual-stack LAN, pods routed natively between them with no tunnel,
     # no fabric and no routing daemon; a machine of the LAN that is no
