@@ -62,6 +62,7 @@
       inherit exportInterfaces;
       inherit machines;
       modules = {
+        cluster-stub = ./cluster-stub.nix;
         headscale = module;
         ingress = ingressModule;
       };
@@ -75,6 +76,7 @@
       inherit exportInterfaces;
       inherit machines;
       modules = {
+        cluster-stub = ./cluster-stub.nix;
         headscale = module;
         ingress = ingressModule;
       };
@@ -320,6 +322,139 @@ in {
       stun4 = true;
       noIptables = true;
       noWarning = true;
+    };
+  };
+
+  # what the clan's services ask of the tailnet (D266): their tags are on
+  # their machines, reach what the grants name, and nobody owns them
+  test_exportedPolicy = let
+    fleet = fleetWith (machines // {worker.nixpkgs.hostPlatform = "x86_64-linux";}) (lib.recursiveUpdate instances {
+      prod = {
+        module = {
+          name = "cluster-stub";
+          input = "self";
+        };
+        roles = {
+          server.machines.hs = {};
+          worker.machines = {
+            worker = {};
+            laptop = {};
+          };
+        };
+      };
+      tailnet.roles.client.machines.worker = {};
+    });
+    p = builtins.fromJSON fleet.hs.config.environment.etc."headscale/tailnet-policy.json".text;
+    vars = name: lib.filterAttrs (n: _: lib.hasPrefix "headscale-" n) fleet.${name}.config.clan.core.vars.generators;
+    command = lib.findFirst (package: lib.getName package == "headscale-tailnet-key") null fleet.hs.config.environment.systemPackages;
+  in {
+    expr = {
+      inherit (p) grants;
+      full = (lib.head p.acls).src;
+      owners = lib.getAttrs ["tag:prod-server" "tag:prod-worker" "tag:cache"] p.tagOwners;
+      route = p.autoApprovers.routes."10.42.0.0/16";
+      routerKeeps = p.autoApprovers.routes."fd00:100::/56";
+      # a tagged machine has a key of its own, the others share one
+      worker = lib.mapAttrs (_: g: g.share) (vars "worker");
+      router = lib.mapAttrs (_: g: g.share) (vars "router");
+      server = lib.hasInfix "auth keys create tag:cache,tag:prod-server --expiry 1h" fleet.hs.config.systemd.services.headscale-tailnet-self-key.script;
+      command = map (text: lib.hasInfix text command.text) ["worker) tags=tag:prod-worker ;;" "laptop) tags=tag:prod-worker ;;" "router)"];
+    };
+    expected = {
+      grants = [
+        {
+          src = ["tag:prod-worker"];
+          dst = ["tag:prod-server"];
+          ip = ["tcp:6443"];
+        }
+      ];
+      full = ["tailnet@" "home@" "tag:cache"];
+      owners = {
+        "tag:prod-server" = [];
+        "tag:prod-worker" = [];
+        "tag:cache" = ["tailnet@"];
+      };
+      route = ["tag:prod-worker"];
+      routerKeeps = ["tailnet@" "tag:cache"];
+      worker.headscale-tailnet-machine-authkey = false;
+      router.headscale-tailnet-authkey = true;
+      server = true;
+      command = [true true false];
+    };
+  };
+
+  # a power cut takes back nothing (D269)
+  test_durable = {
+    expr = {
+      log = hsSettings.database.sqlite.write_ahead_log;
+      keys = lib.any (lib.hasInfix "sync -f /var/lib/headscale") (cfg "hs").systemd.services.headscale.serviceConfig.ExecStartPost;
+    };
+    expected = {
+      log = false;
+      keys = true;
+    };
+  };
+
+  test_mtu = {
+    expr = {
+      default = (cfg "laptop").systemd.services.tailscaled.environment.TS_DEBUG_MTU;
+      set = (variant {tailnet.roles.client.machines.laptop.settings.mtu = 1280;}).laptop.config.systemd.services.tailscaled.environment.TS_DEBUG_MTU;
+      queue = lib.hasInfix "KERNEL==\"tailscale0\", ATTR{tx_queue_len}=\"10000\"" (cfg "laptop").services.udev.extraRules;
+    };
+    expected = {
+      default = "1360";
+      set = "1280";
+      queue = true;
+    };
+  };
+
+  # relays (D267): each is a region of its own beside Headscale's
+  test_relays = let
+    with' = relays: variant {tailnet.roles.relay.machines = relays;};
+    relay = region: {
+      settings = {
+        hostname = "relay-${toString region}.example.org";
+        inherit region;
+      };
+    };
+    two = with' {
+      laptop = relay 900;
+      router = relay 901;
+    };
+    has = text: config: lib.any (lib.hasInfix text) (failed config);
+    s = two.hs.config.services.headscale.settings.derp;
+  in {
+    expr = {
+      # Headscale's own relay runs only while there is no other
+      own = map (derp: derp.server.enabled) [hsSettings.derp s];
+      stunPort = map (config: lib.elem 3478 config.networking.firewall.allowedUDPPorts) [(cfg "hs") two.hs.config];
+      inMap = s.server.add_region_to_map;
+      files = lib.length s.paths;
+      alone = hsSettings.derp.paths;
+      verified = lib.hasInfix "-verify-client-url=https://hs.infra.example.org/verify" two.laptop.config.systemd.services.headscale-tailnet-relay.serviceConfig.ExecStart;
+      ports = lib.elem 443 two.laptop.config.networking.firewall.allowedTCPPorts && lib.elem 3478 two.laptop.config.networking.firewall.allowedUDPPorts;
+      clean = lib.filter (lib.hasPrefix "headscale/") (failed two.hs.config ++ failed two.laptop.config);
+      sameRegion =
+        has "have the same `region`"
+        (with' {
+          laptop = relay 900;
+          router = relay 900;
+        }).hs.config;
+      onServer = has "a relay is another machine" (with' {hs = relay 900;}).hs.config;
+      portWithAcme = has "is checked on port 443" (with' {laptop = lib.recursiveUpdate (relay 900) {settings.port = 8443;};}).laptop.config;
+    };
+    expected = {
+      own = [true false];
+      stunPort = [true false];
+      inMap = false;
+      files = 1;
+      alone = [];
+      verified = true;
+      ports = true;
+      clean = [];
+      sameRegion = true;
+      onServer = true;
+      portWithAcme = true;
     };
   };
 

@@ -20,4 +20,5 @@
   private_network = ./private-network-interface.nix;
   router = ../services/router/router-interface.nix;
   site_gateway = ./site-gateway-interface.nix;
+  tailnet = ./tailnet-interface.nix;
 }

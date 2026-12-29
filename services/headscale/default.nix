@@ -24,6 +24,11 @@
     v4 = "100.64.0.0/10";
     v6 = "fd7a:115c:a1e0::/48";
   };
+  # What the clan's services ask of the tailnet (lib/tailnet-interface.nix).
+  asked = exports: lib.filter (value: value != null) (map (value: value.tailnet or null) (lib.attrValues (clanLib.selectExports (_: true) exports)));
+  askedTagsOf = exports: machineName:
+    lib.unique (lib.concatMap (value: value.tailnet.tags or [])
+      (lib.attrValues (clanLib.selectExports (scope: scope.machineName == machineName) exports)));
   hostOf = url: let
     m = builtins.match "https?://([^/:]+).*" url;
   in
@@ -39,7 +44,7 @@ in {
     categories = ["Network"];
     constraints.roles.server.maxMachines = 1;
     exports = {
-      inputs = ["ingress" "netif" "node_transport" "private_network"];
+      inputs = ["ingress" "netif" "node_transport" "private_network" "tailnet"];
       out = ["networking" "peer" "ingress_backend" "private_network"];
     };
   };
@@ -178,9 +183,9 @@ in {
         };
         derp = {
           enable = mkOption {
-            type = types.bool;
-            default = true;
-            description = "Run Headscale's own DERP relay and STUN.";
+            type = types.nullOr types.bool;
+            default = null;
+            description = "Run Headscale's own DERP relay and STUN. null: only while the instance has no `relay`. A client that sits on this relay is out of reach for one that reboots while this machine is down.";
           };
           stunPort = mkOption {
             type = types.port;
@@ -301,9 +306,20 @@ in {
         routes = lib.unique (lib.concatMap (m: m.settings.advertiseRoutes or []) clients);
         # the tags of the instance's clients; a restricted tag (CI's
         # among them) never gets the full reach
-        clientTags = lib.filter (t: t != settings.ci.tag && !(settings.restrictedTags ? ${t})) (lib.unique (lib.concatMap (m: m.settings.tags or []) clients));
+        clientTags = lib.filter (t: t != settings.ci.tag && !(settings.restrictedTags ? ${t}) && !(lib.elem t exportedTags)) (lib.unique (lib.concatMap (m: m.settings.tags or []) clients));
         # tag:<name>:<port> -> tag:<name>
         reachTags = dsts: map (d: lib.concatStringsSep ":" (lib.take 2 (lib.splitString ":" d))) dsts;
+        # Tags the clan's services gave their machines: each reaches what
+        # the services' grants name, and nobody owns them, so no node can
+        # take one.
+        exported = asked exports;
+        grants = lib.unique (map (grant: {inherit (grant) src dst ip;}) (lib.concatMap (value: value.grants) exported));
+        exportedRoutes = lib.zipAttrsWith (_: lists: lib.unique (lib.concatLists lists)) (map (value: value.routes) exported);
+        exportedTags = lib.unique (lib.concatMap (value:
+            value.tags
+            ++ lib.concatLists (lib.attrValues value.routes)
+            ++ lib.filter (lib.hasPrefix "tag:") (lib.concatMap (grant: grant.src ++ grant.dst) value.grants))
+          exported);
         # the CI tag and the restricted tags: each reaches its list only
         restricted =
           lib.optionalAttrs settings.ci.enable {${settings.ci.tag}.reach = settings.ci.reach;}
@@ -329,13 +345,26 @@ in {
                   src = [t];
                   dst = r.reach;
                 }) (lib.filterAttrs (_: r: r.reach != []) restricted);
+              # A node keeps the last network map on its disk, so it comes
+              # back from a reboot while Headscale is down (D268).
+              nodeAttrs = [
+                {
+                  target = ["*"];
+                  attr = ["cache-network-maps"];
+                }
+              ];
             }
-            // lib.optionalAttrs (tags != []) {
-              tagOwners = lib.genAttrs tags (_: ["${instanceName}@"]);
+            // lib.optionalAttrs (grants != []) {inherit grants;}
+            // lib.optionalAttrs (tags != [] || exportedTags != []) {
+              tagOwners = lib.genAttrs tags (_: ["${instanceName}@"]) // lib.genAttrs exportedTags (_: []);
             }
-            // lib.optionalAttrs (routes != []) {
-              autoApprovers.routes = lib.genAttrs routes (_: ["${instanceName}@"] ++ clientTags);
+            // lib.optionalAttrs (routes != [] || exportedRoutes != {}) {
+              autoApprovers.routes = lib.zipAttrsWith (_: lists: lib.unique (lib.concatLists lists)) [
+                (lib.genAttrs routes (_: ["${instanceName}@"] ++ clientTags))
+                exportedRoutes
+              ];
             };
+        taggedClients = lib.filterAttrs (_: own: own != []) (lib.mapAttrs (name: m: lib.unique ((m.settings.tags or []) ++ askedTagsOf exports name)) (roles.client.machines or {}));
         # in the store: `headscale check policy` runs while the system builds
         policyFile = pkgs.writeText "headscale-${instanceName}-policy.json" (builtins.toJSON policy);
         viaNginx = settings.tls.mode == "nginx";
@@ -343,8 +372,33 @@ in {
         # On another machine than its entry, STUN needs a name of its own
         # in the relay map: the region is written here, with one node for
         # the relay (through the proxy) and one for STUN (direct).
-        apart = otherEntries != [] && settings.derp.enable;
-        relayMap.Regions."999" = {
+        relays = lib.mapAttrs (_: m: m.settings) (roles.relay.machines or {});
+        # Off beside other relays: a node's saved map names the relay each
+        # peer sits on, and this one goes down with Headscale (D268).
+        ownRelay =
+          if settings.derp.enable == null
+          then relays == {}
+          else settings.derp.enable;
+        apart = otherEntries != [] && ownRelay;
+        relayMap.Regions =
+          lib.optionalAttrs apart {"999" = ownRegion;}
+          // lib.mapAttrs' (name: relay:
+            lib.nameValuePair (toString relay.region) {
+              RegionID = relay.region;
+              RegionCode = name;
+              RegionName = name;
+              Nodes = [
+                {
+                  Name = "${toString relay.region}a";
+                  RegionID = relay.region;
+                  HostName = relay.hostname;
+                  DERPPort = relay.port;
+                  STUNPort = relay.stunPort;
+                }
+              ];
+            })
+          relays;
+        ownRegion = {
           RegionID = 999;
           RegionCode = instanceName;
           RegionName = "${instanceName} (Headscale)";
@@ -395,7 +449,7 @@ in {
               burst = lim.tcpBurst;
             }
           ]
-          ++ lib.optional settings.derp.enable {
+          ++ lib.optional ownRelay {
             id = "s";
             proto = "udp";
             port = settings.derp.stunPort;
@@ -495,6 +549,10 @@ in {
             message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"ingress\" needs exactly one of tls.ingress.instance and tls.ingress.tag";
           }
           {
+            assertion = lib.allUnique (map (relay: relay.region) (lib.attrValues relays));
+            message = "headscale/${instanceName}: two relays have the same `region`: each relay is a region of its own";
+          }
+          {
             assertion = otherEntries == [] || proxies != [];
             message = "headscale/${instanceName}: machine '${machine.name}': no address of the entry machines ${lib.concatStringsSep ", " otherEntries} is known, so their forwarded client addresses cannot be believed: put them in a `site` with this machine";
           }
@@ -524,6 +582,10 @@ in {
                 then "127.0.0.1:${toString listenPort}"
                 else "[::]:${toString listenPort}";
               metrics_listen_addr = "127.0.0.1:9090";
+              # A write is on the disk before it counts. With the log
+              # (Headscale's default) a power cut takes back the last
+              # writes: machines that had joined are strangers again.
+              database.sqlite.write_ahead_log = false;
               prefixes = defaultPrefixes;
               policy = {
                 mode = "file";
@@ -539,7 +601,7 @@ in {
               node.ephemeral.inactivity_timeout = settings.ephemeralTimeout;
               derp = {
                 server = {
-                  enabled = settings.derp.enable;
+                  enabled = ownRelay;
                   region_id = 999;
                   region_code = instanceName;
                   region_name = "${instanceName} (Headscale)";
@@ -572,9 +634,9 @@ in {
                   else "${address}/32")
                 proxies;
             })
-            (lib.mkIf apart {
+            (lib.mkIf (relayMap.Regions != {}) {
               derp = {
-                server.add_region_to_map = false;
+                server.add_region_to_map = ownRelay && !apart;
                 paths = ["${pkgs.writeText "headscale-${instanceName}-derp.json" (builtins.toJSON relayMap)}"];
               };
             })
@@ -607,6 +669,11 @@ in {
         };
 
         # The instance's users exist before anyone logs in.
+        # Headscale writes its private key at the first start and does not
+        # sync it: a power cut soon after leaves an empty file, and a
+        # server that refuses to start.
+        systemd.services.headscale.serviceConfig.ExecStartPost = ["${lib.getExe' pkgs.coreutils "sync"} -f /var/lib/headscale"];
+
         systemd.services."headscale-${instanceName}-users" = {
           description = "Headscale users of the ${instanceName} instance";
           wantedBy = ["multi-user.target"];
@@ -630,6 +697,28 @@ in {
 
         # readable as text by the eval tests and by an admin
         environment.etc."headscale/${instanceName}-policy.json".text = builtins.toJSON policy;
+
+        # The first key of a machine that carries tags: used once, and with
+        # the tags of the inventory, so nobody types them.
+        environment.systemPackages = lib.mkIf (taggedClients != {}) [
+          (pkgs.writeShellApplication {
+            name = "headscale-${instanceName}-key";
+            runtimeInputs = [config.services.headscale.package];
+            text = ''
+              case "''${1:-}" in
+              ${lib.concatStrings (lib.mapAttrsToList (name: own: ''
+                  ${lib.escapeShellArg name}) tags=${lib.escapeShellArg (lib.concatStringsSep "," own)} ;;
+                '')
+                taggedClients)}
+              *)
+                echo "usage: headscale-${instanceName}-key <machine>, for a client that carries tags" >&2
+                exit 1
+                ;;
+              esac
+              headscale auth keys create "$tags" --expiry 168h
+            '';
+          })
+        ];
 
         # What a backup must hold (R3-6): the database, with every node's
         # address, and the keys clients know this server by. A backup
@@ -666,7 +755,7 @@ in {
           {
             firewall = {
               allowedTCPPorts = lib.optional (!viaIngress) settings.port ++ lib.optional viaNginx 80;
-              allowedUDPPorts = lib.optional settings.derp.enable settings.derp.stunPort;
+              allowedUDPPorts = lib.optional ownRelay settings.derp.stunPort;
               extraCommands = lib.mkIf (lim.enable && !config.networking.nftables.enable) iptCommands;
             };
             nftables.tables."headscale-${instanceName}" = lib.mkIf (lim.enable && config.networking.nftables.enable) {
@@ -675,6 +764,152 @@ in {
             };
           }
         ];
+      };
+    };
+  };
+
+  roles.relay = {
+    description = "Carries traffic between tailnet machines that find no direct path (DERP and STUN)";
+    interface = {lib, ...}: let
+      inherit (lib) mkOption types;
+    in {
+      options = {
+        hostname = mkOption {
+          type = types.strMatching "[a-z0-9.-]+";
+          example = "relay-0.infra.example.org";
+          description = "The name clients dial, with a certificate for it. Its DNS records point straight at this machine.";
+        };
+        region = mkOption {
+          type = types.ints.between 900 998;
+          example = 900;
+          description = "The relay's number in the relay map, one of its own per relay. 999 is Headscale's own relay.";
+        };
+        port = mkOption {
+          type = types.port;
+          default = 443;
+          description = "The relay's TCP port (TLS, both families).";
+        };
+        stunPort = mkOption {
+          type = types.port;
+          default = 3478;
+          description = "STUN port (UDP).";
+        };
+        tls = {
+          mode = mkOption {
+            type = types.enum ["letsencrypt" "files"];
+            default = "letsencrypt";
+            description = "letsencrypt: the relay's own ACME client, checked on `port`, which must be 443. files: `certFile` and `keyFile`.";
+          };
+          certFile = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "files: the certificate chain (PEM).";
+          };
+          keyFile = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "files: the private key (PEM).";
+          };
+        };
+      };
+    };
+
+    perInstance = {
+      instanceName,
+      settings,
+      machine,
+      roles,
+      ...
+    }: {
+      nixosModule = {
+        lib,
+        pkgs,
+        ...
+      }: let
+        files = settings.tls.mode == "files";
+        servers = lib.attrValues (roles.server.machines or {});
+        unit = "headscale-${instanceName}-relay";
+      in {
+        assertions = [
+          {
+            assertion = servers != [];
+            message = "headscale/${instanceName}: relay '${machine.name}' has no server in the instance";
+          }
+          {
+            assertion = files || settings.port == 443;
+            message = "headscale/${instanceName}: relay '${machine.name}': tls.mode = \"letsencrypt\" is checked on port 443; leave `port` at 443 or give files";
+          }
+          {
+            assertion = !files || (settings.tls.certFile != null && settings.tls.keyFile != null);
+            message = "headscale/${instanceName}: relay '${machine.name}': tls.mode = \"files\" needs tls.certFile and tls.keyFile";
+          }
+          {
+            assertion = !(roles.server.machines ? ${machine.name});
+            message = "headscale/${instanceName}: '${machine.name}' is the server; a relay is another machine, so that it outlives this one";
+          }
+        ];
+
+        systemd.services.${unit} = {
+          description = "Tailscale relay (DERP and STUN) of ${instanceName}";
+          wantedBy = ["multi-user.target"];
+          wants = ["network-online.target"];
+          after = ["network-online.target"];
+          # derper wants <hostname>.crt and .key in one directory
+          preStart = lib.mkIf files ''
+            install -m 0400 "$CREDENTIALS_DIRECTORY/cert" "$RUNTIME_DIRECTORY/${settings.hostname}.crt"
+            install -m 0400 "$CREDENTIALS_DIRECTORY/key" "$RUNTIME_DIRECTORY/${settings.hostname}.key"
+          '';
+          serviceConfig = {
+            ExecStart = lib.concatStringsSep " " [
+              (lib.getExe' pkgs.tailscale.derper "derper")
+              "-a=:${toString settings.port}"
+              "-http-port=-1"
+              "-hostname=${settings.hostname}"
+              "-c=/var/lib/${unit}/derper.key"
+              "-stun-port=${toString settings.stunPort}"
+              (
+                if files
+                then "-certmode=manual -certdir=/run/${unit}"
+                else "-certmode=letsencrypt -certdir=/var/lib/${unit}/certs"
+              )
+              # only machines of this tailnet; while Headscale is down the
+              # relay lets everyone in, so that it is of use just then
+              "-verify-client-url=${(lib.head servers).settings.serverUrl}/verify"
+            ];
+            LoadCredential = lib.mkIf files ["cert:${settings.tls.certFile}" "key:${settings.tls.keyFile}"];
+            DynamicUser = true;
+            StateDirectory = unit;
+            StateDirectoryMode = "0700";
+            RuntimeDirectory = unit;
+            RuntimeDirectoryMode = "0700";
+            Restart = "always";
+            RestartSec = "5s";
+            AmbientCapabilities = ["CAP_NET_BIND_SERVICE"];
+            CapabilityBoundingSet = ["CAP_NET_BIND_SERVICE"];
+            LockPersonality = true;
+            MemoryDenyWriteExecute = true;
+            NoNewPrivileges = true;
+            PrivateDevices = true;
+            ProtectClock = true;
+            ProtectControlGroups = true;
+            ProtectHome = true;
+            ProtectHostname = true;
+            ProtectKernelLogs = true;
+            ProtectKernelModules = true;
+            ProtectKernelTunables = true;
+            ProtectSystem = "strict";
+            RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+            RestrictNamespaces = true;
+            RestrictRealtime = true;
+            SystemCallArchitectures = "native";
+            SystemCallFilter = ["@system-service"];
+          };
+        };
+
+        networking.firewall = {
+          allowedTCPPorts = [settings.port];
+          allowedUDPPorts = [settings.stunPort];
+        };
       };
     };
   };
@@ -694,7 +929,12 @@ in {
         authKeyFile = mkOption {
           type = types.nullOr types.str;
           default = null;
-          description = "File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once).";
+          description = "File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; on a machine that carries tags, its own clan var headscale-<instance>-machine-authkey, filled from `headscale-<instance>-key <machine>` on the server; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once).";
+        };
+        mtu = mkOption {
+          type = types.ints.between 1280 1420;
+          default = 1360;
+          description = "MTU of `tailscale0`; the same on every machine of a clan. 1420 is the most that fits a public path of 1500 bytes. 1280 is Tailscale's own value, for machines that roam through networks with a smaller path (a phone's hotspot, some hotels).";
         };
         advertiseRoutes = mkOption {
           type = types.listOf types.str;
@@ -775,6 +1015,7 @@ in {
       settings,
       machine,
       mkExports,
+      exports,
       roles,
       ...
     }: let
@@ -793,6 +1034,7 @@ in {
           # tailscaled gives the addresses at run time (specs/ingress.md §7.2)
           private_network = {
             interface = "tailscale0";
+            inherit (settings) mtu;
             hostname =
               if peerDomain != null
               then "${machine.name}.${peerDomain}"
@@ -840,13 +1082,18 @@ in {
         # itself: no var, no prompt, no key that waits for the server.
         onServer = roles.server.machines ? ${machine.name};
         selfKey = settings.authKeyFile == null && onServer;
+        tags = lib.unique (settings.tags ++ askedTagsOf exports machine.name);
+        keyVar =
+          if tags != []
+          then "headscale-${instanceName}-machine-authkey"
+          else "headscale-${instanceName}-authkey";
         selfKeyFile = "/run/headscale-${instanceName}/self-authkey";
         authKeyFile =
           if settings.authKeyFile != null
           then settings.authKeyFile
           else if selfKey
           then selfKeyFile
-          else config.clan.core.vars.generators."headscale-${instanceName}-authkey".files.authkey.path;
+          else config.clan.core.vars.generators.${keyVar}.files.authkey.path;
         tailscale = lib.getExe' config.services.tailscale.package "tailscale";
         systray =
           if settings.systray != null
@@ -880,10 +1127,13 @@ in {
           }
         ];
 
-        clan.core.vars.generators."headscale-${instanceName}-authkey" = lib.mkIf (settings.authKeyFile == null && !onServer) {
-          share = true;
+        clan.core.vars.generators.${keyVar} = lib.mkIf (settings.authKeyFile == null && !onServer) {
+          share = tags == [];
           prompts.authkey = {
-            description = "Reusable pre-auth key of the ${instanceName} user (headscale auth keys create ${instanceName} --reusable)";
+            description =
+              if tags == []
+              then "Reusable pre-auth key of the ${instanceName} user (headscale auth keys create ${instanceName} --reusable)"
+              else "Key of ${machine.name}, used once (on the server: headscale-${instanceName}-key ${machine.name})";
             type = "hidden";
             persist = true;
           };
@@ -907,6 +1157,7 @@ in {
         # back to an interactive login and leaves a pending registration
         # on the server.
         systemd.services = {
+          tailscaled.environment.TS_DEBUG_MTU = toString settings.mtu;
           tailscaled-autoconnect = {
             unitConfig = {
               ConditionPathExists = authKeyFile;
@@ -940,8 +1191,8 @@ in {
             script = ''
               headscale auth keys create ${
                 lib.escapeShellArg (
-                  if settings.tags != []
-                  then lib.concatStringsSep "," settings.tags
+                  if tags != []
+                  then lib.concatStringsSep "," tags
                   else instanceName
                 )
               } --expiry 1h > ${selfKeyFile}.tmp
@@ -978,6 +1229,12 @@ in {
             script = "#!${pkgs.runtimeShell}\nexec ${groScript}\n";
           };
         };
+
+        # The driver's 500 packets overflow under one fast sender, which
+        # gets no word of it.
+        services.udev.extraRules = ''
+          ACTION=="add", SUBSYSTEM=="net", KERNEL=="tailscale0", ATTR{tx_queue_len}="10000"
+        '';
 
         networking.firewall = {
           trustedInterfaces = lib.mkIf settings.trustInterface ["tailscale0"];

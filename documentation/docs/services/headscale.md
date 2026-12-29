@@ -62,6 +62,19 @@ inventory.instances.tailnet = {
   `tag:ci` reaches `ci.reach` (`tag:cache:8080`) and nothing else. Users
   and tagged clients reach every node.
 
+- **Clusters and other services (D266):** they export their tags, grants
+  and routes, and the server writes the policy. A tagged machine needs a
+  key of its own: run `headscale-<instance>-key <machine>` on the server
+  and fill the var `headscale-<instance>-machine-authkey`.
+- **Relays (D267):** `roles.relay.machines.<m>.settings = { hostname =
+  "relay-0.infra.example.org"; region = 900; };` on a machine with public
+  ports 443/tcp and 3478/udp. It keeps machines without a direct path
+  connected when Headscale's machine is down.
+- **Headscale down (D268):** running machines keep talking. A reboot is
+  fine too when a relay runs on another machine; without one the rebooted
+  machine reaches nobody until Headscale is back. Joining, new routes and policy changes wait.
+- **MTU:** `mtu` of the client, 1360. Set it for the whole role, not one
+  machine.
 - **The clan network (D147):** the tailnet is a clan network with
   priority 2500. `clan ssh` and `clan machines update` reach a client at
   `<machine>.<baseDomain>` before clan-core's `internet` service and
@@ -76,6 +89,8 @@ Headscale itself, a wrong key stays out, the tailnet in both families,
 routes approved by the policy alone, forwarding only into the named
 group, MagicDNS, split DNS, the per-source limit. Suite
 `headscale-nginx`: the same behind nginx, with a second site on 443.
+`headscale-policy`: the policy from the services' exports, and a relay.
+`tailnet-headscale-down`: reboots while Headscale's machine is off.
 `headscale-state`: backup and restore through
 clan-core's `borgbackup`.
 `headscale-ingress`: behind an `ingress` instance on another machine.

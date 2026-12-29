@@ -23,6 +23,11 @@ in {
       default = "";
       description = "The Linux interface. Empty: no such network.";
     };
+    mtu = mkOption {
+      type = types.nullOr types.ints.positive;
+      default = null;
+      description = "The interface's MTU, if the service sets it.";
+    };
     ipv4 = address "IPv4";
     ipv6 = address "IPv6";
     hostname = mkOption {
