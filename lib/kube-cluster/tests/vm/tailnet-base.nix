@@ -42,7 +42,7 @@
               name = "web";
               image = "busybox:1.36.1";
               imagePullPolicy = "IfNotPresent";
-              command = ["sh" "-c" "mkdir -p /tmp/cgi-bin && printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho $REMOTE_ADDR\\n' > /tmp/cgi-bin/ip && chmod +x /tmp/cgi-bin/ip && exec httpd -f -p 8080 -h /tmp"];
+              command = ["sh" "-c" "mkdir -p /tmp/cgi-bin && printf '#!/bin/sh\\necho Content-Type: text/plain\\necho\\necho $REMOTE_ADDR\\n' > /tmp/cgi-bin/ip && chmod +x /tmp/cgi-bin/ip && printf '#!/bin/sh\necho Content-Type: text/plain\necho\nhostname\ni=0\nwhile echo $i; do i=$((i+1)); sleep 1; done\n' > /tmp/cgi-bin/stream && chmod +x /tmp/cgi-bin/stream && exec httpd -f -p 8080 -h /tmp"];
             }
           ];
         };

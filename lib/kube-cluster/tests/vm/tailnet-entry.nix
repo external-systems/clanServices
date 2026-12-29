@@ -64,6 +64,19 @@ in
             pkgs.curl
             pkgs.tcpdump
             (pkgs.writeShellApplication {
+              name = "hold-all";
+              runtimeInputs = [pkgs.coreutils pkgs.curl];
+              text = ''
+                rm -rf /tmp/held; mkdir /tmp/held
+                for n in $(seq 40); do
+                  host=${vip4}
+                  if [ $((n % 2)) = 0 ]; then host='[${vip6}]'; fi
+                  curl -sN "http://$host/cgi-bin/stream" > "/tmp/held/$n" &
+                done
+                wait
+              '';
+            })
+            (pkgs.writeShellApplication {
               name = "ask-all";
               # A transient unit has no path of its own.
               runtimeInputs = [pkgs.coreutils pkgs.curl];
@@ -103,7 +116,7 @@ in
         # Before the pods: Cilium needs up to 20 s per node to take a new
         # namespace label to pods that run already, and refuses until then.
         alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside=allow --overwrite")
-        start_web(alpha)
+        web = start_web(alpha)
         alpha.succeed(f"{KUBECTL} apply -f /etc/tailnet/service.json")
 
         gate4 = gate.succeed("ip -4 -o addr show eth1 | grep -oE '192[0-9.]+' | head -1").strip()
@@ -162,6 +175,22 @@ in
                 state()
             assert not late, f"failed outside the {seconds} s after {start}: {late}"
 
+        def held():
+            """The long connections: {number: (pod, seconds it has run)}."""
+            found = {}
+            for line in client.succeed("cd /tmp/held; for n in *; do echo $n $(head -1 $n) $(tail -1 $n); done").splitlines():
+                parts = line.split()
+                if len(parts) == 3 and parts[2].isdigit():
+                    found[parts[0]] = (parts[1], int(parts[2]))
+            return found
+
+        def broken():
+            """The long connections that no longer run."""
+            before = held()
+            client.succeed("sleep 8")
+            after = held()
+            return {number for number, (_, at) in before.items() if after[number][1] < at + 5}
+
         with subtest("the entry learns every node"):
             try:
                 for family in ["-4 route show ${vip4}", "-6 route show ${vip6}"]:
@@ -195,6 +224,12 @@ in
                     raise
 
         with subtest("a worker dies: the others answer"):
+            client.succeed("systemd-run --unit=holding --collect hold-all; sleep 6")
+            on_beta = {number for number, (pod, _) in held().items() if pod == web["beta"][0]}
+            spread = {node: sum(pod == name for pod, _ in held().values()) for node, (name, _, _) in web.items()}
+            print(f"long connections per node: {spread}")
+            assert sum(spread.values()) == 40 and min(spread.values()) > 0, held()
+            assert broken() == set()
             start_asking()
             client.succeed("sleep 5")
             died = now()
@@ -203,6 +238,10 @@ in
             expect_only(stop_asking("a worker dies"), died, 5)
             for family in ["-4 route show ${vip4}", "-6 route show ${vip6}"]:
                 gate.succeed(f"test $(ip {family} proto bgp | grep -c 'dev pe0') = 2")
+
+            lost = broken()
+            print(f"long connections lost with the worker: {len(lost)}, it had {len(on_beta)}")
+            assert lost == on_beta, (lost, on_beta)
 
         with subtest("the worker comes back: no request is lost"):
             start_asking()
@@ -215,6 +254,9 @@ in
                 beta.wait_until_succeeds(f"timeout 5 tcpdump -ni pr0 -c 1 '{request}'", timeout=60)
             client.succeed("sleep 20")
             expect_only(stop_asking("the worker comes back"), back, 0)
+            lost = broken() - on_beta
+            print(f"long connections lost on the worker's return: {len(lost)} of {40 - len(on_beta)}")
+            assert not lost, lost
 
         with subtest("a node learns an entry while its FRR still starts"):
             # FRR has read its file, and systemd still calls it `activating`.
