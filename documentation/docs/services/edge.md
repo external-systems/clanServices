@@ -59,11 +59,35 @@ inventory.instances = {
   `clan.lol/outside=allow`, set before they start.
 - **A worker that dies** takes its own connections with it. The others
   keep theirs, also when it comes back.
-- **Limits:** one cluster per entry and at most 8 entries per cluster. An
-  entry cannot be a node of its cluster yet, and `floating-ip` does not
-  know this role yet.
+- **Limits:** one cluster per entry and at most 8 entries per cluster.
+  `floating-ip` does not know this role yet.
 
-The suites `k3s-tailnet-entry` and `k3s-tailnet-entry-hostile` prove it.
+### An entry that is a node
+
+A server or a worker may be an entry too (D277, D278): give the machine
+both roles. Its pods serve the addresses like every other node's.
+
+- **Its uplink needs a link name that no other node's uplink has.**
+  Cilium runs on the uplink of a plain node and must not on this one, and
+  Cilium's setting is the same on every node. In [netif](netif.md) a link
+  found by `match.mac` gets the name of its key, here `public`.
+- **With two entries or more, tell them who holds the addresses.** Until
+  then some answers leave by an entry the provider takes nothing from,
+  and those connections fail.
+
+  ```sh
+  edge-entry hold       # on the machine the provider sends them to
+  edge-entry release    # on every other entry
+  edge-entry            # which state this one is in
+  ```
+
+  A reboot forgets the state. To move the addresses: change them at the
+  provider, `hold` on the new entry, then `release` on the old one.
+- **Its pods reach the outside** with the machine's own address, whoever
+  holds the public ones.
+
+The suites `k3s-tailnet-entry`, `k3s-tailnet-entry-node` and their
+`-hostile` halves prove it.
 
 ## Without a fabric: a site
 
