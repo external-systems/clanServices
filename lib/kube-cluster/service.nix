@@ -501,8 +501,24 @@
     # public pools (the entries of the edge instance), and only from the
     # members that are edge backends; no pod pool exists there.
     publicBgpPools = lib.filter (pool: dp.effectivePools.${pool}.public or false) dp.bgpBundle.sharedBgpPoolNames;
+    # On the tailnet every node of a cluster with a public pool serves it
+    # (lib/public-entry, specs/tailnet-services.md §6).
+    publicEntry = import ../public-entry {inherit lib;};
+    servesPublic = onTailnet && publicBgpPools != [];
+    publicBlocks = lib.concatMap (pool: dp.effectivePools.${pool}.blocks) publicBgpPools;
     bgpBundle =
-      if onSite
+      if onTailnet
+      then
+        dp.bgpBundle
+        // {
+          members = [];
+          sharedBgpPoolNames = publicBgpPools;
+          nodeAsn =
+            if servesPublic
+            then publicEntry.constants.nodeAsn
+            else null;
+        }
+      else if onSite
       then
         dp.bgpBundle
         // {
@@ -1059,15 +1075,19 @@
           interfaces = lib.unique (
             lib.subtractLists (edgeUplinks ++ siteKernelLinks) (lib.concatMap (p: p.interfaces) (lib.filter (p: p != null) (lib.attrValues allTransportFacts)))
             ++ extraDevices
+            # requests come by the one, replies leave by the others
+            ++ lib.optionals servesPublic [publicEntry.constants.tunnel "${publicEntry.constants.replyPrefix}+"]
           );
           directRoutingDevice =
             if ownTransport != null
             then ownTransport.directRoutingDevice
             else null;
           mtu =
-            if transportProfile != null
-            then transportProfile.mtu
-            else null;
+            if transportProfile == null
+            then null
+            else if servesPublic
+            then publicEntry.innerMtu transportProfile.mtu
+            else transportProfile.mtu;
         };
         k8sServiceHost = kubeapiAddr;
         k8sServicePort = haproxyKubeapiPort;
@@ -1619,6 +1639,7 @@
         # the forward table, the source filter and the guard verifier
         ../../lib/guards
         ../../lib/tailnet-peers
+        ../../lib/public-entry/nixos.nix
       ];
 
       # D19: the ONE host routing stack (FRR) is owned by
@@ -2062,6 +2083,14 @@
           # first on every Cilium device that is no fabric link, so no
           # outside sender is taken for a member, a pod or a fabric
           # origin (DP-S1). The kube guard table is verified (DP-H3).
+          clanServices.publicEntry = lib.mkIf servesPublic {
+            role = "node";
+            pools = publicBlocks;
+            peerTags = [(publicEntry.tag instanceName)];
+            ciliumAsn = dp.bgpBundle.asns.cilium;
+            tailnetMtu = transportProfile.mtu;
+          };
+
           clanServices.guards = {
             enable = true;
             tables = ["inet kube-${instanceName}"] ++ lib.optional onTailnet "inet ${kube.tailnet.tableName instanceName}";

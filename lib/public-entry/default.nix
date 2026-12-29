@@ -83,6 +83,35 @@
 in {
   inherit constants;
 
+  tag = cluster: "tag:${cluster}-entry";
+  # A packet to a public address travels in one IPv6 header more
+  innerMtu = tailnetMtu: tailnetMtu - 40;
+  frrHeader = ''
+    frr defaults datacenter
+    log syslog
+    service integrated-vtysh-config
+  '';
+
+  # What the two sides may send each other. `*` would not name the tunnel's
+  # protocols (4 and 41).
+  grants = {
+    nodeTags,
+    entryTag,
+  }: let
+    ip = ["4:*" "41:*" "tcp:179" "udp:3784" "icmp:*"];
+  in [
+    {
+      src = nodeTags;
+      dst = [entryTag];
+      inherit ip;
+    }
+    {
+      src = [entryTag];
+      dst = nodeTags;
+      inherit ip;
+    }
+  ];
+
   entryFrr = {
     pools,
     routerId,

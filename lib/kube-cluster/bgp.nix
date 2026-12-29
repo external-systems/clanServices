@@ -99,6 +99,76 @@ in rec {
     owner = null;
   };
 
+  # One configuration for every node of the cluster, whatever its name: a
+  # node outside the inventory gets its session too. Each node's own FRR
+  # (lib/public-entry) takes the public addresses and nothing else.
+  mkSharedBgpResources = {
+    instanceName,
+    asns,
+    nodeAsn,
+    sharedBgpPoolNames,
+    manifestLabels,
+  }: let
+    name = "${instanceName}-node";
+    labels = manifestLabels // {"clan.lol/bgp-advertisement" = name;};
+    selector = {
+      metadata.labels = labels;
+      spec.advertisements = [
+        {
+          advertisementType = "Service";
+          service.addresses = ["LoadBalancerIP"];
+          selector.matchExpressions = [
+            {
+              key = "clan.lol/pool";
+              operator = "In";
+              values = sharedBgpPoolNames;
+            }
+          ];
+        }
+      ];
+    };
+  in {
+    ciliumBGPAdvertisements.${name} = selector;
+    ciliumBGPPeerConfigs.${name} = {
+      metadata.labels = manifestLabels;
+      spec = {
+        timers = {
+          holdTimeSeconds = 9;
+          keepAliveTimeSeconds = 3;
+          connectRetryTimeSeconds = 5;
+        };
+        gracefulRestart = {
+          enabled = true;
+          restartTimeSeconds = gracefulRestartSeconds;
+        };
+        families =
+          map (afi: {
+            inherit afi;
+            safi = "unicast";
+            advertisements.matchLabels."clan.lol/bgp-advertisement" = name;
+          })
+          ["ipv4" "ipv6"];
+      };
+    };
+    ciliumBGPClusterConfigs.${name} = {
+      metadata.labels = manifestLabels;
+      spec.bgpInstances = [
+        {
+          inherit name;
+          localASN = asns.cilium;
+          peers = [
+            {
+              name = "frr";
+              peerASN = nodeAsn;
+              peerAddress = "::1";
+              peerConfigRef.name = name;
+            }
+          ];
+        }
+      ];
+    };
+  };
+
   # The BGP v2 resource set (D9 revised), always rendered: every cluster
   # has its shared-bgp fabric pool (D83). Returns kubenix typed-tree fragments
   # (custom types registered in bundle.nix).

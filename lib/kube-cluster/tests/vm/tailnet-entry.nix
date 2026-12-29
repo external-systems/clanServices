@@ -1,0 +1,123 @@
+# Public addresses of a cluster on the tailnet (specs/tailnet-services.md
+# §6): `gate` is the entry and no node, `client` a machine of the underlay
+# that knows no tailnet. The provider is a route on the client.
+{
+  lib,
+  distro,
+}: let
+  vip4 = "203.0.113.10";
+  vip6 = "2001:db8:f::10";
+  base = import ./tailnet-base.nix {
+    inherit lib distro;
+    servers = ["alpha"];
+    workers = ["beta" "gamma"];
+    guests = ["gate"];
+    outsiders = ["client"];
+  };
+  service = builtins.toJSON {
+    apiVersion = "v1";
+    kind = "Service";
+    metadata = {
+      name = "web";
+      namespace = "default";
+      labels."clan.lol/pool" = "public";
+      annotations."lbipam.cilium.io/ips" = "${vip4},${vip6}";
+    };
+    spec = {
+      type = "LoadBalancer";
+      externalTrafficPolicy = "Local";
+      ipFamilyPolicy = "RequireDualStack";
+      ipFamilies = ["IPv4" "IPv6"];
+      selector.app = "web";
+      ports = [
+        {
+          port = 80;
+          targetPort = 8080;
+        }
+      ];
+    };
+  };
+in
+  lib.recursiveUpdate (removeAttrs base ["script"]) {
+    clan.inventory.instances = {
+      edge = {
+        module.name = "edge";
+        module.input = "self";
+        roles.entry.machines.gate.settings = {
+          cluster = distro;
+          uplink = "eth1";
+        };
+      };
+      ${distro}.roles = lib.genAttrs ["server" "agent"] (_: {
+        settings.pools.public = {
+          blocks = ["${vip4}/32" "${vip6}/128"];
+          delivery = "shared-bgp";
+          public = true;
+        };
+      });
+    };
+    nodes =
+      base.nodes
+      // {
+        client = {pkgs, ...}: {
+          environment.systemPackages = [pkgs.curl];
+          environment.etc."service.json".text = service;
+        };
+        alpha.imports = [base.nodes.alpha {environment.etc."tailnet/service.json".text = service;}];
+      };
+    testScript =
+      base.script
+      + ''
+        join(alpha, key_of("${distro}-server"))
+        join(beta, key_of("${distro}-worker"))
+        join(gamma, key_of("${distro}-worker"))
+        join(gate, key_of("${distro}-entry"))
+        ready(alpha, ["alpha", "beta", "gamma"])
+        web = start_web(alpha)
+        alpha.succeed(f"{KUBECTL} label namespace default clan.lol/outside=allow --overwrite")
+        alpha.succeed(f"{KUBECTL} apply -f /etc/tailnet/service.json")
+
+        gate4 = gate.succeed("ip -4 -o addr show eth1 | grep -oE '192[0-9.]+' | head -1").strip()
+        gate6 = gate.succeed("ip -6 -o addr show eth1 | grep -oE '2001[0-9a-f:]+' | head -1").strip()
+        client4 = client.succeed("ip -4 -o addr show eth1 | grep -oE '192[0-9.]+' | head -1").strip()
+        client6 = client.succeed("ip -6 -o addr show eth1 | grep -oE '2001[0-9a-f:]+' | head -1").strip()
+        client.succeed(f"ip route add ${vip4}/32 via {gate4}; ip -6 route add ${vip6}/128 via {gate6}")
+
+        def state():
+            for machine, commands in [
+                (gate, ["vtysh -c 'show bgp summary' -c 'show bgp ipv4 unicast' -c 'show bfd peers brief'", "ip route show proto bgp; ip -6 route show proto bgp", "ip nexthop; ip route show table 7400; ip rule", "nft list table inet public-entry", "journalctl -b -u public-entry-flows -u frr -u tailnet-peers --no-pager | tail -40"]),
+                (beta, ["vtysh -c 'show bgp summary' -c 'show bgp ipv4 unicast'", "ip -d link show type ip6tnl", "ip rule; ip route show table 7200; ip -6 route show table 7200", "clan-source-filter hits", "nft list table inet public-entry", "journalctl -b -u frr -u tailnet-peers --no-pager | tail -40"]),
+                (alpha, [f"{KUBECTL} get svc web -o wide; {KUBECTL} get ciliumbgpnodeconfigs -o yaml | tail -60"]),
+            ]:
+                for command in commands:
+                    print(f"--- {machine.name}: {command}\n{machine.execute(command + ' 2>&1')[1]}")
+
+        def ask(address, count):
+            """The client asks `count` times: how often it was answered, and
+            the addresses the pods saw."""
+            host = f"[{address}]" if ":" in address else address
+            out = client.succeed(f"for i in $(seq {count}); do curl -s -m 3 http://{host}/cgi-bin/ip || echo failed; done").split()
+            return [line.strip("[]").removeprefix("::ffff:") for line in out]
+
+        with subtest("the entry learns every node"):
+            try:
+                for family in ["-4 route show ${vip4}", "-6 route show ${vip6}"]:
+                    gate.wait_until_succeeds(f"test $(ip {family} proto bgp | grep -c 'dev pe0') -ge 3", timeout=120)
+            except Exception:
+                state()
+                raise
+
+        with subtest("a request is answered, the client's address is kept"):
+            for address, own in [("${vip4}", client4), ("${vip6}", client6)]:
+                try:
+                    host = f"[{address}]" if ":" in address else address
+                    client.wait_until_succeeds(f"curl -s -m 3 http://{host}/cgi-bin/ip", timeout=60)
+                    answers = ask(address, 60)
+                    print(f"{address}: {len(answers)} answers, {set(answers)}")
+                    assert answers == [own] * 60, answers
+                except Exception:
+                    state()
+                    raise
+        print("TAILNET_ENTRY_OK")
+      '';
+  }

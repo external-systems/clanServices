@@ -190,6 +190,9 @@ in rec {
           )
       )
       edgeInstances;
+    # A cluster on the tailnet declares its addresses once, in the pool,
+    # and an entry names the cluster (specs/tailnet-services.md §6).
+    clustersWithEntry = builtins.filter (name: name != null) (map (value: value.edge.cluster or null) (lib.attrValues (clanLib.selectExports (_: true) exports)));
     poolWithoutEntry =
       lib.concatMap (
         c: let
@@ -199,7 +202,7 @@ in rec {
             builtins.filter (block: !(lib.any (address: cidr.contains address block) entries)) (publicBlocks c)
           )
       )
-      clusters;
+      (builtins.filter (c: !(lib.elem c.instanceName clustersWithEntry)) clusters);
 
     # specs/site.md §7, "One cluster per site" (D106)
     bySite = lib.groupBy (c: c.cluster.network.site) (builtins.filter (c: (c.cluster.network.site or null) != null) clusters);
