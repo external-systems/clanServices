@@ -686,6 +686,13 @@ in {
       after = ["ingress-front.service" "ingress-second.service"];
     };
   };
+  # The Central API is asked by the machine with the Local API, on request
+  test_crowdsecCommunity = {
+    expr = let
+      joins = settings: (mkEvaled (base // {front = front settings ["gate"];})).config.nixosConfigurations.gate.config.systemd.services ? ingress-crowdsec-community;
+    in [(joins {}) (joins {crowdsec.community.enable = true;})];
+    expected = [false true];
+  };
   test_crowdsecOff = {
     expr = (mkEvaled (base // {front = front {crowdsec.enable = false;} ["gate"];})).config.nixosConfigurations.gate.config.systemd.services ? ingress-bouncer;
     expected = false;
