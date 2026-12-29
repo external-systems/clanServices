@@ -1,7 +1,7 @@
 # headscale: the current contract
 
 The contract of the `headscale` service, as built in
-`services/headscale/default.nix`. Decisions D102, D121, D123 to D128, D147, D264 and D265 (`specs/decisions.md`).
+`services/headscale/default.nix`. Decisions D102, D121, D123 to D128, D147 and D264 to D269 (`specs/decisions.md`).
 Use case UC6 (`specs/use-cases.md`): Headscale is a systemd service on a
 machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 (`specs/decisions.md` §1).
@@ -11,8 +11,9 @@ machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 - A self-hosted Tailscale control server (Headscale) and its clients
   (Tailscale), so an admin reaches fabric-only services (Grafana, the
   kube API) from anywhere, with no SSH tunnel.
-- Two roles: `server` (Headscale, at most one per instance) and
-  `client` (Tailscale, logged in to the instance's server).
+- Three roles: `server` (Headscale, at most one per instance),
+  `client` (Tailscale, logged in to the instance's server) and `relay`
+  (DERP and STUN on another machine, any number, §12).
 - A client-only instance names a server outside this clan
   (`loginServer`): another clan (home) joins a tailnet that an infra
   clan serves. The two clans share a URL and a pre-auth key, never
@@ -43,7 +44,7 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `overrideLocalDns` | `true` | `false`: split DNS, only `baseDomain` goes to MagicDNS (D123) |
 | `extraRecords` | `[]` | MagicDNS records `{ name, type (A, AAAA), value }`, e.g. Grafana's fabric address |
 | `users` | `[]` | Headscale users beside the instance's own (`<instance>`), e.g. `home` for another clan's clients |
-| `derp.enable` | `true` | Headscale's own DERP relay and STUN |
+| `derp.enable` | `null` (while the instance has no `relay`) | Headscale's own DERP relay and STUN |
 | `derp.stunPort` | `3478` | STUN port (UDP) |
 | `derp.tailscaleRelays` | `false` | Also offer Tailscale's public relays |
 | `connLimit.enable` | `true` | Per-source limits in the firewall, nftables or iptables (D124, §7) |
@@ -61,8 +62,9 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `loginServer` | `null` (the instance's server's `serverUrl`) | URL to log in to; required in a client-only instance |
-| `authKeyFile` | `null` (the instance's shared clan var; on the server, a key it makes itself) | A file holding the pre-auth key |
-| `tags` | `[]` | Tags the node carries (`tag:cache` on the attic server); they come from its pre-auth key (§4) |
+| `authKeyFile` | `null` (the instance's shared clan var; with tags, the machine's own; on the server, a key it makes itself) | A file holding the pre-auth key |
+| `tags` | `[]` | Tags the node carries (`tag:cache` on the attic server); they come from its pre-auth key (§4). Tags the clan's services export come on top (§5) |
+| `mtu` | `1360` | MTU of `tailscale0`, the same on every machine of a clan; 1280 to 1420 |
 | `advertiseRoutes` | `[]` | Prefixes this machine routes into (a subnet router) |
 | `forwardTo` | `[]` | Guard groups the routed traffic may enter (§5) |
 | `acceptRoutes` | `false` | Use the subnet routes others advertise |
@@ -141,7 +143,10 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 - Tags come from the pre-auth key only. Headscale refuses
   `--advertise-tags` on a key join ("requested tags are invalid or not
   permitted"; found in the suite), so the service never passes it. A
-  tagged client off the server needs a key made for its tags. A key that waits
+  tagged client off the server has a clan var of its own,
+  `headscale-<instance>-machine-authkey`. `headscale-<instance>-key
+  <machine>` on the server prints its key: used once, valid seven days,
+  with the tags of the inventory (D266). A key that waits
   for the server to exist is never needed (AT01).
 - CI runners (GitHub Actions) join with a reusable, ephemeral key
   tagged `ci.tag`, made by hand (`headscale auth keys create tag:ci
@@ -182,6 +187,22 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
     when the advertising node belongs to the instance's user or carries
     a client tag. A node of another user (another clan) may not
     approve routes.
+- What the clan's services ask for (D266, `lib/tailnet-interface.nix`): a
+  service exports `tailnet.tags`, `grants` and `routes`, and the server
+  writes them into the one policy. A tag from an export reaches what the
+  grants name and nothing else, nobody owns it, and only the named tags
+  may announce a route (HP01 to HP04). A tag that a client's own `tags`
+  also name stays narrow. With `policy` set, nothing is added to it.
+- The generated policy gives every node `cache-network-maps` (D268): the
+  node keeps the last network map on its disk and starts from it when
+  Headscale does not answer. A machine that runs or reboots needs no
+  Headscale; joining, a new route and a policy change do. **A reboot
+  needs a relay on another machine** (§12): a restarted Tailscale has a
+  new discovery key, and the others learn it from Headscale or through a
+  relay. With Headscale's own relay as the only one, the rebooted node
+  knew its peers and reached none (found in the suite). With both relays
+  it failed too: the saved map names the relay a peer sat on, and that
+  was the dead one. So Headscale's own relay is off beside others.
 - The guards (`specs/guards.md`) drop forwarded traffic unless a pair
   names both groups. A subnet router puts `tailscale0` in the guards'
   `tailscale` group and adds one pair `tailscale` → each `forwardTo`
@@ -270,6 +291,31 @@ timeout of 5 s:
 The CI tag and the server's own join (D121) are proven by the `attic`
 suite (`specs/attic.md` §8: AT01 to AT04, AT10).
 
+`headscale-policy` (`services/headscale/tests/vm/policy.nix`), clauses D266
+and D267:
+
+| Id | Proves |
+| --- | --- |
+| HP01 | A key from the key command gives each machine the tags of the inventory |
+| HP02 | The command gives no key for a machine without tags |
+| HP03 | A tag reaches what its grant names: no other port, not back, not from another cluster (control: the granted port, both families) |
+| HP04 | A route its tag may announce is approved, another is not |
+| HP05 | `tailscale0` has the clan's MTU and the long send queue |
+| HP06 | With no direct path the traffic takes the relay |
+| HP07 | Headscale tells the relay yes for its own machines and no for a stranger |
+
+`tailnet-headscale-down` (`services/headscale/tests/vm/down.nix`), clauses
+D268 and D269. The machine with Headscale is off, a relay on another machine runs:
+
+| Id | Proves |
+| --- | --- |
+| HD01 | Running nodes keep reaching each other |
+| HD02 | A node that reboots comes back at its address and reaches the others, both families |
+| HD03 | So do two nodes that reboot at the same time |
+| HD04 | A new machine does not join (control: it joins once Headscale is back) |
+| HD05 | Headscale starts again after the power cut, seconds after its first start, and every node is where it was |
+| HD06 | After a reboot the traffic leaves the relay for the direct path |
+
 `headscale-state` (`services/headscale/tests/vm/state.nix`), clause D265:
 
 | Id | Proves |
@@ -319,6 +365,10 @@ suite boots a deploy over the tailnet.
   backup a script copies them to `/var/lib/headscale-backup` (SQLite's
   own backup, so a running server is no problem), readable by root only; after a restore a
   script stops Headscale, puts them back and starts it.
+- A power cut takes back nothing (D269): SQLite runs without its
+  write-ahead log, so every write is on the disk before it counts, and the
+  keys are synced after each start. Before, a cut seconds after the first
+  start left an empty key and an empty database (found in the suite).
 - With no backup provider in the clan nothing is copied. clan-core's
   `borgbackup` needs a client role on the machine and a destination.
 - Clients need Tailscale 1.86 or newer.
@@ -334,3 +384,26 @@ suite boots a deploy over the tailnet.
 - No OIDC: the keys are the only gate.
 - Exit nodes and Tailscale SSH are not offered. Tags: the CI tag,
   client tags and restricted tags (D121, D126).
+
+## 12. Relays (D267)
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `hostname` | (required) | The name clients dial, with a certificate for it |
+| `region` | (required) | The relay's number, 900 to 998, one of its own per relay |
+| `port` | `443` | TCP port (TLS) |
+| `stunPort` | `3478` | STUN port (UDP) |
+| `tls.mode` | `"letsencrypt"` | The relay's own ACME client (needs port 443), or `files` |
+| `tls.certFile`, `tls.keyFile` | `null` | `files`: certificate and key paths |
+
+- With a relay in the instance, Headscale's own (region 999) is off
+  (§5): no client sits on a relay that goes down with Headscale.
+- Losing a relay is no problem while Headscale runs. Two relays cover the
+  loss of one relay and Headscale together, for clients that sit on the
+  other *(not tested)*.
+- It is Tailscale's `derper` under a user of its own, with no login to the
+  tailnet.
+- It asks Headscale (`/verify`) before it lets a client in. While
+  Headscale does not answer it lets everyone in: a relay is needed most
+  then, and what it carries is encrypted end to end.
+- Not on the server's machine: that machine is the one it stands in for.

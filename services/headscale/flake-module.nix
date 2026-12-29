@@ -10,7 +10,10 @@
 in {
   clan = {
     modules.headscale = module;
-    exportInterfaces.private_network = ../../lib/private-network-interface.nix;
+    exportInterfaces = {
+      private_network = ../../lib/private-network-interface.nix;
+      tailnet = ../../lib/tailnet-interface.nix;
+    };
   };
 
   perSystem = _: {
@@ -36,6 +39,26 @@ in {
     # D128: Headscale behind the machine's nginx, another site beside it
     headscale-nginx = {
       imports = [./tests/vm/nginx.nix];
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules.headscale = module;
+      };
+    };
+    # D266, D267: the policy from the services' exports, the key command,
+    # the MTU and a relay
+    headscale-policy = {
+      imports = [./tests/vm/policy.nix];
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules = {
+          headscale = module;
+          cluster-stub = ./tests/cluster-stub.nix;
+        };
+      };
+    };
+    # D268: the tailnet without its Headscale
+    tailnet-headscale-down = {
+      imports = [./tests/vm/down.nix];
       clan = {
         inherit (self.lib) exportInterfaces;
         modules.headscale = module;

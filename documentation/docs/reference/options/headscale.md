@@ -4,7 +4,7 @@
 
 Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups
 
-Roles: `client`, `server`. The service's own page: [headscale](../../services/headscale.md).
+Roles: `client`, `relay`, `server`. The service's own page: [headscale](../../services/headscale.md).
 
 ## Role `client` { #role-client }
 
@@ -13,7 +13,7 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `acceptDns` | boolean | `true` | Use MagicDNS (Tailscale manages the resolver). |
 | `acceptRoutes` | boolean | `false` | Use the subnet routes other nodes advertise. |
 | `advertiseRoutes` | list of string | `[ ]` | Prefixes this machine routes into: a subnet router. The generated policy approves them for nodes of the instance's user. |
-| `authKeyFile` | null or string | `null` | File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once). |
+| `authKeyFile` | null or string | `null` | File holding the pre-auth key. null: on the instance's server, a one-hour key the server makes itself at boot; on a machine that carries tags, its own clan var headscale-<instance>-machine-authkey, filled from `headscale-<instance>-key <machine>` on the server; elsewhere the instance's shared clan var headscale-<instance>-authkey (prompted once). |
 | `clanNetwork.domain` | null or string | `null` | The MagicDNS domain of the tailnet. null: the instance's server's `baseDomain`; in a client-only instance, no peer is exported. |
 | `clanNetwork.enable` | boolean | `true` | Export this machine as a peer of the instance's clan network (D147): the clan CLI reaches it at its MagicDNS name, `<machine>.<domain>`, before any lower network and before `clan.core.networking.targetHost`. |
 | `clanNetwork.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `22` | SSH port the clan CLI connects to over the tailnet. |
@@ -21,10 +21,23 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `forwardTo` | list of string | `[ ]` | Guard groups (lib/guards) the routed traffic may enter: one forward pair tailscale -> group each. Nothing else is forwarded. |
 | `groForwarding` | null or boolean | `null` | UDP GRO forwarding on the default-route link (Tailscale's throughput tuning for forwarding nodes), set at boot and again whenever a link comes up. null: on a subnet router (`advertiseRoutes`). Leave it off on a Cilium device (host-tuning refuses it there). |
 | `loginServer` | null or string | `null` | URL to log in to. null: the instance's server's serverUrl; required in a client-only instance. |
+| `mtu` | integer between 1280 and 1420 (both inclusive) | `1360` | MTU of `tailscale0`; the same on every machine of a clan. 1420 is the most that fits a public path of 1500 bytes. 1280 is Tailscale's own value, for machines that roam through networks with a smaller path (a phone's hotspot, some hotels). |
 | `operatorFollowsSession` | null or boolean | `null` | Whoever starts a graphical session becomes the Tailscale operator, so the tray connects and switches without sudo. tailscaled takes one operator: the last desktop user to log in holds it. Each normal user may run exactly `tailscale set --operator=<self>` through sudo without a password, nothing else. null: when the tray runs. |
 | `systray` | null or boolean | `null` | Run `tailscale systray` in every graphical session. null: when the machine has a graphical desktop (`services.graphical-desktop.enable`). |
 | `tags` | `list of string matching the pattern tag:[a-z0-9-]+` | `[ ]` | Tags the node carries. Headscale takes a node's tags from its pre-auth key only (it refuses `--advertise-tags` with a key): on the instance's server the key it makes carries them; elsewhere make the key with `--tags`. A tagged node belongs to no user; the generated policy lets the tags of the instance's clients reach every node. |
 | `trustInterface` | boolean | `false` | Open the firewall for everything arriving on tailscale0 (the policy still decides who reaches the node). false: only the ports a service opens on tailscale0. |
+
+## Role `relay` { #role-relay }
+
+| Setting | Type | Default | Description |
+|---|---|---|---|
+| `hostname` | `string matching the pattern [a-z0-9.-]+` | **required** | The name clients dial, with a certificate for it. Its DNS records point straight at this machine. |
+| `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `443` | The relay's TCP port (TLS, both families). |
+| `region` | integer between 900 and 998 (both inclusive) | **required** | The relay's number in the relay map, one of its own per relay. 999 is Headscale's own relay. |
+| `stunPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `3478` | STUN port (UDP). |
+| `tls.certFile` | null or string | `null` | files: the certificate chain (PEM). |
+| `tls.keyFile` | null or string | `null` | files: the private key (PEM). |
+| `tls.mode` | one of "letsencrypt", "files" | `"letsencrypt"` | letsencrypt: the relay's own ACME client, checked on `port`, which must be 443. files: `certFile` and `keyFile`. |
 
 ## Role `server` { #role-server }
 
@@ -39,7 +52,7 @@ Roles: `client`, `server`. The service's own page: [headscale](../../services/he
 | `connLimit.stunPerSecond` | `positive integer, meaning >0` | `20` | STUN packets per second per source. |
 | `connLimit.tcpBurst` | `positive integer, meaning >0` | `60` | New TCP connections a source may open at once before the rate applies. |
 | `connLimit.tcpPerMinute` | `positive integer, meaning >0` | `30` | New TCP connections per minute per source (control, DERP and ACME all use `port`). Joined clients hold one long-lived connection. |
-| `derp.enable` | boolean | `true` | Run Headscale's own DERP relay and STUN. |
+| `derp.enable` | null or boolean | `null` | Run Headscale's own DERP relay and STUN. null: only while the instance has no `relay`. A client that sits on this relay is out of reach for one that reboots while this machine is down. |
 | `derp.stunPort` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `3478` | STUN port (UDP). |
 | `derp.tailscaleRelays` | boolean | `false` | Also offer Tailscale's public DERP relays (fetched from controlplane.tailscale.com). |
 | `ephemeralTimeout` | `string matching the pattern [0-9]+[smh]` | `"30m"` | An ephemeral node (joined with an `--ephemeral` key) is deleted after this long offline. More than 65s. |

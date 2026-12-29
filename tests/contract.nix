@@ -113,6 +113,14 @@
     "services/headscale/tests/vm/nginx.nix" = {
       "D128" = ["HN01" "HN02" "HN03" "HN04" "HN05" "HN06"];
     };
+    "services/headscale/tests/vm/policy.nix" = {
+      "D266" = ["HP01" "HP02" "HP03" "HP04" "HP05"];
+      "D267" = ["HP06" "HP07"];
+    };
+    "services/headscale/tests/vm/down.nix" = {
+      "D268" = ["HD01" "HD02" "HD03" "HD04" "HD06"];
+      "D269" = ["HD05"];
+    };
     "services/headscale/tests/vm/state.nix" = {
       "D265" = ["HS14" "HS15" "HS16"];
     };

@@ -20,9 +20,12 @@ in {
   # CI tag reaches the cache port and nothing else.
   clanTests.attic = {
     imports = [./tests/vm/default.nix];
-    clan.modules = {
-      attic = module;
-      inherit (self.clan.modules) headscale;
+    clan = {
+      inherit (self.lib) exportInterfaces;
+      modules = {
+        attic = module;
+        inherit (self.clan.modules) headscale;
+      };
     };
   };
 }
