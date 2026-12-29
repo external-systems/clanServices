@@ -1,4 +1,4 @@
-# monitoring over the clan's tailnet (specs/tailnet-services.md §5b, D284).
+# monitoring over the clan's tailnet (specs/tailnet-services.md §9b, D284).
 #
 #   alpha   k3s server, target
 #   beta    k3s worker, target; runs the pods that push

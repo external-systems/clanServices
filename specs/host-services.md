@@ -25,6 +25,9 @@ machine of the cluster's fabric that is no node (`mon`).
    transport (D72), so there is no other way for a pod to reach it or
    for it to reach a node. An export from a machine without a fabric
    role is an evaluation error. `access = "member"` is enough.
+   A cluster on the clan's tailnet has no fabric: there the machine is
+   a client of the same tailnet, a scraper is known by its tag, and an
+   endpoint declares the address the machine announces (D284).
 2. Closed by default, in both directions. Today: a pod reaches no host
    port (P1), a member reaches no pod (Q1, S1).
 3. An opening names a machine, a port and a direction. Never a link,

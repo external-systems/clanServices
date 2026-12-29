@@ -1,4 +1,4 @@
-"""What monitoring derives from its tailnet peers (specs/tailnet-services.md §5b).
+"""What monitoring derives from its tailnet peers (specs/tailnet-services.md §9b).
 
     monitoring-tailnet <settings.json>
 

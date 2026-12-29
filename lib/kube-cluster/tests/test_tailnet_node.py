@@ -25,7 +25,7 @@ class TailnetNode(unittest.TestCase):
 
     def settings(self, is_server=False):
         return {
-            "queries": {name: str(self.root / f"{name}.json") for name in ("servers", "members")},
+            "queries": {name: str(self.root / f"{name}.json") for name in ("servers", "members", "scrapers")},
             "isServer": is_server,
             "table": "kube-test",
             "nft": "nft",
@@ -92,9 +92,6 @@ class TailnetNode(unittest.TestCase):
         self.answer("members", machine(9), [machine(1)])
         self.run_node()
         self.assertNotIn("scrapers", self.calls[0][1])
-        self.settings["queries"]["scrapers"] = str(self.root / "scrapers.json")
-        self.run_node()
-        self.assertNotIn("scrapers", self.calls[-1][1])
         self.answer("scrapers", machine(9), [machine(5)])
         self.run_node()
         self.assertIn("scrapers4 { 100.64.0.5, 100.64.0.9 }", self.calls[-1][1])

@@ -28,7 +28,7 @@
 # Every machine of the service holds a `routed-fabric` role: scrapes and
 # pushes travel over the fabric loopbacks only (§1 rule 1). Or the server
 # sets `tailnetAddress` and they travel over the clan's tailnet
-# (specs/tailnet-services.md §5b, D284): the targets and the clusters'
+# (specs/tailnet-services.md §9b, D284): the targets and the clusters'
 # nodes are found by tag, so an elastic worker is watched with no deploy.
 #
 # The rule (D97): what Nix deploys is scraped; what GitOps deploys on

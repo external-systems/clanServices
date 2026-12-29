@@ -412,6 +412,8 @@ in {
         monitoring-monitoring-targets = ["tag:monitoring-target"];
         monitoring-monitoring-k3s-nodes = ["tag:k3s-server" "tag:k3s-worker"];
         monitoring-monitoring-k3s-servers = ["tag:k3s-server"];
+        # it is a target too
+        monitoring-monitoring-server = ["tag:monitoring-server"];
       };
       serverTags = ["tag:monitoring-server"];
       targetTags = ["tag:monitoring-target"];
