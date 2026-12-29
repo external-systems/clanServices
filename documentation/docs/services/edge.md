@@ -60,7 +60,6 @@ inventory.instances = {
 - **A worker that dies** takes its own connections with it. The others
   keep theirs, also when it comes back.
 - **Limits:** one cluster per entry and at most 8 entries per cluster.
-  `floating-ip` does not know this role yet.
 
 ### An entry that is a node
 
@@ -71,9 +70,11 @@ both roles. Its pods serve the addresses like every other node's.
   Cilium runs on the uplink of a plain node and must not on this one, and
   Cilium's setting is the same on every node. In [netif](netif.md) a link
   found by `match.mac` gets the name of its key, here `public`.
-- **With two entries or more, tell them who holds the addresses.** Until
-  then some answers leave by an entry the provider takes nothing from,
-  and those connections fail.
+- **With two entries or more, somebody must say who holds the
+  addresses.** Until then some answers leave by an entry the provider
+  takes nothing from, and those connections fail.
+  [floating-ip](floating-ip.md) says it by itself and moves the
+  addresses at the provider too. Without it, by hand:
 
   ```sh
   edge-entry hold       # on the machine the provider sends them to

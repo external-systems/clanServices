@@ -277,8 +277,8 @@ what it replaces.
    client address, a worker and an entry die, long connections, hostile.
    **Built** (D274, D275), also for entries that are nodes and for several of
    them (D277, D278). Suites: `k3s-tailnet-entry`, `-entry-hostile`,
-   `-entry-node`, `-entry-node-hostile`. Still to build: `floating-ip`, which
-   tells the entries who holds the addresses.
+   `-entry-node`, `-entry-node-hostile`. `floating-ip` tells the entries who
+   holds the addresses (D279). Suite: `k3s-tailnet-floating-ip`.
 6. **Elastic workers:** image, user data, clean-up. Suite: joins and leaves under
    load with no change on any other machine. **This is the promise of §1.2.**
 7. **Move the consumer's cluster.** Its machines are reinstalled, not migrated.

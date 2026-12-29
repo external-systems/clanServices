@@ -27,6 +27,24 @@ inventory.instances.web-ip = {
 };
 ```
 
+On a cluster on the tailnet the candidates are the `entry` machines of
+the cluster's `edge` instance that are nodes too, and `entry` is the
+cluster's name (D279). Nothing else is set:
+
+- The addresses are the cluster's public pools. One lock moves them all.
+- The gateway to watch is the one of the uplink's default route, for
+  each family. A machine without such a route is not healthy.
+
+```nix
+inventory.instances.web-ip = {
+  module.name = "floating-ip";
+  roles.candidate = {
+    settings.entry = "k3s";
+    machines = { alpha = {}; beta = {}; };
+  };
+};
+```
+
 `target` is the provider's name for a machine. On Hetzner Cloud leave it
 unset: the decider reads the server's own id from the metadata service
 (`http://169.254.169.254/hetzner/v1/metadata/instance-id`) when it
