@@ -128,6 +128,7 @@ in {
   guardTable = mkGuardTable;
 
   mkNode = {
+    config,
     pkgs,
     instanceName,
     distroName,
@@ -141,7 +142,47 @@ in {
     haproxyTemplate,
     ports,
     tags,
+    nodeName,
+    dataDir,
   }: let
+    # The node's pod blocks become its subnet routes: Kubernetes gives the
+    # blocks, tailscaled carries them, Headscale's policy approves them.
+    # Other routes the machine announces stay. The blocks are kept on disk:
+    # a node that boots while the API is down is reachable at once.
+    podRoutes = pkgs.writeShellApplication {
+      name = "${name}-pod-routes";
+      runtimeInputs = [pkgs.kubectl pkgs.jq pkgs.coreutils config.services.tailscale.package];
+      text = ''
+        kept=/var/lib/${name}-pod-routes/blocks.json
+        announce() {
+          local routes
+          # the routes that are no pod block of this cluster, and the blocks
+          routes=$(tailscale debug prefs | jq -r --argjson blocks "$1" --argjson old "$2" \
+            '((.AdvertiseRoutes // []) - $old + $blocks) | unique | join(",")')
+          tailscale set --advertise-routes="$routes" --accept-routes --snat-subnet-routes=false
+          echo "announced: $routes"
+        }
+        old='[]'
+        if [ -s "$kept" ]; then
+          old=$(jq -ce . "$kept")
+          announce "$old" '[]'
+        else
+          # a new node hears the others before it has blocks of its own
+          tailscale set --accept-routes --snat-subnet-routes=false
+        fi
+        export KUBECONFIG=${dataDir}/agent/kubelet.kubeconfig
+        until blocks=$(kubectl --request-timeout=10s get node ${lib.escapeShellArg nodeName} -o json 2>/dev/null \
+          | jq -ce '.spec.podCIDRs // [] | if length == 2 then . else error("no blocks yet") end' 2>/dev/null); do
+          sleep 2
+        done
+        if [ "$blocks" != "$old" ]; then
+          announce "$blocks" "$old"
+          printf '%s\n' "$blocks" > "$kept.new"
+          sync "$kept.new"
+          mv "$kept.new" "$kept"
+        fi
+      '';
+    };
     name = "${distroName}-${instanceName}";
     table = "kube-${instanceName}-tailnet";
     queries = {
@@ -183,6 +224,22 @@ in {
     };
 
     systemd.services = {
+      "${name}-pod-routes" = {
+        description = "Announce this node's pod blocks on the tailnet";
+        wantedBy = ["multi-user.target"];
+        # tailscaled-set writes the routes of the configuration: go again
+        # after it, and after a restart that may have met a new Node
+        after = ["tailscaled.service" "tailscaled-set.service" "tailnet-peers.service"];
+        partOf = ["tailscaled-set.service" runtimeUnit];
+        serviceConfig = {
+          Type = "exec";
+          RemainAfterExit = true;
+          ExecStart = lib.getExe podRoutes;
+          StateDirectory = "${name}-pod-routes";
+          Restart = "on-failure";
+          RestartSec = 5;
+        };
+      };
       # a reload makes the table anew, with empty sets
       nftables.serviceConfig.ExecReload = lib.mkAfter [run];
       # its addresses, its servers and its guard come from the peers

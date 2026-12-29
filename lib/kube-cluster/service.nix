@@ -2286,7 +2286,8 @@
         # Its addresses, API servers and guard, found at run time
         (lib.mkIf (modeActive && onTailnet) (
           kube.tailnet.mkNode {
-            inherit pkgs instanceName isServer podSources;
+            inherit config pkgs instanceName isServer podSources dataDir;
+            nodeName = machine.name;
             distroName = name;
             runtimeUnit =
               if isServer
