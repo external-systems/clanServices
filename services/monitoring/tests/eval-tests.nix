@@ -392,6 +392,8 @@ in {
         port = (builtins.head etcd.relabel_configs).replacement;
       };
       listen = machines.mon.services.prometheus.listenAddress;
+      # D291: netif leaves the link of the declared address alone
+      owned = machines.mon.clanServices.networking.owners.monitoring-monitoring.interfaces;
       queries = lib.mapAttrs (_: query: query.tags) machines.mon.clanServices.tailnetPeers.queries;
       serverTags = (of "server").tags;
       targetTags = (of "target").tags;
@@ -408,6 +410,7 @@ in {
         port = "$1:2381";
       };
       listen = "10.90.0.1";
+      owned = ["^monitoring0"];
       queries = {
         monitoring-monitoring-targets = ["tag:monitoring-target"];
         monitoring-monitoring-k3s-nodes = ["tag:k3s-server" "tag:k3s-worker"];

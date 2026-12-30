@@ -109,15 +109,26 @@
   };
 in {
   clan = lib.recursiveUpdate base.clan {
-    inventory.instances.monitoring = {
-      module.name = "monitoring";
-      module.input = "self";
-      roles.server.machines.mon.settings = {
-        clusters = ["k3s"];
-        scrapeInterval = "5s";
-        tailnetAddress = own;
+    inventory.instances = {
+      monitoring = {
+        module.name = "monitoring";
+        module.input = "self";
+        roles.server.machines.mon.settings = {
+          clusters = ["k3s"];
+          scrapeInterval = "5s";
+          tailnetAddress = own;
+        };
+        roles.target.machines = lib.genAttrs ["alpha" "beta" "gamma" "mon"] (_: {});
       };
-      roles.target.machines = lib.genAttrs ["alpha" "beta" "gamma" "mon"] (_: {});
+      # a server with netif: IfState removes a link nobody claims (D291)
+      uplink.roles.default.machines.mon.settings.links.wan = {
+        interface = "eth1";
+        static = {
+          ipv4 = ["192.168.1.6/24"];
+          ipv6 = ["2001:db8:1::6/64"];
+        };
+        ra = false;
+      };
     };
   };
   nodes =
@@ -276,6 +287,11 @@ in {
           print(f"the new worker: every job is up {wait_up(NODES | {'k3s-4711'}, 180):.0f} s after it is Ready")
           # a node without the operator is no fault
           mon.wait_until_succeeds(f"curl -s -G --data-urlencode 'query=ALERTS{{alertname=~\"TargetDown|CiliumOperatorDown\"}}' {API}/query | jq -e '.data.result | length == 0'", timeout=90)
+
+      with subtest("the monitoring addresses survive a reapply of the network"):
+          mon.succeed("systemctl restart ifstate.service")
+          mon.succeed("ip -4 addr show dev monitoring0 | grep -F ${own.ipv4}/32")
+          mon.succeed("ip -6 addr show dev monitoring0 | grep -F ${own.ipv6}/128")
 
       with subtest("the server comes back from a reboot by itself"):
           mon.shutdown()
