@@ -478,7 +478,8 @@ in {
         # D97: one metrics-only client certificate per watched cluster,
         # from that cluster's client CA (the kube services' shared
         # `kube-pki-<cluster>` generator)
-        kubeGenerator = cluster: "monitoring-${instanceName}-kube-${cluster}";
+        kubeVars = import ../../lib/kube-cluster/vars.nix {inherit lib;};
+        kubeGenerator = kubeVars.metricsCertName instanceName;
         kubeFiles = cluster: config.clan.core.vars.generators.${kubeGenerator cluster}.files;
         tlsOf = cluster: {
           ca_file = (kubeFiles cluster)."server-ca.crt".path;
@@ -651,40 +652,15 @@ in {
                 };
               }
               // lib.optionalAttrs settings.kubeMetrics (lib.listToAttrs (map (cluster:
-                  lib.nameValuePair (kubeGenerator cluster) {
-                    # shared: it depends on the cluster's shared PKI, which
-                    # this machine does not define
-                    share = true;
-                    dependencies = ["kube-pki-${cluster}"];
-                    # deployed files Prometheus reads at run time (the
-                    # certificates too: no store path, one owner)
-                    files = lib.genAttrs ["client.crt" "client.key" "server-ca.crt"] (_: {
-                      owner = "prometheus";
-                      restartUnits = ["prometheus.service"];
-                    });
-                    runtimeInputs = with pkgs; [openssl coreutils];
-                    # 365 days: a credential off the cluster's nodes.
-                    # Renew with `clan vars generate --regenerate
-                    # --generator ${kubeGenerator cluster}` and a deploy.
-                    script = ''
-                      set -euo pipefail
-                      WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
-                      trap 'rm -rf "$WORK_DIR"' EXIT
-                      cp "$in/kube-pki-${cluster}/server-ca.crt" "$out/server-ca.crt"
-                      openssl ecparam -name prime256v1 -genkey -noout -out "$out/client.key"
-                      openssl req -new -key "$out/client.key" \
-                        -subj "/O=clan-monitoring/CN=clan-monitoring" \
-                        -out "$WORK_DIR/client.csr"
-                      printf 'keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' > "$WORK_DIR/ext.cnf"
-                      openssl x509 -req -sha256 -days 365 \
-                        -in "$WORK_DIR/client.csr" \
-                        -CA "$in/kube-pki-${cluster}/client-ca.crt" \
-                        -CAkey "$in/kube-pki-${cluster}/client-ca.key" \
-                        -set_serial "0x$(openssl rand -hex 16)" \
-                        -extfile "$WORK_DIR/ext.cnf" \
-                        -out "$out/client.crt"
-                    '';
-                  })
+                  lib.nameValuePair (kubeGenerator cluster) (lib.recursiveUpdate
+                    (kubeVars.mkMetricsCertGenerator {inherit pkgs instanceName cluster;}).${kubeGenerator cluster} {
+                      # deployed files Prometheus reads at run time (the
+                      # certificates too: no store path, one owner)
+                      files = lib.genAttrs ["client.crt" "client.key" "server-ca.crt"] (_: {
+                        owner = "prometheus";
+                        restartUnits = ["prometheus.service"];
+                      });
+                    }))
                 (builtins.attrNames clusterFacts)));
 
             services.prometheus = {

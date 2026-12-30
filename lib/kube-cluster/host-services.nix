@@ -32,6 +32,7 @@ in {
     hostServices = lib.sort (a: b: a.machine < b.machine) (
       lib.filter (entry: entry.host_service != null && entry.machine != "") (
         lib.mapAttrsToList (key: value: {
+          inherit (clanLib.parseScope key) instanceName;
           machine = (clanLib.parseScope key).machineName;
           host_service = value.host_service or null;
         }) (clanLib.selectExports (_: true) exports)
@@ -39,7 +40,7 @@ in {
     );
     scrapers =
       map (entry: {
-        inherit (entry) machine;
+        inherit (entry) machine instanceName;
         inherit (entry.host_service.scrape) hostPorts;
         kubeMetrics = entry.host_service.scrape.kubeMetrics or false;
         tag = entry.host_service.scrape.tag or null;
