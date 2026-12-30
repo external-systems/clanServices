@@ -338,6 +338,7 @@ D268 and D269. The machine with Headscale is off, a relay on another machine run
 | HD04 | A new machine does not join (control: it joins once Headscale is back) |
 | HD05 | Headscale starts again after the power cut, seconds after its first start, and every node is where it was |
 | HD06 | After a reboot the traffic leaves the relay for the direct path |
+| HD07 | HD02 again with Headscale stopped behind a web front that answers 503 |
 
 `headscale-relays` (`services/headscale/tests/vm/relays.nix`), clauses D267
 and D270:
@@ -451,5 +452,7 @@ suite boots a deploy over the tailnet.
   tailnet.
 - It asks Headscale (`/verify`) before it lets a client in. While
   Headscale does not answer it lets everyone in: a relay is needed most
-  then, and what it carries is encrypted end to end.
+  then, and what it carries is encrypted end to end. A web front that
+  answers 5xx in Headscale's place counts as no answer (D296): `derper`
+  itself takes it as a no, so a small program on loopback asks for it.
 - Not on the server's machine: that machine is the one it stands in for.

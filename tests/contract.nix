@@ -141,6 +141,7 @@
     "services/headscale/tests/vm/down.nix" = {
       "D268" = ["HD01" "HD02" "HD03" "HD04" "HD06"];
       "D269" = ["HD05"];
+      "D296" = ["HD07"];
     };
     "services/headscale/tests/vm/relays.nix" = {
       "D267" = ["HR04" "HR05"];

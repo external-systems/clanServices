@@ -16,7 +16,11 @@ in {
     };
   };
 
-  perSystem = _: {
+  perSystem = {pkgs, ...}: {
+    checks.headscale-relay-admission = pkgs.runCommand "headscale-relay-admission-check" {nativeBuildInputs = [pkgs.python3];} ''
+      RELAY_ADMISSION=${./relay_admission.py} python3 ${./tests/test_relay_admission.py}
+      touch $out
+    '';
     nix-unit.tests.headscale = import ./tests/eval-tests.nix {
       inherit module lib;
       inherit (self.lib) exportInterfaces;
