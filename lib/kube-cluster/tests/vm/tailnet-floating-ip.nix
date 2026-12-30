@@ -192,6 +192,23 @@ in {
           assert not failed, failed
           assert len(moves()) == before, moves()
 
+      with subtest("a reapply of the network keeps the public addresses (D293)"):
+          for name, machine in both.items():
+              code, out = machine.execute("netif-preview 2>&1")
+              print(f"{name}: a reapply would change:\n{out}")
+              machine.succeed("systemctl start netif-drift.service")
+          before = len(moves())
+          rules = {name: machine.succeed("ip rule; ip -6 rule") for name, machine in both.items()}
+          start_asking()
+          for machine in both.values():
+              machine.succeed("systemctl restart ifstate.service")
+          client.succeed("sleep 5")
+          failed = stop_asking("a reapply of the network")
+          assert not failed, failed
+          assert rules == {name: machine.succeed("ip rule; ip -6 rule") for name, machine in both.items()}
+          assert len(moves()) == before, moves()
+          answered("after the reapply")
+
       with subtest("a planned shutdown moves the addresses first"):
           if first != "beta":
               to_beta()

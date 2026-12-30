@@ -2332,6 +2332,8 @@ in {
       both = part combined;
       # the uplink of an entry is the kernel's, not Cilium's, and still filtered
       bothFiltersUplink = lib.elem "eth0" combined.clanServices.guards.rendered.filter.links;
+      # D293: a reapply of the network leaves its rules and links alone
+      owned = {inherit (combined.clanServices.networking.owners.public-entry) tables rulePriorities neighbours;};
       # the mover runs as no root, and may write that one state
       mover = {
         inherit (combined.systemd.services.floating-ip-web-ip.serviceConfig) DynamicUser ReadWritePaths SupplementaryGroups;
@@ -2372,6 +2374,11 @@ in {
         peers = ["tag:k3s-server" "tag:k3s-worker" "tag:k3s-entry"];
       };
       bothFiltersUplink = true;
+      owned = {
+        tables = [7200 7300 7400];
+        rulePriorities = [79 80 81 90 91 5280 5281 82];
+        neighbours = ["^eth0$"];
+      };
       node = {
         entry = false;
         node = true;
