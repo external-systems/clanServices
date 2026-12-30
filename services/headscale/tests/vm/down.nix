@@ -84,7 +84,10 @@ in {
       };
     };
   in {
-    server.imports = [holder];
+    server = {pkgs, ...}: {
+      imports = [holder];
+      environment.systemPackages = [pkgs.python3];
+    };
     relay.imports = [holder];
     a.imports = [client];
     b.imports = [client];
@@ -168,6 +171,21 @@ in {
         server.wait_until_succeeds("test \"$(headscale nodes list -o json | jq '[.[] | select(.connectedToControl)] | length')\" = 3", timeout=180)
         same = all(addresses(machine) == at[machine.name] for machine in [a, b])
         fact("HD05 every node is where it was", same and reaches(a, b) and reaches(b, a), json.dumps(at))
+
+    # A web front that outlives its Headscale answers 503, and that is no
+    # word about the client (D296; found on real servers 2026-12-30)
+    with subtest("Headscale is stopped behind a front that answers 503"):
+        server.succeed("systemctl stop headscale.service")
+        server.succeed("printf '%s\\n' 'import http.server, ssl' 'class H(http.server.BaseHTTPRequestHandler):' '    def do_GET(self): self.send_error(503)' '    do_POST = do_GET' 's = http.server.ThreadingHTTPServer((\"\", 443), H)' 'c = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)' 'c.load_cert_chain(\"/etc/headscale-test/cert.pem\", \"/etc/headscale-test/key.pem\")' 's.socket = c.wrap_socket(s.socket, server_side=True)' 's.serve_forever()' > /tmp/front.py")
+        server.succeed("systemd-run --unit=front $(command -v python3) /tmp/front.py")
+        a.wait_until_succeeds("test \"$(curl -s -o /dev/null -w '%{http_code}' https://server/health)\" = 503", timeout=30)
+        control("HD07 the front answers 503", True, "")
+        a.shutdown()
+        a.start()
+        a.wait_for_unit("multi-user.target")
+        back = reaches(a, b) and reaches(b, a)
+        fact("HD07 a rebooted node is back while the front answers 503", back and addresses(a) == at["a"], json.dumps(addresses(a)))
+        print(relay.succeed("journalctl -b -u headscale-tailnet-relay-admission --no-pager -o cat | sort | uniq -c | tail -5"))
 
     hostile_finish()
     print("TAILNET_HEADSCALE_DOWN_OK")

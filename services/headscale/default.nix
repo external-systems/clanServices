@@ -823,6 +823,11 @@ in {
           default = 3478;
           description = "STUN port (UDP).";
         };
+        admissionPort = mkOption {
+          type = types.port;
+          default = 17995;
+          description = "TCP port on loopback where the relay asks who may use it. What answers there asks Headscale.";
+        };
         tls = {
           mode = mkOption {
             type = types.enum ["letsencrypt" "files"];
@@ -907,11 +912,43 @@ in {
         ];
 
         systemd.services =
-          lib.mapAttrs (name: process: {
+          {
+            # derper reads "503" of a web front as a no (D296)
+            "${unit}-admission" = {
+              description = "Ask Headscale who may use the relay of ${instanceName}";
+              wantedBy = ["multi-user.target"];
+              environment.SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
+              serviceConfig = {
+                ExecStart = "${lib.getExe pkgs.python3} -I ${./relay_admission.py} ${toString settings.admissionPort} ${(lib.head servers).settings.serverUrl}/verify";
+                DynamicUser = true;
+                Restart = "always";
+                RestartSec = "2s";
+                CapabilityBoundingSet = "";
+                LockPersonality = true;
+                MemoryDenyWriteExecute = true;
+                NoNewPrivileges = true;
+                PrivateDevices = true;
+                ProtectClock = true;
+                ProtectControlGroups = true;
+                ProtectHome = true;
+                ProtectHostname = true;
+                ProtectKernelLogs = true;
+                ProtectKernelModules = true;
+                ProtectKernelTunables = true;
+                ProtectSystem = "strict";
+                RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+                RestrictNamespaces = true;
+                RestrictRealtime = true;
+                SystemCallArchitectures = "native";
+                SystemCallFilter = ["@system-service"];
+              };
+            };
+          }
+          // lib.mapAttrs (name: process: {
             description = "Tailscale relay (DERP and STUN) of ${instanceName}";
             wantedBy = ["multi-user.target"];
             wants = ["network-online.target"];
-            after = ["network-online.target"];
+            after = ["network-online.target" "${unit}-admission.service"];
             # derper wants <hostname>.crt and .key in one directory
             preStart =
               lib.optionalString files ''
@@ -943,7 +980,7 @@ in {
                   )
                   # only machines of this tailnet; while Headscale is down the
                   # relay lets everyone in, so that it is of use just then
-                  "-verify-client-url=${(lib.head servers).settings.serverUrl}/verify"
+                  "-verify-client-url=http://127.0.0.1:${toString settings.admissionPort}/"
                 ]
                 ++ lib.optionals (process.other != null) [
                   "-mesh-psk-file=/var/lib/${unit}/mesh.key"

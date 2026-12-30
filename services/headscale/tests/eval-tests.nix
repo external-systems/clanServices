@@ -431,7 +431,10 @@ in {
       inMap = s.server.add_region_to_map;
       files = lib.length s.paths;
       alone = hsSettings.derp.paths;
-      verified = lib.hasInfix "-verify-client-url=https://hs.infra.example.org/verify" two.laptop.config.systemd.services.headscale-tailnet-relay.serviceConfig.ExecStart;
+      verified = [
+        (lib.hasInfix "-verify-client-url=http://127.0.0.1:17995/" two.laptop.config.systemd.services.headscale-tailnet-relay.serviceConfig.ExecStart)
+        (lib.hasSuffix " 17995 https://hs.infra.example.org/verify" two.laptop.config.systemd.services.headscale-tailnet-relay-admission.serviceConfig.ExecStart)
+      ];
       ports = lib.elem 443 two.laptop.config.networking.firewall.allowedTCPPorts && lib.elem 3478 two.laptop.config.networking.firewall.allowedUDPPorts;
       clean = lib.filter (lib.hasPrefix "headscale/") (failed two.hs.config ++ failed two.laptop.config);
       sameRegion =
@@ -449,7 +452,7 @@ in {
       inMap = false;
       files = 1;
       alone = [];
-      verified = true;
+      verified = [true true];
       ports = true;
       clean = [];
       sameRegion = true;
@@ -485,9 +488,9 @@ in {
       oneMesh = lib.hasInfix "mesh" (start one "headscale-tailnet-relay-ipv4");
     };
     expected = {
-      all = ["headscale-tailnet-relay"];
-      both = ["headscale-tailnet-relay-ipv4" "headscale-tailnet-relay-ipv6"];
-      one = ["headscale-tailnet-relay-ipv4"];
+      all = ["headscale-tailnet-relay" "headscale-tailnet-relay-admission"];
+      both = ["headscale-tailnet-relay-admission" "headscale-tailnet-relay-ipv4" "headscale-tailnet-relay-ipv6"];
+      one = ["headscale-tailnet-relay-admission" "headscale-tailnet-relay-ipv4"];
       v4 = true;
       v6 = true;
       oneMesh = false;
