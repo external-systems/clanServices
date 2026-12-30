@@ -254,6 +254,10 @@ address.
 - An exported tag reaches what the grants name and nothing else. A laptop that
   becomes a target is no longer the owner's untagged machine: it reaches only
   what a service names. Watch servers this way, not the machine you work on.
+- Logs (`logs.enable`, D297): a target finds the server by its tag and writes to
+  TCP 3101 of the server's own tailnet address, so it needs no route. The server
+  lets in the addresses that carry the target's tag, whatever the policy allows
+  an untagged machine.
 - A router's CoreDNS and CoreRAD metrics are not read over the tailnet yet.
 
 ## 10. Service by service

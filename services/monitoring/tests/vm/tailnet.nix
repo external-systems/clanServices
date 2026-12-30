@@ -117,6 +117,7 @@ in {
           clusters = ["k3s"];
           scrapeInterval = "5s";
           tailnetAddress = own;
+          logs.enable = true;
         };
         roles.target.machines = lib.genAttrs ["alpha" "beta" "gamma" "mon"] (_: {});
       };
@@ -145,7 +146,7 @@ in {
         environment.systemPackages = [pkgs.curl];
         virtualisation = {
           cores = 2;
-          memorySize = 2048;
+          memorySize = 2560;
         };
       };
       other = {pkgs, ...}: {
@@ -180,7 +181,8 @@ in {
           return found
 
       def expected(nodes):
-          jobs = {job: nodes | {"mon"} for job in ("node", "frr", "systemd")}
+          jobs = {job: nodes | {"mon"} for job in ("node", "frr", "systemd", "logs")}
+          jobs["loki"] = {"mon"}
           jobs |= {f"k3s-{job}": nodes for job in ("cilium-agent", "cilium-envoy", "hubble", "kubelet", "cadvisor", "kubelet-resource", "kubelet-probes")}
           # the operator has two replicas, and they stay where they are
           return jobs | {"k3s-cilium-operator": {"alpha", "beta"}, "k3s-etcd": {"alpha"}, "k3s-apiserver": {"alpha"}}
@@ -212,7 +214,7 @@ in {
       # What refuses it is the machine it asks.
       at["other"] = join(other, head.succeed("headscale auth keys create tailnet --expiry 1h").strip())
       ready(alpha, ["alpha", "beta"])
-      for unit in ("prometheus", "alertmanager", "grafana", "nginx", "monitoring-push-k3s", "monitoring-announce"):
+      for unit in ("prometheus", "alertmanager", "grafana", "loki", "nginx", "monitoring-push-k3s", "monitoring-announce"):
           mon.wait_for_unit(f"{unit}.service", timeout=180)
 
       with subtest("the server finds every target and every node by tag"):
@@ -224,15 +226,20 @@ in {
           mon.wait_until_succeeds("curl -sf http://${own.ipv4}:3000/api/health", timeout=120)
           login = "admin:$(cat $(find -L /run/secrets /run/secrets.d /etc/secrets -path '*monitoring-grafana/admin-password' 2>/dev/null | head -1))"
           ask = f"curl -sf -u \"{login}\" http://${own.ipv4}:3000/api"
-          names = {"overview", "servers", "network", "kubernetes", "cilium", "etcd"}
+          names = {"overview", "servers", "network", "kubernetes", "cilium", "etcd", "logs"}
           mon.wait_until_succeeds(f"{ask}/search?tag=clan | jq -e 'length == {len(names)}'", timeout=60)
           # a rate needs two samples
           mon.wait_until_succeeds(f"curl -s -G --data-urlencode 'query=count(rate(container_cpu_usage_seconds_total[5m]))' {API}/query | jq -e '.data.result | length == 1'", timeout=180)
           queries = []
+          of_loki = []
           for name in sorted(names):
               board = json.loads(mon.succeed(f"{ask}/dashboards/uid/clan-{name}"))["dashboard"]
               for part in board["panels"]:
-                  queries += [(f"{name} / {part['title']}", target["expr"].replace("$machine", ".*").replace("$cluster", ".*")) for target in part["targets"]]
+                  asks = [(f"{name} / {part['title']}", target["expr"].replace("$machine", ".*").replace("$cluster", ".*")) for target in part["targets"]]
+                  if part["datasource"]["type"] == "loki":
+                      of_loki += asks
+                  else:
+                      queries += asks
           def silent(asked):
               found = []
               for title, expression in asked:
@@ -251,13 +258,26 @@ in {
               left = silent(left)
           print(f"{len(queries)} queries, without an answer after {time.monotonic() - started:.0f} s: {left}")
           assert not left, left
+          # the plugins come from the store: nothing here reaches grafana.com
+          plugins = {plugin["id"] for plugin in json.loads(mon.succeed(f"{ask}/plugins"))}
+          assert {"prometheus", "loki", "timeseries", "stat", "logs"} <= plugins, plugins
+          through = json.loads(mon.succeed(f"{ask}/datasources/name/Prometheus"))["uid"]
+          assert json.loads(mon.succeed(f"{ask}/datasources/proxy/uid/{through}/api/v1/query?query=up"))["data"]["result"], "Grafana does not reach Prometheus"
+          # Loki through Grafana, as a dashboard asks. No errors is an answer.
+          assert len(of_loki) == 4, of_loki
+          for title, expression in of_loki:
+              expression = expression.replace("$__auto", "5m").replace("$search", "")
+              mon.succeed(f"cat > /tmp/query <<'QUERY'\n{expression}\nQUERY")
+              answer = json.loads(mon.succeed(f"curl -s -G -u \"{login}\" --data-urlencode query@/tmp/query http://${own.ipv4}:3000/api/datasources/proxy/uid/clan-logs/loki/api/v1/query_range"))
+              assert answer["status"] == "success", (title, answer)
+              assert answer["data"]["result"] or "error" in expression, title
           # one process, three endpoints: nothing is stored twice
           for metric, job in [("apiserver_request_total", "k3s-apiserver"), ("kubelet_running_pods", "k3s-kubelet"), ("etcd_mvcc_db_total_size_in_bytes", "k3s-etcd")]:
               jobs = {sample["metric"]["job"] for sample in query(f"count by (job) ({metric})")}
               assert jobs == {job}, (metric, jobs)
 
       with subtest("only the server reads them"):
-          ports = [(9100, "http"), (9342, "http"), (9558, "http"), (9962, "http"), (2381, "http"), (10250, "https"), (6443, "https")]
+          ports = [(9100, "http"), (9342, "http"), (9558, "http"), (2020, "http"), (9962, "http"), (2381, "http"), (10250, "https"), (6443, "https")]
           for port, scheme in ports:
               assert answers(mon, at["alpha"][0], port, scheme), f"control: mon does not reach {port}"
               assert not answers(other, at["alpha"][0], port, scheme), f"other reaches {port}"
@@ -288,6 +308,58 @@ in {
                   print(head.execute("headscale nodes routes list || headscale nodes --help")[1])
                   raise
           assert query("up{cluster=\"other\"}") == [], "a forged label stands"
+
+      def lines(selector, text):
+          """What Loki has of the last hour with this text: (labels, line)."""
+          out = mon.succeed(f"curl -s -G --data-urlencode 'query={selector} |= \"{text}\"' --data-urlencode 'limit=50' http://127.0.0.1:3100/loki/api/v1/query_range")
+          return [(stream["stream"], value[1]) for stream in json.loads(out)["data"]["result"] for value in stream["values"]]
+
+      def arrives(selector, text, limit=60):
+          started = time.monotonic()
+          while time.monotonic() - started < limit:
+              found = lines(selector, text)
+              if found:
+                  print(f"FINDING {text}: in Loki after {time.monotonic() - started:.0f} s, {found[0][0]}")
+                  return found
+              time.sleep(2)
+          for machine in [alpha, beta, mon]:
+              print(machine.execute("systemctl status fluent-bit --no-pager | head -20; journalctl -b -u fluent-bit --no-pager | tail -12; cat /run/monitoring-monitoring/*.env*")[1])
+          print(mon.execute("journalctl -b -u loki -u nginx --no-pager | tail -20; nft list table inet monitoring-monitoring-logs")[1])
+          raise Exception(f"not in Loki after {limit} s: {text}")
+
+      with subtest("the logs of every machine and of the pods arrive (D297)"):
+          for machine in [alpha, beta, mon]:
+              machine.succeed(f"logger -p user.err -t trial line-of-{machine.name}")
+          for machine in [alpha, beta, mon]:
+              labels, line = arrives(f"{{job=\"journal\",machine=\"{machine.name}\"}}", f"line-of-{machine.name}")[0]
+              assert line == f"line-of-{machine.name}" and labels["level"] == "error", (labels, line)
+          alpha.succeed(f"{KUBECTL} -n monitoring exec inside -- sh -c 'echo line-of-the-pod > /proc/1/fd/1'")
+          labels, line = arrives("{job=\"pods\"}", "line-of-the-pod")[0]
+          assert (labels["machine"], labels["namespace"], labels["pod"], labels["container"], line) == ("beta", "monitoring", "inside", "main", "line-of-the-pod"), (labels, line)
+          streams = json.loads(mon.succeed("curl -s -G --data-urlencode 'match[]={job=~\".+\"}' http://127.0.0.1:3100/loki/api/v1/series"))["data"]
+          print(f"FINDING {len(streams)} streams")
+          assert not [stream for stream in streams if "session-" in stream.get("unit", "")], streams
+
+      with subtest("the way for logs is for writes, and for the targets"):
+          front = f"http://{at['mon'][0]}:3101/loki/api/v1"
+          def code(machine, address, method="GET"):
+              return machine.execute(f"curl -s -m 4 -o /dev/null -w '%{{http_code}}' -X {method} -H 'Content-Type: application/json' -d '{{}}' {address}")[1].strip()
+          assert code(alpha, f"{front}/push", "POST") not in ("000", "403"), "control: a target may write"
+          assert code(alpha, f"{front}/push") == "403", "a target reads at the push path"
+          assert code(alpha, f"{front}/labels") == "403", "a target reads the logs"
+          assert code(other, f"{front}/push", "POST") == "000", "the owner's untagged machine writes"
+          assert code(other, f"http://{at['mon'][0]}:3100/ready") == "000", "Loki answers the tailnet"
+          for path in ("/run/secrets", "/etc/rancher"):
+              code_, out = alpha.execute(f"nsenter -m -t $(systemctl show -P MainPID fluent-bit) ls {path} 2>&1")
+              assert code_ != 0 or not out.strip(), f"the sender reads {path}: {out}"
+
+      with subtest("the server is away: the lines wait"):
+          mon.succeed("systemctl stop loki.service")
+          alpha.succeed("logger -t trial line-of-the-outage")
+          time.sleep(25)
+          alpha.succeed("systemctl restart fluent-bit.service")
+          mon.succeed("systemctl start loki.service; systemctl reload nftables.service")
+          arrives("{job=\"journal\",machine=\"alpha\"}", "line-of-the-outage", 180)
 
       with subtest("nobody else reaches the server"):
           def pod(namespace, name, port, path="/"):
@@ -321,6 +393,8 @@ in {
           gamma.start()
           alpha.wait_until_succeeds(f"{KUBECTL} get node k3s-4711 | grep -w Ready", timeout=420)
           print(f"the new worker: every job is up {wait_up(NODES | {'k3s-4711'}, 180):.0f} s after it is Ready")
+          gamma.succeed("logger -t trial line-of-the-new-worker")
+          arrives("{job=\"journal\",machine=\"k3s-4711\"}", "line-of-the-new-worker")
           # a node without the operator is no fault
           mon.wait_until_succeeds(f"curl -s -G --data-urlencode 'query=ALERTS{{alertname=~\"TargetDown|CiliumOperatorDown\"}}' {API}/query | jq -e '.data.result | length == 0'", timeout=90)
 

@@ -72,7 +72,8 @@
             members = lib.genAttrs (builtins.attrNames roles.default.machines) (name: {server = name == "alpha";});
           };
         };
-        nixosModule = {};
+        # a node is a machine whose pods' logs are read
+        nixosModule.services.k3s.enable = true;
       };
     };
   };
@@ -200,6 +201,71 @@ in {
       home = true;
       kept = ["7d" true];
       onceOnly = ["k3s-kubelet" "k3s-apiserver"];
+    };
+  };
+  # D297: writes only, from the targets only, and no login needed because
+  # Loki answers nobody but this machine
+  test_logs = let
+    inventory = logs:
+      lib.recursiveUpdate baseInventory {
+        instances.monitoring.roles = {
+          server.machines.mon.settings =
+            {inherit logs;}
+            // {
+              tailnetAddress = {
+                ipv4 = "10.90.0.1";
+                ipv6 = "fd00:90::1";
+              };
+            };
+          target.machines.plain = {};
+        };
+      };
+    on = configsOf (inventory {enable = true;});
+    off = configsOf (inventory {});
+    fabric = configsOf (lib.recursiveUpdate baseInventory {instances.monitoring.roles.server.machines.mon.settings.logs.enable = true;});
+    of = role: (builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "monitoring" && scope.roleName == role) (mkEvaled (inventory {enable = true;})).config.exports))).tailnet;
+    outputs = config: map (output: "${output.match} ${output.host}:${toString output.port}") config.services.fluent-bit.settings.pipeline.outputs;
+    loki = on.mon.services.loki.configuration;
+    inherit (on.mon.services.nginx.virtualHosts.monitoring-logs) listen locations;
+  in {
+    expr = {
+      off = map (config: config.services.loki.enable || config.services.fluent-bit.enable) (builtins.attrValues off);
+      listen = [loki.server.http_listen_address (map (entry: "${entry.addr}:${toString entry.port}") listen)];
+      ways = builtins.attrNames locations;
+      kept = [loki.limits_config.retention_period loki.limits_config.reject_old_samples_max_age loki.limits_config.ingestion_rate_mb];
+      grant = lib.filter (grant: grant.src == ["tag:monitoring-target"]) (of "server").grants;
+      senders = lib.hasInfix "ip saddr @senders4 accept" on.mon.networking.nftables.tables.monitoring-monitoring-logs.content;
+      # by tag, and the server its own address
+      node = outputs on.alpha;
+      server = outputs on.mon;
+      files = on.plain.systemd.services.fluent-bit.serviceConfig.EnvironmentFile;
+      may = map (config: config.systemd.services.fluent-bit.serviceConfig.AmbientCapabilities) [on.mon on.alpha];
+      guarded = lib.hasInfix "2020 } counter drop" on.plain.networking.nftables.tables.monitoring-monitoring.content;
+      plugins = map (config: map (plugin: plugin.pname) config.services.grafana.declarativePlugins) [on.mon off.mon];
+      reader = map (source: source.name) on.mon.services.grafana.provision.datasources.settings.datasources;
+      needsTailnet = lib.any (item: !item.assertion && lib.hasInfix "`logs.enable` needs `tailnetAddress`" item.message) fabric.mon.assertions;
+    };
+    expected = {
+      off = map (_: false) (builtins.attrNames off);
+      listen = ["127.0.0.1" ["10.90.0.1:3101"]];
+      ways = ["/" "= /loki/api/v1/push"];
+      kept = ["72h" "72h" 0.25];
+      grant = [
+        {
+          src = ["tag:monitoring-target"];
+          dst = ["tag:monitoring-server"];
+          ip = ["tcp:3101"];
+        }
+      ];
+      senders = true;
+      node = ["journal \${LOGS_HOST}:3101" "pods \${LOGS_HOST}:3101"];
+      server = ["journal 10.90.0.1:3101"];
+      files = ["/run/monitoring-monitoring/address.env" "/run/monitoring-monitoring/address.env.logs"];
+      may = [[] ["CAP_DAC_READ_SEARCH"]];
+      guarded = true;
+      plugins = [["prometheus" "loki"] ["prometheus"]];
+      reader = ["Prometheus" "Loki"];
+      needsTailnet = true;
     };
   };
   test_kubeMetricsCredential = {
