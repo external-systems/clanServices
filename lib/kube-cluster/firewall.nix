@@ -41,6 +41,8 @@ in {
     # the class `scrapers` joins those rows, as its guard table lets one
     # row alone judge a port (./tailnet.nix)
     metricsFromScrapers ? false,
+    # on a tailnet: who reads proxy logs through the API (D294)
+    apiFromReaders ? false,
   }: let
     scrapers = lib.optional metricsFromScrapers "scrapers";
   in
@@ -51,7 +53,7 @@ in {
           # (the translation keeps the pod source)
           name = "api";
           ports = [kubeapiPort];
-          from = ["members" "pods"] ++ scrapers;
+          from = ["members" "pods"] ++ scrapers ++ lib.optional apiFromReaders "readers";
           on = isServer;
         }
         {

@@ -67,7 +67,8 @@ in rec {
     (lib.groupBy (e: e.ingress.instance) mine);
 
   # Who reads the logs of proxies here (D253): [{ name; namespaces;
-  # addresses = { v4; v6; }; }], one per instance, sorted by name.
+  # addresses = { v4; v6; }; tags; }], one per instance, sorted by name.
+  # `tags`: who they are on a tailnet, where no address is known.
   resolveLogs = {
     clanLib,
     exports,
@@ -84,6 +85,7 @@ in rec {
     in {
       inherit name;
       namespaces = lib.unique (lib.concatMap (e: e.logs.namespaces) found);
+      tags = lib.unique (builtins.filter (tag: tag != null) (map (e: e.logs.tag or null) found));
       addresses = {
         v4 = family false addresses;
         v6 = family true addresses;

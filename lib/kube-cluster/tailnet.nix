@@ -17,14 +17,14 @@
   };
 
   # rows: the matrix of ./firewall.nix. A row's classes `members` and
-  # `servers` (and `scrapers`) are sets filled at run time; `pods` and `meshPods` are the
+  # `servers` (and `scrapers`, `readers`) are sets filled at run time; `pods` and `meshPods` are the
   # ranges of `podSources`. A class this table does not know fails.
   mkGuardTable = {
     rows,
     podSources,
   }: let
     sourcesOf = key: class:
-      if lib.elem class ["members" "servers" "scrapers"]
+      if lib.elem class ["members" "servers" "scrapers" "readers"]
       then "@${class}${lib.removePrefix "v" key}"
       else if lib.elem class ["pods" "meshPods"]
       then setOf podSources.${key}
@@ -47,6 +47,10 @@
     ${lib.optionalString (lib.any (row: lib.elem "scrapers" row.from) rows) ''
       ${set "scrapers4" "ipv4_addr"}
       ${set "scrapers6" "ipv6_addr"}
+    ''}
+    ${lib.optionalString (lib.any (row: lib.elem "readers" row.from) rows) ''
+      ${set "readers4" "ipv4_addr"}
+      ${set "readers6" "ipv6_addr"}
     ''}
     ${lib.concatMapStringsSep "\n" chain rows}
     chain origin {
@@ -150,6 +154,7 @@ in {
     tags,
     # the tags of the machines that read this cluster's metrics
     scraperTags ? [],
+    readerTags ? [],
     nodeName,
     dataDir,
   }: let
@@ -198,7 +203,8 @@ in {
         servers = "${name}-servers";
         members = "${name}-members";
       }
-      // lib.optionalAttrs (scraperTags != []) {scrapers = "${name}-scrapers";};
+      // lib.optionalAttrs (scraperTags != []) {scrapers = "${name}-scrapers";}
+      // lib.optionalAttrs (readerTags != []) {readers = "${name}-readers";};
     haproxyConfig = "/run/${name}/haproxy.cfg";
     distroConfig = "/etc/rancher/${distroName}/config.yaml.d/50-tailnet-${instanceName}.yaml";
     program = pkgs.writers.writePython3 "tailnet-node" {flakeIgnore = ["E501"];} (builtins.readFile ./tailnet-node.py);
@@ -221,9 +227,14 @@ in {
         tags = [tags.server tags.worker];
         inherit run;
       };
-      # nobody waits for a scraper
+      # nobody waits for a scraper or a reader
       "${name}-scrapers" = lib.mkIf (scraperTags != []) {
         tags = scraperTags;
+        required = false;
+        inherit run;
+      };
+      "${name}-readers" = lib.mkIf (readerTags != []) {
+        tags = readerTags;
         required = false;
         inherit run;
       };

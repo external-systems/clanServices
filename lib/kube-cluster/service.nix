@@ -394,6 +394,8 @@
       clusterName = instanceName;
     };
     apiUsers = ingresses ++ logReaders;
+    # on the tailnet a reader is its tag
+    readerTags = lib.optionals onTailnet (lib.unique (lib.concatMap (reader: reader.tags) logReaders));
 
     # The state beacon (D78): one word about this member's data, for
     # the init decider of the clusterInit server.
@@ -825,6 +827,7 @@
           inherit isServer kubeapiPort supervisorPort beaconPort;
           inherit (distro) supervisor;
           inherit (settings.firewall) kubeletFromPods;
+          apiFromReaders = readerTags != [];
           metricsFromScrapers = onTailnet && lib.any (scraper: scraper.kubeMetrics) hostServices.scrapers;
           # DP-K20: a scraper reads the declared node ports;
           # DP-K24: pods reach a host service of THIS node
@@ -869,7 +872,7 @@
             }
             # specs/ingress.md §10.2: an entry machine reads the API, and
             # so does a reader of proxy logs
-            ++ lib.optional (isServer && apiUsers != []) {
+            ++ lib.optional (isServer && apiUsers != [] && readerTags == []) {
               name = "ingress-api";
               ports = [kubeapiPort];
               from = ["ingressEntries"];
@@ -893,6 +896,7 @@
           members = addrs roleMembers;
           servers = addrs serverMembers;
           scrapers = addrs [];
+          readers = addrs [];
           ingressEntries = {
             v4 = lib.unique (lib.concatMap (i: i.addresses.v4) apiUsers);
             v6 = lib.unique (lib.concatMap (i: i.addresses.v6) apiUsers);
@@ -2440,6 +2444,7 @@
               {api = kubeapiPort;}
               // lib.optionalAttrs distro.supervisor {supervisor = supervisorPort;};
             tags = tailnetTags;
+            readerTags = lib.optionals isServer readerTags;
             scraperTags = lib.unique (map (scraper: scraper.tag) (builtins.filter (scraper: scraper.tag != null) hostServices.scrapers));
           }
         ))

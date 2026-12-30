@@ -125,6 +125,48 @@
       (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machineName) exports))
     );
   transportAddress = exports: machineName: lib.findFirst (_: true) null (transportAddresses exports machineName);
+
+  # A machine that others reach over the clan's tailnet only (D294): its
+  # addresses are known at run time, so it is found by its tag.
+  tailnetLink = "tailscale0";
+  onTailnet = exports: machineName:
+    transportAddresses exports machineName
+    == []
+    && lib.any (value: (value.private_network.interface or "") == tailnetLink)
+    (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == machineName) exports));
+  tailnetRanges = builtins.attrValues (import ../../lib/kube-cluster {inherit lib;}).tailnet.ranges;
+  apiTagOf = machineName: "tag:crowdsec-api-${machineName}";
+  apiUserTagOf = machineName: "tag:crowdsec-user-${machineName}";
+  logsTagOf = instance: "tag:ingress-logs-${instance}";
+  # What a machine is to CrowdSec on the tailnet, by its role here: the
+  # Local API others use, or one of its users.
+  crowdsecTailnet = {
+    exports,
+    roles,
+    machineName,
+    localApi,
+  }: let
+    named = role: s:
+      if role == "entry"
+      then
+        if s.crowdsec.enable
+        then s.crowdsec.localApi
+        else null
+      else s.localApi;
+    users =
+      lib.concatMap (role:
+        builtins.attrNames (lib.filterAttrs (name: m: name != machineName && named role m.settings == machineName) (roles.${role}.machines or {})))
+      ["entry" "reader" "bouncer"];
+    serves = users != [] && onTailnet exports machineName;
+    uses = localApi != null && localApi != machineName && onTailnet exports localApi;
+  in {
+    tags = lib.optional serves (apiTagOf machineName) ++ lib.optional uses (apiUserTagOf localApi);
+    grants = lib.optional serves {
+      src = [(apiUserTagOf machineName)];
+      dst = [(apiTagOf machineName)];
+      ip = ["tcp:17990"];
+    };
+  };
 in {
   _class = "clan.service";
   manifest = {
@@ -134,7 +176,7 @@ in {
     readme = builtins.readFile ./README.md;
     exports = {
       inputs = ["netif" "node_transport" "private_network" "ingress_backend" "kube_cluster" "floating_ip"];
-      out = ["ingress" "ingress_backend" "ingress_logs"];
+      out = ["ingress" "ingress_backend" "ingress_logs" "tailnet"];
     };
   };
 
@@ -1144,6 +1186,15 @@ in {
       '';
     in {
       exports = mkExports {
+        # a machine that may serve or use the bans of another
+        tailnet = crowdsecTailnet {
+          inherit exports roles;
+          machineName = machine.name;
+          localApi =
+            if settings.crowdsec.enable
+            then settings.crowdsec.localApi
+            else null;
+        };
         ingress = {
           instance = instanceName;
           inherit (settings) cluster tags;
@@ -1683,16 +1734,39 @@ in {
       machine,
       exports,
       mkExports,
+      roles,
       ...
     }: let
       cluster = clusterOf exports settings.cluster;
       unit = "ingress-logs-${instanceName}";
       generator = identity.logsGeneratorName instanceName;
+      # the cluster gives its servers no address before they run
+      byTag = cluster.facts != null && cluster.apiServers == [] && onTailnet exports machine.name;
+      serversFile = "/run/${unit}-servers/servers.cfg";
+      crowdsec = crowdsecTailnet {
+        inherit exports roles;
+        machineName = machine.name;
+        inherit (settings) localApi;
+      };
     in {
       exports = mkExports {
+        tailnet = {
+          tags = crowdsec.tags ++ lib.optional byTag (logsTagOf instanceName);
+          grants =
+            crowdsec.grants
+            ++ lib.optional byTag {
+              src = [(logsTagOf instanceName)];
+              dst = ["tag:${settings.cluster}-server"];
+              ip = ["tcp:${toString cluster.facts.apiPort}"];
+            };
+        };
         ingress_logs = {
           instance = instanceName;
           inherit (settings) cluster;
+          tag =
+            if byTag
+            then logsTagOf instanceName
+            else null;
           namespaces = lib.unique (lib.mapAttrsToList (_: p: p.namespace) settings.proxies);
         };
       };
@@ -1701,6 +1775,22 @@ in {
         pkgs,
         ...
       }: {
+        imports = [../../lib/tailnet-peers];
+        clanServices.tailnetPeers.queries = lib.mkIf byTag {
+          ${unit} = {
+            tags = ["tag:${settings.cluster}-server"];
+            required = false;
+            run = pkgs.writeShellScript "${unit}-servers" ''
+              set -eu
+              new=$(${lib.getExe pkgs.jq} -r '[.peers[].ipv4 | select(. != null)] | unique | .[] | "    server s\(gsub("[.]"; "-")) \(.):${toString cluster.facts.apiPort}"' "$1")
+              if [ -z "$new" ] || [ "$(cat ${serversFile} 2>/dev/null || true)" = "$new" ]; then exit 0; fi
+              ${pkgs.coreutils}/bin/mkdir -p ${dirOf serversFile}
+              printf '%s\n' "$new" > ${serversFile}.new
+              ${pkgs.coreutils}/bin/mv ${serversFile}.new ${serversFile}
+              ${config.systemd.package}/bin/systemctl --no-block restart ${unit}-api.service
+            '';
+          };
+        };
         assertions =
           map (message: {
             assertion = false;
@@ -1708,9 +1798,9 @@ in {
           })
           (lib.optional (settings.proxies == {}) "the role `reader` has no `proxies` to read"
             ++ lib.optional (cluster.facts == null) "no kube service instance is named '${settings.cluster}' (`cluster`)"
-            ++ lib.optional (cluster.facts != null && cluster.apiServers == []) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
+            ++ lib.optional (cluster.facts != null && cluster.apiServers == [] && !byTag) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
             ++ lib.optional (cluster.facts != null && cluster.ca == "") "the CA of the cluster '${settings.cluster}' is not generated yet: run `clan vars generate` for its servers first"
-            ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of the cluster's `site`");
+            ++ lib.optional (transportAddresses exports machine.name == [] && !byTag) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of the cluster's `site`");
         clan.core.vars.generators = lib.recursiveUpdate (identity.logsGenerator {
           inherit pkgs;
           instance = instanceName;
@@ -1720,6 +1810,10 @@ in {
           servers = cluster.apiServers;
           port = settings.apiPort;
           ca = pkgs.writeText "${unit}-cluster-ca.crt" cluster.ca;
+          serversFile =
+            if byTag
+            then serversFile
+            else null;
           tokenPath = config.clan.core.vars.generators.${generator}.files.token.path;
         };
       };
@@ -1735,7 +1829,22 @@ in {
         description = "The machine with the Local API: any other machine with a role in this instance. While it is away the bans here stay, and no new one arrives.";
       };
     };
-    perInstance = _: {};
+    perInstance = {
+      exports,
+      machine,
+      mkExports,
+      roles,
+      settings,
+      ...
+    }: {
+      exports = mkExports {
+        tailnet = crowdsecTailnet {
+          inherit exports roles;
+          machineName = machine.name;
+          inherit (settings) localApi;
+        };
+      };
+    };
   };
 
   # What one instance cannot see: the machine's instances together, and
@@ -1965,6 +2074,14 @@ in {
               plugins = plugins (lib.unique (clients ++ [machine.name]));
               machine = machine.name;
               apiAddress = transportAddress exports api;
+              apiTag =
+                if api != machine.name && onTailnet exports api && onTailnet exports machine.name
+                then apiTagOf api
+                else null;
+              userTag =
+                if lib.any (name: name != machine.name && onTailnet exports name) clients && onTailnet exports machine.name
+                then apiUserTagOf machine.name
+                else null;
               clientAddresses = lib.unique (lib.concatMap (transportAddresses exports) (builtins.filter (name: name != machine.name) clients));
               logs = lib.optionals (lib.any (i: (settingsOf i).crowdsec.enable) (builtins.attrValues entries)) (builtins.attrNames entries);
               ssh = lib.any (i: (settingsOf i).crowdsec.ssh.enable) (builtins.attrValues entries);
@@ -1980,6 +2097,8 @@ in {
                 lib.concatMap (transportAddresses exports) (lib.unique (crowdsecMachines ++ [api]))
                 # a cluster's servers speak to its proxies from these too
                 ++ builtins.filter (a: a != null) (lib.concatMap (name: map (nodeAddress exports name) [false true]) crowdsecMachines)
+                # they speak to each other over it, from addresses nobody knows here
+                ++ lib.optionals (lib.any (onTailnet exports) crowdsecMachines) tailnetRanges
                 ++ lib.concatMap addressesOf (builtins.attrValues entries)
                 ++ lib.concatMap (i: lib.concatMap (m: ranges m.settings.trustedProxies) (builtins.attrValues (i.roles.entry.machines or {}))) (builtins.attrValues instances)
                 ++ lib.concatMap (c: c.never) (lib.concatMap crowdsecOf crowdsecMachines)
