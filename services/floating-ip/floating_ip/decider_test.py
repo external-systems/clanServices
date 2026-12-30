@@ -388,6 +388,18 @@ def case_unhealthy_holder_control():
     result("control-healthy-holder-moves", world.count("move") == 2, f"moves {world.count('move')}")
 
 
+def case_says_why():
+    """A node that holds nothing says once why it may not, and once that it may."""
+    world, d = make()
+    world.lock["data"] = {"holderIdentity": "other", "renewTime": "x"}
+    world.ok = False
+    world.run(d, 5, between=lambda: world.other_renews())
+    world.ok = True
+    world.run(d, 5, between=lambda: world.other_renews())
+    said = [line for line in world.lines if "healthy" in line]
+    result("says-why-it-is-unhealthy", said == ["unhealthy: no path", "healthy"], str(said))
+
+
 def case_deadline():
     """The provider is told its deadline below the decider's timeout."""
     command = [sys.executable, "-c", "import os; print(os.environ['FLOATING_IP_DEADLINE'])"]
@@ -787,6 +799,7 @@ def main():
         case_takeover_flapping_api,
         case_unhealthy_holder,
         case_unhealthy_holder_control,
+        case_says_why,
         case_deadline,
         case_staged_move,
         case_staged_move_control,

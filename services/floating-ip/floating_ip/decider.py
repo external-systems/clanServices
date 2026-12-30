@@ -473,6 +473,8 @@ class Decider:
         self.recheck_at = None
         self.bad_since = None
         self.good_since = None
+        # why this node may not hold the addresses, as last logged
+        self.said = None
         # the addresses of the instance known to point here (holder only)
         self.here = set()
         # the Lease as last seen, and when (our clock) it last changed
@@ -567,6 +569,11 @@ class Decider:
         leaving = self.sys.leaving()
         if leaving:
             ok, why = False, "this machine shuts down"
+        if why != self.said:
+            # also on a node that holds nothing: nobody holding the
+            # addresses has a reason, and it is looked for here
+            self.log("healthy" if ok else f"unhealthy: {why}")
+            self.said = why
         if ok:
             self.bad_since = None
             self.good_since = t if self.good_since is None else self.good_since
