@@ -75,13 +75,45 @@ largest histograms nobody reads here (D295).
 7 days (`retention`), and at most 5 GB (`retentionSize`): over that, the
 oldest samples go first.
 
+## Logs
+
+`logs.enable = true` on the server (it needs `tailnetAddress`) keeps the
+logs too:
+
+- **What:** the journal of every target, and on a cluster's node the
+  output of every pod. Three days (`logs.retention`).
+- **Where to read:** Grafana, the dashboard **Logs** (search, errors, by
+  machine), or **Explore** with the source Loki.
+- **How it gets there:** Fluent Bit on the target finds the server by
+  its tag and writes to port 3101. That port takes writes only, from the
+  targets only. Loki has no login, so it answers on the server itself
+  and nowhere else.
+- **The disk:** Loki has no limit for it. `logs.rate` (256 KiB of text
+  per second, all machines together) is one: a line past it waits on its
+  machine, and the alert `DiskAlmostFull` watches the rest.
+- **The server is away:** each machine keeps up to 256 MB on its disk
+  and sends it later. Lost lines raise `LogsLost`.
+- **Secrets:** what a program writes to its log is then on the server
+  too, and everybody with a login to Grafana reads it.
+
+Labels are few on purpose: `job` (`journal` or `pods`), `machine`,
+`unit`, `namespace`, `container`. The pod, the level and the program are
+metadata: `{job="journal"} | level="error"`.
+
+| Question | Query |
+|---|---|
+| Who logged in over SSH | `{job="journal"} \|= "Accepted publickey"` |
+| Whom CrowdSec banned | `{unit="ingress-crowdsec.service"} \|= "ban on"` |
+| One pod | `{job="pods",namespace="shop"} \| pod="web-0"` |
+
 ## Dashboards
 
 Grafana starts on **Overview**. The menu "Dashboards" has the others:
 **Servers**, **Network** (BGP, BFD, who holds the public addresses, the
 tailnet), and with a watched cluster **Kubernetes**, **Cilium** and
-**etcd**. They are made in `dashboards.nix` and cannot be changed in
-Grafana: save a copy there. `grafana.dashboards = false` leaves them out.
+**etcd**; with `logs.enable` also **Logs**. They are made in `dashboards.nix` and cannot be changed in
+Grafana: save a copy there. Grafana's plugins come from Nix: it installs
+none by itself; add one with `services.grafana.declarativePlugins`. `grafana.dashboards = false` leaves them out.
 
 ## What is open
 
@@ -93,6 +125,8 @@ Everything is closed until a row names it.
 | Tier A ports (9962 to 9965; 2381 on servers) on the nodes of `clusters`, for the server | the kube services, from the server's `host_service` export |
 | Tier B ports (10250 on every node; the API port on servers), for the server | the kube services, when the export says `kubeMetrics` |
 | The push port (9201), for the pods of `clusters`. Never Prometheus's port | the fabric (on a member) or the kube services (on a node): the clusters' pod CIDRs |
+| The logs' port (3101) of the server, for the targets | the server: a table of its own with the targets' tailnet addresses |
+| Fluent Bit's own metrics (2020), for the server | the target, like its exporters |
 | Which pods may push | a namespace label: `clan.lol/to-remote-write=allow`. Every other namespace is refused in the cluster |
 
 Grafana and Alertmanager have no row: reach them through an SSH tunnel
@@ -168,7 +202,8 @@ Pods never reach Prometheus. They write to the push port, 9201:
 
 `defaultRules` (on) loads a minimal rule set: a target down, a BGP
 session down, a guard lockdown, a source filter missing, Cilium drift
-(`CILIUM DRIFT` in a node's journal) and a stale probe. Every target runs the clan state probe
+(`CILIUM DRIFT` in a node's journal), a stale probe, a disk that is
+nearly full and lost log lines. Every target runs the clan state probe
 every 30 s; the node exporter serves what it saw (`clan_*` series).
 
 One receiver, a webhook:

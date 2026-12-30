@@ -9,6 +9,11 @@
     type = "prometheus";
     uid = "\${source}";
   };
+  # Loki, the data source of a panel with `loki = true` (D297)
+  logs = {
+    type = "loki";
+    uid = "clan-logs";
+  };
   # a drop-down of the values of one label
   choice = name: label: query: {
     inherit name label;
@@ -43,18 +48,28 @@
     goodFrom ? null,
     description ? "",
     max ? null,
+    loki ? false,
+    # the lines themselves, not a graph
+    lines ? false,
     ...
-  }: {
+  }: let
+    from =
+      if loki
+      then logs
+      else source;
+  in {
     id = index + 1;
     inherit title description;
     type =
-      if stat
+      if lines
+      then "logs"
+      else if stat
       then "stat"
       else "timeseries";
-    datasource = source;
+    datasource = from;
     targets = lib.imap0 (number: legend: {
       refId = lib.elemAt lib.upperChars number;
-      datasource = source;
+      datasource = from;
       expr = queries.${legend};
       legendFormat = legend;
       instant = stat;
@@ -117,7 +132,14 @@
         );
     };
     options =
-      if stat
+      if lines
+      then {
+        showTime = true;
+        wrapLogMessage = true;
+        sortOrder = "Descending";
+        enableLogDetails = true;
+      }
+      else if stat
       then {
         reduceOptions.calcs = ["lastNotNull"];
         colorMode = "background";
@@ -137,7 +159,8 @@
   # numbers four in a row, graphs two in a row, in the order given
   place = panels: let
     stats = builtins.filter (p: p.stat or false) panels;
-    graphs = builtins.filter (p: !(p.stat or false)) panels;
+    graphs = builtins.filter (p: !(p.stat or false) && !(p.lines or false)) panels;
+    texts = builtins.filter (p: p.lines or false) panels;
     below = 4 * ((builtins.length stats + 3) / 4);
   in
     lib.imap0 (i: p:
@@ -161,7 +184,19 @@
           y = below + 8 * (i / 2);
         };
       })
-    graphs;
+    graphs
+    # the lines take the whole width, below everything
+    ++ lib.imap0 (i: p:
+      panel (builtins.length stats + builtins.length graphs + i) p
+      // {
+        gridPos = {
+          h = 14;
+          w = 24;
+          x = 0;
+          y = below + 8 * ((builtins.length graphs + 1) / 2) + 14 * i;
+        };
+      })
+    texts;
   dashboard = uid: title: variables: panels: {
     inherit title;
     uid = "clan-${uid}";
@@ -198,6 +233,17 @@
   };
 
   on = ''instance=~"$machine"'';
+  sent = ''machine=~"$machine"'';
+  search = {
+    name = "search";
+    label = "Search";
+    type = "textbox";
+    query = "";
+    current = {
+      text = "";
+      value = "";
+    };
+  };
   of = ''cluster=~"$cluster"'';
   # K3s answers with every metric of its one process on the kubelet's port
   # and on the API's: a query names the job, or it counts twice
@@ -211,7 +257,10 @@
   disk = ''1 - node_filesystem_avail_bytes{mountpoint="/",${on}} / node_filesystem_size_bytes{mountpoint="/",${on}}'';
   quantile = q: metric: labels: by: "histogram_quantile(${q}, sum by (le, ${by}) (rate(${metric}_bucket{${labels}}[5m])))";
 in
-  {hasClusters}:
+  {
+    hasClusters,
+    hasLogs ? false,
+  }:
     {
       overview = dashboard "overview" "Overview" [machine] [
         {
@@ -367,6 +416,48 @@ in
           title = "Dropped and broken packets";
           unit = "pps";
           queries."{{instance}} {{device}}" = ''rate(node_network_receive_drop_total{device!~"lo|veth.*|lxc.*",${on}}[5m]) + rate(node_network_receive_errs_total{device!~"lo|veth.*|lxc.*",${on}}[5m])'';
+        }
+      ];
+    }
+    // lib.optionalAttrs hasLogs {
+      logs = dashboard "logs" "Logs" [machine search] [
+        {
+          title = "Lines by machine";
+          unit = "cps";
+          loki = true;
+          queries."{{machine}}" = ''sum by (machine) (rate({job=~".+",${sent}}[$__auto]))'';
+        }
+        {
+          title = "Errors by unit";
+          unit = "cps";
+          loki = true;
+          queries."{{machine}} {{unit}}" = ''topk(10, sum by (machine, unit) (rate({job="journal",${sent}} | level=~"emerg|alert|crit|error" [$__auto])))'';
+        }
+        {
+          title = "Taken from all machines";
+          unit = "Bps";
+          description = "`logs.rate` is the most; over it the machines wait.";
+          queries.text = "sum(rate(loki_distributor_bytes_received_total[5m]))";
+        }
+        {
+          title = "Lost lines";
+          queries = {
+            "{{instance}} sender" = "sum by (instance) (increase(fluentbit_output_dropped_records_total{${on}}[15m]))";
+            # no counter before the first one
+            "refused by the server" = "sum(increase(loki_discarded_samples_total[15m])) or vector(0)";
+          };
+        }
+        {
+          title = "Errors";
+          loki = true;
+          lines = true;
+          queries.errors = ''{job="journal",${sent}} | level=~"emerg|alert|crit|error" |~ "(?i)$search"'';
+        }
+        {
+          title = "Everything";
+          loki = true;
+          lines = true;
+          queries.all = ''{job=~".+",${sent}} |~ "(?i)$search"'';
         }
       ];
     }

@@ -61,13 +61,13 @@ def targets(answer, tags):
     return json.dumps([{"targets": [address], "labels": {"instance": name}} for address, name in sorted(found.items())], indent=1) + "\n"
 
 
-def nft_commands(table, machines):
+def nft_commands(table, machines, name="servers"):
     lines = []
     for family, version in FAMILIES:
-        lines.append(f"flush set inet {table} servers{version}")
+        lines.append(f"flush set inet {table} {name}{version}")
         elements = sorted({machine[family] for machine in machines})
         if elements:
-            lines.append(f"add element inet {table} servers{version} {{ {', '.join(elements)} }}")
+            lines.append(f"add element inet {table} {name}{version} {{ {', '.join(elements)} }}")
     return "\n".join(lines) + "\n"
 
 
@@ -80,8 +80,20 @@ def target(settings, run):
     # the server too, and then dials itself.
     machines = [own, *filter(None, map(checked, answer["peers"]))]
     run([settings["nft"], "-f", "-"], input=nft_commands(settings["table"], machines), text=True, check=True)
-    if write(settings["environment"], f"TAILNET_IPV4={own['ipv4']}\n"):
+    changed = write(settings["environment"], f"TAILNET_IPV4={own['ipv4']}\n")
+    if settings.get("logs") and len(machines) > 1:
+        # one server; the lowest address when a removed one is still listed
+        host = min((machine["ipv4"] for machine in machines[1:]), key=ipaddress.ip_address)
+        changed = write(settings["environment"] + ".logs", f"LOGS_HOST={host}\n") or changed
+    if changed:
         run([settings["systemctl"], "--no-block", "restart", *settings["units"]], check=True)
+
+
+def senders(settings, run):
+    """Who may send logs: the targets. A reload of nftables empties the set."""
+    answer = read(settings["query"])
+    if answer is not None:
+        run([settings["nft"], "-f", "-"], input=nft_commands(settings["table"], [*filter(None, map(checked, answer["peers"]))], "senders"), text=True, check=True)
 
 
 def server(settings):
@@ -95,6 +107,8 @@ def main(settings, run=subprocess.run):
     if "target" in settings:
         target(settings["target"], run)
     server(settings.get("server", []))
+    if settings.get("senders"):
+        senders(settings["senders"], run)
 
 
 if __name__ == "__main__":

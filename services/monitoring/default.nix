@@ -91,6 +91,7 @@
   tailnetRange = "100.64.0.0/10";
   # tailscaled's WireGuard is in its own process: no link to read
   tailnetExporters = removeAttrs exporters ["wireguard"];
+  logsOf = instanceName: settings: import ./logs.nix {inherit lib instanceName settings;};
   tagsOf = instanceName: {
     server = "tag:${instanceName}-server";
     target = "tag:${instanceName}-target";
@@ -200,6 +201,28 @@ in {
           default = true;
           description = "Give Grafana this service's dashboards: an overview, the servers, the network and, with a watched cluster, Kubernetes, Cilium and etcd. They cannot be changed in Grafana: save a copy.";
         };
+        logs = {
+          enable = mkOption {
+            type = types.bool;
+            default = false;
+            description = "Keep the targets' logs too: Loki on this machine, with Grafana as its reader, and Fluent Bit on every target, which sends the journal and, on a cluster's node, the pods' logs. Needs `tailnetAddress`. What a program writes to its log is then on this machine as well.";
+          };
+          retention = mkOption {
+            type = types.strMatching "[0-9]+h";
+            default = "72h";
+            description = "How long Loki keeps a line, in hours, at least 24.";
+          };
+          rate = mkOption {
+            type = types.ints.between 16 65536;
+            default = 256;
+            description = "KiB of text per second Loki takes from all machines together. It is the bound for the disk, as Loki has no other: 256 for 72 hours is 63 GiB of text, compressed about a tenth. Over it a sender waits and sends again.";
+          };
+          port = mkOption {
+            type = types.port;
+            default = 3101;
+            description = "The port that takes the logs: writes only, from the targets only.";
+          };
+        };
         alertmanager.enable = mkOption {
           type = types.bool;
           default = true;
@@ -247,6 +270,8 @@ in {
         then settings.tailnetAddress
         else transportOf exports machine.name;
       tags = tagsOf instanceName;
+      logs = logsOf instanceName settings.logs;
+      withLogs = settings.logs.enable;
       servers = builtins.attrNames (roles.server.machines or {});
       targets = builtins.attrNames (roles.target.machines or {});
       # the watched clusters' facts (one kube_cluster export per member;
@@ -287,9 +312,14 @@ in {
               {
                 src = [tags.server];
                 dst = [tags.target];
-                ip = tcp (builtins.attrValues tailnetExporters);
+                ip = tcp (builtins.attrValues tailnetExporters ++ lib.optional withLogs logs.metrics.port);
               }
             ]
+            ++ lib.optional withLogs {
+              src = [tags.target];
+              dst = [tags.server];
+              ip = tcp [settings.logs.port];
+            }
             ++ lib.concatLists (lib.mapAttrsToList (cluster: facts: [
                 {
                   src = [tags.server];
@@ -380,6 +410,11 @@ in {
           clusterFacts;
         queryOf = group: "monitoring-${instanceName}-${group}";
         findTargets = tailnetProgram pkgs "monitoring-${instanceName}-targets" {
+          senders = lib.optionalAttrs withLogs {
+            query = "/run/tailnet-peers/${queryOf "targets"}.json";
+            inherit (logs) table;
+            nft = lib.getExe pkgs.nftables;
+          };
           server =
             lib.mapAttrsToList (group: groupTags: {
               query = "/run/tailnet-peers/${queryOf group}.json";
@@ -476,6 +511,19 @@ in {
                   annotations.summary = "No machine is fit to hold the floating address of {{ $labels.floating_ip }}: it stays where it is and will not fail over";
                 }
                 {
+                  alert = "DiskAlmostFull";
+                  expr = "node_filesystem_avail_bytes{fstype=~\"ext4|btrfs|xfs|zfs\"} / node_filesystem_size_bytes < 0.1";
+                  "for" = "10m";
+                  labels.severity = "critical";
+                  annotations.summary = "{{ $labels.instance }}: less than a tenth of {{ $labels.mountpoint }} is free";
+                }
+                {
+                  alert = "LogsLost";
+                  expr = "sum by (instance) (increase(fluentbit_output_dropped_records_total[15m])) > 0 or sum by (instance) (increase(loki_discarded_samples_total[15m])) > 0";
+                  labels.severity = "warning";
+                  annotations.summary = "{{ $labels.instance }} lost log lines: the server was away for long, or more came than `logs.rate` allows";
+                }
+                {
                   alert = "ClanProbeStale";
                   expr = "time() - clan_probe_timestamp_seconds > 300";
                   labels.severity = "warning";
@@ -498,7 +546,10 @@ in {
         };
         dashboards = pkgs.linkFarm "monitoring-dashboards" (
           lib.mapAttrs' (name: dashboard: lib.nameValuePair "${name}.json" (pkgs.writeText "${name}.json" (builtins.toJSON dashboard)))
-          (import ./dashboards.nix {inherit lib;} {hasClusters = clusterFacts != {} && settings.kubeMetrics;})
+          (import ./dashboards.nix {inherit lib;} {
+            hasClusters = clusterFacts != {} && settings.kubeMetrics;
+            hasLogs = withLogs;
+          })
         );
         # K3s is one process: its kubelet answers with the metrics of the API
         # server too, and the API server with the kubelet's. The histograms
@@ -585,6 +636,10 @@ in {
                 message = "monitoring/${instanceName}: the clusters ${lib.concatStringsSep ", " sourceless} export no pod CIDR; the push front knows a cluster by its pods' source address (specs/host-services.md §9.6)";
               }
               {
+                assertion = !withLogs || onTailnet;
+                message = "monitoring/${instanceName}: `logs.enable` needs `tailnetAddress`: the senders find the server on the tailnet";
+              }
+              {
                 assertion = settings.alertmanager.webhook.url == null || settings.alertmanager.webhook.urlFile == null;
                 message = "monitoring/${instanceName}: set alertmanager.webhook.url or alertmanager.webhook.urlFile, not both";
               }
@@ -610,7 +665,7 @@ in {
                 monitoring-address = {
                   description = "The monitoring server's own addresses";
                   wantedBy = ["multi-user.target"];
-                  before = ["prometheus.service" "alertmanager.service" "grafana.service" "nginx.service"];
+                  before = ["prometheus.service" "loki.service" "alertmanager.service" "grafana.service" "nginx.service"];
                   serviceConfig = {
                     Type = "oneshot";
                     RemainAfterExit = true;
@@ -669,6 +724,7 @@ in {
               ''
             );
           })
+          (lib.mkIf (withLogs && onTailnet) (logs.server {inherit own tailnetLink tailnetRange findTargets;}))
           (lib.mkIf (own != null) {
             clan.core.vars.generators =
               lib.optionalAttrs settings.grafana.enable {
@@ -729,6 +785,18 @@ in {
                 # G18: a router's CoreDNS and CoreRAD, which the target
                 # role moves to the fabric loopback
                 ++ lib.optionals (routers != []) (lib.mapAttrsToList (job: port: staticJob job port (withFabric routers) {}) routerPorts)
+                ++ lib.optionals withLogs [
+                  (foundJob "logs" logs.metrics.port "targets" {} // {metrics_path = logs.metrics.path;})
+                  {
+                    job_name = "loki";
+                    static_configs = [
+                      {
+                        targets = [logs.lokiAddress];
+                        labels.instance = machine.name;
+                      }
+                    ];
+                  }
+                ]
                 ++ lib.concatLists (lib.mapAttrsToList clusterJobs clusterFacts);
               alertmanager = lib.mkIf settings.alertmanager.enable {
                 enable = true;
@@ -762,6 +830,10 @@ in {
 
             services.grafana = lib.mkIf settings.grafana.enable {
               enable = true;
+              # Grafana has no data source of its own any more: it fetches
+              # twenty plugins from grafana.com at its first start, and
+              # without them every panel is empty
+              declarativePlugins = [pkgs.grafanaPlugins.prometheus] ++ lib.optional withLogs pkgs.grafanaPlugins.loki;
               settings = {
                 # IPv6: a socket proxy on the fabric loopback (below)
                 server = {
@@ -776,14 +848,21 @@ in {
                 dashboards = lib.mkIf settings.grafana.dashboards {default_home_dashboard_path = "${dashboards}/overview.json";};
               };
               provision = {
-                datasources.settings.datasources = [
-                  {
-                    name = "Prometheus";
-                    type = "prometheus";
-                    url = "http://${url own.ipv4 settings.port}";
-                    isDefault = true;
-                  }
-                ];
+                datasources.settings.datasources =
+                  [
+                    {
+                      name = "Prometheus";
+                      type = "prometheus";
+                      url = "http://${url own.ipv4 settings.port}";
+                      isDefault = true;
+                    }
+                  ]
+                  ++ lib.optional withLogs {
+                    name = "Loki";
+                    type = "loki";
+                    uid = "clan-logs";
+                    url = "http://${logs.lokiAddress}";
+                  };
                 dashboards.settings.providers = lib.mkIf settings.grafana.dashboards [
                   {
                     name = "clan";
@@ -852,7 +931,7 @@ in {
                   serviceConfig.RestartSec = 5;
                 };
                 grafana = lib.mkIf settings.grafana.enable {after = ["ifstate.service"];};
-                nginx = lib.mkIf (pushClusters != []) {
+                nginx = lib.mkIf (pushClusters != [] || withLogs) {
                   after = ["ifstate.service"];
                   startLimitIntervalSec = lib.mkForce 0;
                 };
@@ -939,6 +1018,11 @@ in {
         if onTailnet
         then null
         else transportOf exports machine.name;
+      # the server's own setting decides whether logs are sent
+      server = lib.findFirst (value: value.settings.logs.enable or false) null (lib.attrValues (roles.server.machines or {}));
+      sends = onTailnet && server != null;
+      logs = logsOf instanceName server.settings.logs;
+      isServer = (roles.server.machines or {}) ? ${machine.name};
       listening = onTailnet || own != null;
       servers = builtins.filter (value: value != null) (map (transportOf exports) (builtins.attrNames (roles.server.machines or {})));
       links = lib.optionals (own != null) (builtins.attrNames (own.interfaces or {}));
@@ -1017,6 +1101,7 @@ in {
           then "\${TAILNET_IPV4}"
           else own.ipv4;
         environment = "/run/monitoring-${instanceName}/address.env";
+        guarded = builtins.attrValues tailnetExporters ++ lib.optional sends logs.metrics.port;
         exporterUnits = map (name: "prometheus-${name}-exporter") (builtins.attrNames tailnetExporters);
         table = "monitoring-${instanceName}";
         query = "monitoring-${instanceName}-server";
@@ -1024,7 +1109,8 @@ in {
           target = {
             query = "/run/tailnet-peers/${query}.json";
             inherit environment table;
-            units = map (unit: "${unit}.service") exporterUnits;
+            units = map (unit: "${unit}.service") exporterUnits ++ lib.optional sends "fluent-bit.service";
+            logs = sends && !isServer;
             nft = lib.getExe pkgs.nftables;
             systemctl = "${config.systemd.package}/bin/systemctl";
           };
@@ -1157,13 +1243,13 @@ in {
                       iifname "lo" accept
                       iifname "${tailnetLink}" ip saddr @servers4 accept
                       iifname "${tailnetLink}" ip6 saddr @servers6 accept
-                      tcp dport { ${lib.concatMapStringsSep ", " toString (builtins.attrValues tailnetExporters)} } counter drop
+                      tcp dport { ${lib.concatMapStringsSep ", " toString guarded} } counter drop
                     }
                   '';
                 };
               };
               firewall.extraInputRules = ''
-                iifname "${tailnetLink}" ip saddr ${tailnetRange} tcp dport { ${lib.concatMapStringsSep ", " toString (builtins.attrValues tailnetExporters)} } accept
+                iifname "${tailnetLink}" ip saddr ${tailnetRange} tcp dport { ${lib.concatMapStringsSep ", " toString guarded} } accept
               '';
             };
             systemd = {
@@ -1187,6 +1273,14 @@ in {
                 };
             };
           })
+          (lib.mkIf sends (logs.sender {
+            inherit pkgs environment;
+            host =
+              if isServer
+              then server.settings.tailnetAddress.ipv4
+              else null;
+            readsPods = config.services.k3s.enable || config.services.rke2.enable;
+          }))
           # G18: on a router the metrics listeners bind the fabric
           # loopback (IPv4: the server scrapes IPv4)
           (lib.optionalAttrs (options ? clanServices.gateway.router.metricsAddress && own != null) {
