@@ -522,7 +522,7 @@ in {
             ]
           );
       in {
-        imports = [../../lib/tailnet-peers];
+        imports = [../../lib/tailnet-peers ../../lib/ownership.nix];
         config = lib.mkMerge [
           {
             assertions = [
@@ -565,6 +565,9 @@ in {
                   required = false;
                 })
               groups;
+            # This service makes the link, not netif: IfState removes every
+            # link nobody claims (D291)
+            clanServices.networking.owners."monitoring-${instanceName}".interfaces = ["^${addressLink}"];
             systemd = {
               tmpfiles.rules = ["d /run/monitoring-${instanceName} 0755 root root -"];
               services = {
