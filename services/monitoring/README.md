@@ -66,6 +66,23 @@ against the cluster's server CA.
 
 Set `kubeMetrics = false` and the server holds no cluster credential.
 
+K3s is one process, so its kubelet answers with the API server's metrics
+too, and the other way round. The server drops the second copy and the
+largest histograms nobody reads here (D295).
+
+## How long it keeps them
+
+7 days (`retention`), and at most 5 GB (`retentionSize`): over that, the
+oldest samples go first.
+
+## Dashboards
+
+Grafana starts on **Overview**. The menu "Dashboards" has the others:
+**Servers**, **Network** (BGP, BFD, who holds the public addresses, the
+tailnet), and with a watched cluster **Kubernetes**, **Cilium** and
+**etcd**. They are made in `dashboards.nix` and cannot be changed in
+Grafana: save a copy there. `grafana.dashboards = false` leaves them out.
+
 ## What is open
 
 Everything is closed until a row names it.

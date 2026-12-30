@@ -220,6 +220,42 @@ in {
           lost = query("up == 0")
           assert not lost, lost
 
+      with subtest("every query of the dashboards has an answer (D295)"):
+          mon.wait_until_succeeds("curl -sf http://${own.ipv4}:3000/api/health", timeout=120)
+          login = "admin:$(cat $(find -L /run/secrets /run/secrets.d /etc/secrets -path '*monitoring-grafana/admin-password' 2>/dev/null | head -1))"
+          ask = f"curl -sf -u \"{login}\" http://${own.ipv4}:3000/api"
+          names = {"overview", "servers", "network", "kubernetes", "cilium", "etcd"}
+          mon.wait_until_succeeds(f"{ask}/search?tag=clan | jq -e 'length == {len(names)}'", timeout=60)
+          # a rate needs two samples
+          mon.wait_until_succeeds(f"curl -s -G --data-urlencode 'query=count(rate(container_cpu_usage_seconds_total[5m]))' {API}/query | jq -e '.data.result | length == 1'", timeout=180)
+          queries = []
+          for name in sorted(names):
+              board = json.loads(mon.succeed(f"{ask}/dashboards/uid/clan-{name}"))["dashboard"]
+              for part in board["panels"]:
+                  queries += [(f"{name} / {part['title']}", target["expr"].replace("$machine", ".*").replace("$cluster", ".*")) for target in part["targets"]]
+          def silent(asked):
+              found = []
+              for title, expression in asked:
+                  mon.succeed(f"cat > /tmp/query <<'QUERY'\n{expression}\nQUERY")
+                  answer = json.loads(mon.succeed(f"curl -s -G --data-urlencode query@/tmp/query {API}/query"))
+                  assert answer["status"] == "success", (title, answer)
+                  if not answer["data"]["result"]:
+                      found.append((title, expression))
+              return found
+
+          # a rate needs two samples of its own job
+          started = time.monotonic()
+          left = silent(queries)
+          while left and time.monotonic() - started < 120:
+              time.sleep(10)
+              left = silent(left)
+          print(f"{len(queries)} queries, without an answer after {time.monotonic() - started:.0f} s: {left}")
+          assert not left, left
+          # one process, three endpoints: nothing is stored twice
+          for metric, job in [("apiserver_request_total", "k3s-apiserver"), ("kubelet_running_pods", "k3s-kubelet"), ("etcd_mvcc_db_total_size_in_bytes", "k3s-etcd")]:
+              jobs = {sample["metric"]["job"] for sample in query(f"count by (job) ({metric})")}
+              assert jobs == {job}, (metric, jobs)
+
       with subtest("only the server reads them"):
           ports = [(9100, "http"), (9342, "http"), (9558, "http"), (9962, "http"), (2381, "http"), (10250, "https"), (6443, "https")]
           for port, scheme in ports:
