@@ -53,6 +53,24 @@
 
   ownedAddresses = lib.concatMap (owner: owner.addresses) ownerList;
   ownedQdiscs = lib.unique (lib.concatMap (owner: owner.qdiscs) ownerList);
+  ownedNeighbours = lib.unique (lib.concatMap (owner: owner.neighbours) ownerList);
+  # IfState's default for links of which a reapply keeps a part
+  keepOn = {
+    links,
+    clear_tc,
+    clear_neighbours,
+  }:
+    lib.optional (links != []) {
+      match = map (regex: {ifname = regex;}) links;
+      clear_addresses = true;
+      clear_altnames = true;
+      clear_fdb = true;
+      inherit clear_neighbours clear_tc;
+      link = {
+        state = "down";
+        master = null;
+      };
+    };
   ifstateMode = config.clanServices.networking.mode.manager == "ifstate";
   nmOwners = lib.concatMap (owner: owner.interfaces) (builtins.filter (owner: owner.name != "iwd") ownerList);
   isPrefix' = regex: lib.hasPrefix "^" regex && builtins.match "[A-Za-z0-9_.-]+" (lib.removePrefix "^" regex) != null;
@@ -248,6 +266,12 @@
         example = ["^rf0$"];
         description = "Interface-name regexes (POSIX ERE, matched from the start) whose root qdisc and tc state the owner sets at run time, on links netif may declare. A reapply leaves their tc alone and still cleans the rest (N6).";
       };
+      neighbours = mkOption {
+        type = types.listOf types.str;
+        default = [];
+        example = ["^public$"];
+        description = "Interface-name regexes (POSIX ERE, matched from the start) whose permanent neighbour entries the owner sets at run time, on links netif may declare. A reapply leaves them alone and still cleans the rest (D293).";
+      };
       tables = mkOption {
         type = types.listOf types.ints.unsigned;
         default = [];
@@ -408,26 +432,30 @@ in {
       map (regex: "interface-name:${lib.removePrefix "^" regex}*") nmUnmanaged
     );
 
-    # A qdisc claim (N6): IfState's built-in default clears the tc state
-    # of every link, declared ones included, on each reapply. These
-    # links get the same default with tc kept: Cilium's bandwidth
-    # manager puts fq on its devices, and a reapply took it off
-    # (full run of 2026-12-05). The first matching
+    # A qdisc or neighbour claim (N6, D293): IfState's built-in default
+    # clears the tc state and the permanent neighbours of every link,
+    # declared ones included, on each reapply. These links get the same
+    # default with that part kept: Cilium's bandwidth manager puts fq on its
+    # devices (full run of 2026-12-05), and FRR enters the next hop of an
+    # IPv4 route over an IPv6 address as a neighbour. The first matching
     # default wins; the built-in one stays last for every other link.
-    networking.ifstate.settings.parameters.defaults = lib.mkIf (ownedQdiscs != []) [
+    networking.ifstate.settings.parameters.defaults = lib.mkIf (ownedQdiscs ++ ownedNeighbours != []) (lib.concatMap keepOn [
       {
-        match = map (regex: {ifname = regex;}) ownedQdiscs;
-        clear_addresses = true;
-        clear_altnames = true;
-        clear_fdb = true;
-        clear_neighbours = true;
+        links = lib.intersectLists ownedQdiscs ownedNeighbours;
         clear_tc = false;
-        link = {
-          state = "down";
-          master = null;
-        };
+        clear_neighbours = false;
       }
-    ];
+      {
+        links = lib.subtractLists ownedNeighbours ownedQdiscs;
+        clear_tc = false;
+        clear_neighbours = true;
+      }
+      {
+        links = lib.subtractLists ownedQdiscs ownedNeighbours;
+        clear_tc = true;
+        clear_neighbours = false;
+      }
+    ]);
 
     networking.ifstate.settings.parameters.ignore = {
       ifname = lib.concatMap (owner: owner.interfaces) ownerList;

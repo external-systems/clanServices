@@ -648,6 +648,13 @@
       }
       baseInventory);
   floatingKam = kamOf (withKamrui {clanServices.networking.owners.failover.addresses = ["192.0.2.96/28"];} baseInventory);
+  neighbourKam = kamOf (withKamrui {
+      clanServices.networking.owners.shaper = {
+        qdiscs = ["^rf0$" "^eth9$"];
+        neighbours = ["^eth9$" "^wan$"];
+      };
+    }
+    baseInventory);
   qdiscKam = kamOf (withKamrui {clanServices.networking.owners.shaper.qdiscs = ["^rf0$" "^eth9$"];} baseInventory);
   dockerKam = kamOf (withKamrui {virtualisation.docker.enable = true;} baseInventory);
   podmanKam = kamOf (withKamrui {virtualisation.podman.enable = true;} baseInventory);
@@ -1342,6 +1349,32 @@ in {
         ];
         none = false;
       };
+    };
+    # D293: a link keeps what is claimed on it, and nothing else
+    test_ownerNeighbours = {
+      expr =
+        map (default: {
+          links = map (match: match.ifname) default.match;
+          inherit (default) clear_tc clear_neighbours;
+        })
+        neighbourKam.networking.ifstate.settings.parameters.defaults;
+      expected = [
+        {
+          links = ["^eth9$"];
+          clear_tc = false;
+          clear_neighbours = false;
+        }
+        {
+          links = ["^rf0$"];
+          clear_tc = false;
+          clear_neighbours = true;
+        }
+        {
+          links = ["^wan$"];
+          clear_tc = true;
+          clear_neighbours = false;
+        }
+      ];
     };
     test_presetsCleanOnBaseInventory = {
       expr = map (c: failedAssertion c "clanServices:") [

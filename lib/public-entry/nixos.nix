@@ -19,6 +19,7 @@
   tailnetLink = "tailscale0";
   table = "public-entry";
   frrConfig = "/run/public-entry/frr.conf";
+  preferences = [79 80 81 90 91 5280 5281];
   stateFile = "/run/public-entry/state";
   isV6 = lib.hasInfix ":";
   setOf = values: "{ ${lib.concatStringsSep ", " values} }";
@@ -33,8 +34,7 @@
     inherit (cfg) name entry node pools podRanges uplink;
     inherit (c) tunnel replyLinks replyTable selfReplyTable selfLink selfCiliumLink selfHop selfHopPeer selfSource4 selfSource6 tailnet6 entryAsnBase;
     mtu = entry.innerMtu cfg.tailnetMtu;
-    preferences = [79 80 81 90 91 5280 5281];
-    inherit table frrConfig;
+    inherit preferences table frrConfig;
     query = "/run/tailnet-peers/${table}.json";
     entryQuery = "/run/tailnet-peers/${table}-entries.json";
     inherit stateFile;
@@ -99,7 +99,7 @@
   });
   keeper = "${python "flow-keeper" ../../services/edge/flow-keeper.py} ${keeperSettings}";
 in {
-  imports = [../guards ../tailnet-peers];
+  imports = [../guards ../ownership.nix ../tailnet-peers];
 
   options.clanServices.publicEntry = {
     name = mkOption {
@@ -159,6 +159,16 @@ in {
   config = lib.mkIf (cfg.entry || cfg.node) {
     environment.systemPackages = lib.optional cfg.entry entryTool;
     clanServices = {
+      # Made at run time, by no netif: a reapply of the network would
+      # delete every one of them (D293). `ip6tnl0` comes with the module
+      # of the tunnels.
+      networking.owners.public-entry = {
+        interfaces = map (name: "^${name}") ([c.tunnel c.selfLink c.selfCiliumLink "ip6tnl0"] ++ c.replyLinks);
+        tables = [c.replyTable c.selfReplyTable c.keeperTable];
+        rulePriorities = preferences ++ [c.keeperPref];
+        # FRR enters 169.254.0.1 here for an IPv4 route over an IPv6 hop
+        neighbours = lib.optional (cfg.uplink != null) "^${lib.escapeRegex cfg.uplink}$";
+      };
       # without an answer no public address is served; the cluster starts
       # anyway. The first names who may use the tunnel.
       tailnetPeers.queries = {
