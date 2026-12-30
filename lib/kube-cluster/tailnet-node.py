@@ -108,8 +108,8 @@ def write(path, text):
 
 def main(settings, run=subprocess.run):
     answers = {name: read_query(path) for name, path in settings["queries"].items()}
-    # who reads the metrics may come later than the cluster
-    scrapers = answers.pop("scrapers", None)
+    # who reads the metrics or the logs may come later than the cluster
+    guests = {name: answers.pop(name, None) for name in ("scrapers", "readers")}
     if None in answers.values():
         print("not every query has an answer yet", file=sys.stderr)
         return 0
@@ -120,8 +120,7 @@ def main(settings, run=subprocess.run):
     # The guard first: a new server must be let in before it is dialled.
     # Always, not on a change only: a reload of nftables empties the sets.
     classes = {"servers": servers, "members": members}
-    if scrapers:
-        classes["scrapers"] = scrapers[1]
+    classes |= {name: answer[1] for name, answer in guests.items() if answer}
     rules = nft_commands(settings["table"], own, classes)
     run([settings["nft"], "-f", "-"], input=rules, text=True, check=True)
 

@@ -476,8 +476,15 @@ inventory.instances.guard = {
 };
 ```
 
-- The reader must be a `host` of the cluster's `site`. It may be an
-  entry machine of another instance too: the engine is shared.
+- The reader must be a `host` of the cluster's `site`, or in the
+  cluster's tailnet: a cluster with `network.tailnet` is found there by
+  itself. It may be an entry machine of another instance too: the engine
+  is shared.
+- On the tailnet the machines get tags of their own from Headscale's
+  policy. A machine that is in the tailnet already keeps its old tags.
+  Give it all it should have, on Headscale's server, after that server's
+  deploy: `headscale nodes tags set <node> <tag>,<tag>` replaces the list.
+  It asks first when the machine belongs to a user: tags end that for good.
 - A new gateway with the label needs no deploy. A new namespace does, on
   the reader and the cluster's servers.
 - Keep other pods out of that namespace: who writes a log there can have

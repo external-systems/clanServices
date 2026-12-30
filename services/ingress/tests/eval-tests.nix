@@ -99,6 +99,11 @@
           type = lib.types.bool;
           default = true;
         };
+        # a cluster on a tailnet: no address before its machines run
+        options.byTag = lib.mkOption {
+          type = lib.types.bool;
+          default = false;
+        };
         options.pools = lib.mkOption {
           type = lib.types.attrsOf lib.types.raw;
           default = {};
@@ -112,12 +117,14 @@
         ...
       }: let
         address = name:
-          if name == "back"
+          if settings.byTag
+          then null
+          else if name == "back"
           then "10.0.0.8"
           else "10.0.0.10";
       in {
         exports = mkExports (
-          {node_transport.ipv4 = address machine.name;}
+          lib.optionalAttrs (!settings.byTag) {node_transport.ipv4 = address machine.name;}
           // lib.optionalAttrs settings.member {
             kube_cluster = {
               name = "prod";
@@ -757,6 +764,52 @@ in {
       login = true;
       ofBack = ["back-bouncer-key"];
       cscli = false;
+    };
+  };
+  # D294: on a tailnet nobody knows an address before the machines run
+  test_guardOverATailnet = {
+    expr = let
+      instances = lib.recursiveUpdate guarded {
+        net = tailnet;
+        prod.roles.server.settings.byTag = true;
+      };
+      evaled = (mkEvaled instances).config.nixosConfigurations;
+      unit = name: service: evaled.${name}.config.systemd.services.${service};
+      queries = name: lib.mapAttrs (_: query: {inherit (query) tags required;}) evaled.${name}.config.clanServices.tailnetPeers.queries;
+    in {
+      problems = map (name: messages instances name) ["gate" "back"];
+      reader = queries "gate";
+      bouncer = queries "back";
+      env = (unit "back" "ingress-bouncer").serviceConfig.EnvironmentFile;
+      waits = map (lib.elem "tailnet-peers.service") [
+        (unit "back" "ingress-bouncer").after
+        (unit "gate" "ingress-logs-guard-api").after
+      ];
+      opens = lib.hasInfix ''iifname "tailscale0" ip saddr 100.64.0.0/10 tcp dport 17990 accept'' evaled.gate.config.networking.firewall.extraInputRules;
+      only = lib.hasInfix "tcp dport 17990 ip saddr != @users4 counter drop" evaled.gate.config.networking.nftables.tables.ingress-crowdsec-users.content;
+      closed = lib.hasInfix "17990" evaled.back.config.networking.firewall.extraInputRules;
+    };
+    expected = {
+      problems = [[] []];
+      reader = {
+        ingress-logs-guard = {
+          tags = ["tag:prod-server"];
+          required = false;
+        };
+        ingress-crowdsec-users = {
+          tags = ["tag:crowdsec-user-gate"];
+          required = false;
+        };
+      };
+      only = true;
+      bouncer.ingress-crowdsec-api = {
+        tags = ["tag:crowdsec-api-gate"];
+        required = false;
+      };
+      env = "/run/ingress-crowdsec-api/env";
+      waits = [true true];
+      opens = true;
+      closed = false;
     };
   };
   test_readerWithoutCluster = fires "no kube service instance is named 'other'" (lib.recursiveUpdate guarded {guard.roles.reader.machines.gate.settings.cluster = "other";});

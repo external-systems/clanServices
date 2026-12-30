@@ -6,6 +6,11 @@
   inherit (lib) mkOption types;
 in {
   options = {
+    tag = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = "The reader's tag, for a cluster on a tailnet: it knows no address of it.";
+    };
     schemaVersion = mkOption {
       type = types.int;
       default = 1;

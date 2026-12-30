@@ -12,6 +12,8 @@
   # the cluster's server CA, a file
   ca,
   tokenPath,
+  # a file of `server` lines made at run time, for a cluster on a tailnet
+  serversFile ? null,
   pkgs,
 }: let
   # in every API server's certificate, on k3s and on rke2
@@ -47,15 +49,26 @@ in {
   description = "The API servers behind ${unit}, on loopback";
   wantedBy = ["multi-user.target"];
   wants = ["network-online.target"];
-  after = ["network-online.target"];
-  unitConfig.StartLimitIntervalSec = 0;
+  after = ["network-online.target"] ++ lib.optional (serversFile != null) "tailnet-peers.service";
+  # no server is known before the tailnet names one: what writes the file
+  # starts the unit
+  unitConfig = {StartLimitIntervalSec = 0;} // lib.optionalAttrs (serversFile != null) {ConditionPathExists = serversFile;};
   serviceConfig = {
     ExecStart = pkgs.writeShellScript "${unit}-api" ''
+      set -e
       TOKEN="$(< "$CREDENTIALS_DIRECTORY/token")"
       export TOKEN
-      exec ${lib.getExe pkgs.haproxy} -db -f ${config}
+      ${
+        if serversFile == null
+        then "config=${config}"
+        else ''
+          config="$RUNTIME_DIRECTORY/api.cfg"
+          cat ${config} ${serversFile} > "$config"''
+      }
+      exec ${lib.getExe pkgs.haproxy} -db -f "$config"
     '';
     LoadCredential = ["token:${tokenPath}"];
+    RuntimeDirectory = "${unit}-api";
     Restart = "always";
     RestartSec = 2;
     DynamicUser = true;

@@ -23,6 +23,10 @@
   # the addresses they come from
   clients,
   clientAddresses,
+  # on a tailnet no address is known: the tag of the machine with the Local
+  # API, and the tag of the machines that dial the one here (D294)
+  apiTag ? null,
+  userTag ? null,
   # those of them that run an engine: the others get no login, so they
   # can ban nobody
   engines,
@@ -339,6 +343,9 @@
   host =
     if here
     then "127.0.0.1"
+    # from the unit's environment
+    else if apiTag != null
+    then "\${INGRESS_LAPI}"
     else if apiAddress == null
     then "unknown.invalid"
     else if isV6 apiAddress
@@ -414,6 +421,34 @@
     });
   };
 
+  apiEnv = "/run/ingress-crowdsec-api/env";
+  findApi = pkgs.writeShellScript "ingress-crowdsec-api" ''
+    set -eu
+    host=$(${lib.getExe pkgs.jq} -r '[.peers[].ipv4 | select(. != null)] | sort | first // empty' "$1")
+    if [ -z "$host" ] || [ "$(cat ${apiEnv} 2>/dev/null || true)" = "INGRESS_LAPI=$host" ]; then exit 0; fi
+    ${pkgs.coreutils}/bin/mkdir -p ${dirOf apiEnv}
+    echo "INGRESS_LAPI=$host" > ${apiEnv}.new
+    ${pkgs.coreutils}/bin/mv ${apiEnv}.new ${apiEnv}
+    ${config.systemd.package}/bin/systemctl --no-block restart ${lib.concatStringsSep " " (lib.optional runs "ingress-crowdsec.service" ++ lib.optional bouncer "ingress-bouncer.service")}
+  '';
+  # The policy lets the owner's own machines reach everything (a user with no
+  # tag), and they have no business here: only the machines of the tag pass.
+  # The set is empty until the tailnet's first answer.
+  tailnet4 = "100.64.0.0/10";
+  usersTable = "ingress-crowdsec-users";
+  findUsers = pkgs.writeShellScript usersTable ''
+    set -eu
+    answer=/run/tailnet-peers/${usersTable}.json
+    if [ ! -s "$answer" ]; then exit 0; fi
+    users=$(${lib.getExe pkgs.jq} -r '[.peers[].ipv4 | strings | select(test("^100[.][0-9.]+$"))] | unique | join(", ")' "$answer")
+    {
+      echo "flush set inet ${usersTable} users4"
+      if [ -n "$users" ]; then echo "add element inet ${usersTable} users4 { $users }"; fi
+    } | ${lib.getExe pkgs.nftables} -f -
+  '';
+  onApi = lib.optionalAttrs (apiTag != null) {EnvironmentFile = apiEnv;};
+  afterApi = lib.optional (apiTag != null) "tailnet-peers.service";
+
   hardening = {
     LockPersonality = true;
     NoNewPrivileges = true;
@@ -433,14 +468,30 @@
     SystemCallArchitectures = "native";
   };
 in {
+  imports = [../../lib/tailnet-peers];
+
+  clanServices.tailnetPeers.queries = {
+    ingress-crowdsec-api = lib.mkIf (apiTag != null) {
+      tags = [apiTag];
+      run = findApi;
+      # the bans already here stay; nobody waits for new ones
+      required = false;
+    };
+    ${usersTable} = lib.mkIf (userTag != null) {
+      tags = [userTag];
+      run = findUsers;
+      required = false;
+    };
+  };
+
   assertions = [
     {
-      assertion = here || apiAddress != null;
-      message = "ingress: machine '${machine}': no address of '${api}', which runs CrowdSec's Local API, is known: put both machines in a `site`";
+      assertion = here || apiAddress != null || apiTag != null;
+      message = "ingress: machine '${machine}': no address of '${api}', which runs CrowdSec's Local API, is known: put both machines in a `site` or in one tailnet";
     }
     {
-      assertion = remote == [] || clientAddresses != [];
-      message = "ingress: machine '${machine}': no address of ${lib.concatMapStringsSep ", " (n: "'${n}'") remote}, whose engines use the Local API here, is known: put the machines in a `site`";
+      assertion = remote == [] || clientAddresses != [] || userTag != null;
+      message = "ingress: machine '${machine}': no address of ${lib.concatMapStringsSep ", " (n: "'${n}'") remote}, whose engines use the Local API here, is known: put the machines in a `site` or in one tailnet";
     }
     {
       assertion = !bouncer || !config.networking.nftables.flushRuleset;
@@ -491,11 +542,28 @@ in {
   };
 
   networking = {
-    nftables.enable = lib.mkDefault true;
+    nftables = {
+      enable = lib.mkDefault true;
+      tables = lib.mkIf (userTag != null) {
+        ${usersTable} = {
+          family = "inet";
+          content = ''
+            set users4 { type ipv4_addr; flags dynamic; }
+            chain input {
+              type filter hook input priority filter - 10; policy accept;
+              iifname "tailscale0" tcp dport ${toString port} ip saddr != @users4 counter drop
+              iifname "tailscale0" tcp dport ${toString port} meta nfproto ipv6 counter drop
+            }
+          '';
+        };
+      };
+    };
     firewall.extraInputRules = lib.mkIf (remote != []) (lib.concatStringsSep "\n" (lib.concatMap (family: let
-      list = builtins.filter (a: isV6 a == (family == "ip6")) clientAddresses;
-    in
-      lib.optional (list != []) "${family} saddr ${set list} tcp dport ${toString port} accept") ["ip" "ip6"]));
+        list = builtins.filter (a: isV6 a == (family == "ip6")) clientAddresses;
+      in
+        lib.optional (list != []) "${family} saddr ${set list} tcp dport ${toString port} accept") ["ip" "ip6"]
+      # the table below says which machines of the tailnet
+      ++ lib.optional (userTag != null) "iifname \"tailscale0\" ip saddr ${tailnet4} tcp dport ${toString port} accept"));
   };
 
   systemd.timers.ingress-crowdsec-community = lib.mkIf central {
@@ -509,11 +577,16 @@ in {
   };
 
   systemd.services = {
+    # a load makes the table anew, with an empty set
+    nftables.serviceConfig = lib.mkIf (userTag != null) {
+      ExecStartPost = lib.mkAfter ["-${findUsers}"];
+      ExecReload = lib.mkAfter ["${findUsers}"];
+    };
     ingress-crowdsec = lib.mkIf runs {
       description = "CrowdSec for the ingress instances of this machine";
       wantedBy = ["multi-user.target"];
       wants = ["network-online.target"] ++ map (c: c.apiUnit) clusterLogs;
-      after = ["network-online.target"] ++ map (instance: "ingress-${instance}.service") logs ++ map (c: c.apiUnit) clusterLogs;
+      after = ["network-online.target"] ++ map (instance: "ingress-${instance}.service") logs ++ map (c: c.apiUnit) clusterLogs ++ afterApi;
       path = [pkgs.crowdsec pkgs.jq] ++ lib.optional ssh config.systemd.package;
       preStart =
         ''
@@ -529,7 +602,7 @@ in {
           ln -sfn ${pkgs.dbip-asn-lite}/share/dbip/dbip-asn-lite.mmdb ${state}/data/GeoLite2-ASN.mmdb
         ''
         + ''
-          printf '{"url":"%s","login":"%s","password":"%s"}\n' '${url}' '${machine}' "$(cat "$CREDENTIALS_DIRECTORY/${machine}-engine-password")" > /run/${user}/credentials.yaml
+          printf '{"url":"%s","login":"%s","password":"%s"}\n' "${url}" '${machine}' "$(cat "$CREDENTIALS_DIRECTORY/${machine}-engine-password")" > /run/${user}/credentials.yaml
         ''
         # The engine does not start when its login at the Central API fails
         # (NewAPIC, 1.8.2), and then nobody new is banned. So the login is
@@ -580,6 +653,7 @@ in {
         hardening
         // {
           Type = "notify";
+          EnvironmentFile = lib.mkIf (apiTag != null) apiEnv;
           User = user;
           Group = user;
           # the access logs
@@ -638,7 +712,7 @@ in {
       description = "CrowdSec's bans in the firewall";
       wantedBy = ["multi-user.target"];
       requires = ["ingress-bans.service"];
-      after = ["ingress-bans.service" "ingress-crowdsec.service"];
+      after = ["ingress-bans.service" "ingress-crowdsec.service"] ++ afterApi;
       script = ''
         BOUNCER_KEY="$(cat "$CREDENTIALS_DIRECTORY/bouncer-key")"
         export BOUNCER_KEY
@@ -646,6 +720,7 @@ in {
       '';
       serviceConfig =
         hardening
+        // onApi
         // {
           DynamicUser = true;
           Restart = "always";

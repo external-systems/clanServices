@@ -1332,6 +1332,23 @@ no log file. Two roles, of one instance:
 - **Lost lines:** the logs are followed, never read back. What a proxy
   writes while the API is away is not judged (IY14 shows that reading
   goes on by itself).
+- **On a tailnet (D294):** a cluster with `network.tailnet` has no
+  addresses at build time, so each side finds the other by tag. Both
+  machines are in the tailnet; no `site` is needed.
+
+  | Tag | Carried by | Reaches or is reached |
+  | --- | --- | --- |
+  | `tag:ingress-logs-<instance>` | the reader | reaches the API port of the cluster's servers |
+  | `tag:crowdsec-user-<machine>` | every engine and bouncer that dials the Local API of `<machine>` | reaches TCP 17990 there |
+  | `tag:crowdsec-api-<machine>` | the machine of the Local API | is reached there |
+
+  The answers are kept on disk, so a reboot needs no Headscale. The
+  Local API's machine checks a second time: a table of its own drops
+  17990 from every tailnet machine without the tag. The policy lets the
+  owner's untagged machines reach everything, and an engine's API is
+  nothing they need. The table's set is empty until the first answer:
+  closed, never open. `crowdsec.never` holds the tailnet's ranges by
+  itself.
 - **Needs a public link that is no Cilium device.** The bans are in
   nftables' prerouting. On a link Cilium owns, a packet for a load
   balancer address is redirected before it. On an `hcloud` site the
