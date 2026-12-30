@@ -130,7 +130,10 @@ of the clan inventory that are not yet on the line (bash, in the devenv
 shell; the first Tab after the flake or the fleet changed takes a few
 seconds, the names are then kept in `.devenv/state/deploy-machines`).
 
-Per machine, one at a time, in the order given:
+First `clan vars check` for every machine named: a missing or stale var
+stops the deploy before anything is built or changed. It needs no key.
+
+Then per machine, one at a time, in the order given:
 
 1. Is it online: `clan network ping <machine>`. When no clan network
    answers (or the machine is on none), SSH to its own deploy address

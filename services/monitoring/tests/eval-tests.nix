@@ -393,6 +393,8 @@ in {
       };
       listen = machines.mon.services.prometheus.listenAddress;
       # D291: netif leaves the link of the declared address alone
+      # D292: they never give up
+      limits = map (name: machines.mon.systemd.services.${name}.unitConfig.StartLimitIntervalSec) ["prometheus" "alertmanager"];
       owned = machines.mon.clanServices.networking.owners.monitoring-monitoring.interfaces;
       queries = lib.mapAttrs (_: query: query.tags) machines.mon.clanServices.tailnetPeers.queries;
       serverTags = (of "server").tags;
@@ -410,6 +412,7 @@ in {
         port = "$1:2381";
       };
       listen = "10.90.0.1";
+      limits = [0 0];
       owned = ["^monitoring0"];
       queries = {
         monitoring-monitoring-targets = ["tag:monitoring-target"];

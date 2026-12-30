@@ -1241,7 +1241,12 @@ in {
         # back to an interactive login and leaves a pending registration
         # on the server.
         systemd.services = {
-          tailscaled.environment.TS_DEBUG_MTU = toString settings.mtu;
+          tailscaled = {
+            environment.TS_DEBUG_MTU = toString settings.mtu;
+            # The network of everything after it: it never gives up (D292)
+            unitConfig.StartLimitIntervalSec = 0;
+            serviceConfig.RestartSec = "2s";
+          };
           tailscaled-autoconnect = {
             unitConfig = {
               ConditionPathExists = authKeyFile;

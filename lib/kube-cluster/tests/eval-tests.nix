@@ -2579,6 +2579,8 @@ in {
       noKeyOnCmdline = !(lib.hasInfix "base64 -w0" script) && !(lib.hasInfix "--arg key" script);
       digestState = lib.hasInfix "clan.lol/mesh-secrets" script;
       noBlindRestart = !(lib.hasInfix "rollout restart" script);
+      # D292: boot does not wait for servers that have not joined
+      noWait = !(lib.hasInfix "rollout status" script);
     };
     expected = {
       restartUnits = lib.genAttrs ["server.key" "admin.key" "remote.key" "local.key"] (_: ["k3s-test-clustermesh-secrets.service"]);
@@ -2586,6 +2588,7 @@ in {
       noKeyOnCmdline = true;
       digestState = true;
       noBlindRestart = true;
+      noWait = true;
     };
   };
 

@@ -498,7 +498,9 @@ in {
         systemd.services.${unitName} = {
           description = "floating-ip ${instanceName}: the decider (DP-K22)";
           wantedBy = ["multi-user.target"];
-          after = ["network-online.target" "frr.service"];
+          # The kube service makes the node's identity, a credential of this
+          # unit (D292). A unit the machine does not have orders nothing.
+          after = ["network-online.target" "frr.service" "k3s.service" "rke2-server.service" "rke2-agent.service"];
           wants = ["network-online.target"];
           path = [pkgs.kubectl pkgs.iproute2 pkgs.iputils "/run/current-system/sw"];
           environment =
