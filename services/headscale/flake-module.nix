@@ -94,5 +94,16 @@ in {
         };
       };
     };
+    # D285, D286: on one machine, with CrowdSec's bans for SSH too
+    headscale-front = {
+      imports = [./tests/vm/front.nix];
+      clan = {
+        inherit (self.lib) exportInterfaces;
+        modules = {
+          headscale = module;
+          inherit (self.clan.modules) ingress netif site;
+        };
+      };
+    };
   };
 }

@@ -288,6 +288,29 @@ timeout of 5 s:
 | HI04 | STUN answers with the client's own address |
 | HI05 | The control and relay connections outlive the read timeout; a request that never arrives is cut by it |
 
+`headscale-front` (`services/headscale/tests/vm/front.nix`), clauses D212,
+D196, D187, D285 and D286: Headscale, its entry and CrowdSec on one
+machine, with a second sshd on an exempt port:
+
+| Id | Proves |
+| --- | --- |
+| HF01 | Headscale's plain port is closed to other machines (control: the machine itself) |
+| HF02 | Two clients join through Traefik |
+| HF03 | Two clients with no direct path talk by the relay behind Traefik |
+| HF04 | STUN answers with the client's own address |
+| HF05 | Control and relay connections stay open through 240 s of quiet, the read timeout is 5 s |
+| HF06 | After a restart of Traefik every client is back by itself |
+| HF07 | Before a ban every address reaches 443 and 22 |
+| HF08 | A scanner of the site reaches neither 443 nor 22 (controls: another address; the same scan without CrowdSec) |
+| HF09 | A guesser of SSH logins reaches neither (the same controls) |
+| HF10 | An address of `never` that does both is not banned (control: the other two are) |
+| HF11 | A banned address still reaches the exempt port |
+| HF12 | Failed logins at the other sshd ban nobody (control: the same at the machine's own) |
+| HF13 | Ten logins, each with four wrong keys first, are no ban (control: the engine without that rule) |
+| HF14 | A banned address keeps its tailnet, on the direct path (control: without the open port it is cut) |
+| HF15 | Headscale, its relay and SSH work while CrowdSec is killed, and start without it |
+| HF16 | CrowdSec has its bans again when it is back |
+
 The CI tag and the server's own join (D121) are proven by the `attic`
 suite (`specs/attic.md` §8: AT01 to AT04, AT10).
 

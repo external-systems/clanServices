@@ -405,7 +405,8 @@ shop.roles.entry.settings = {
 ## CrowdSec
 
 On by default: it reads the access logs of the machine's instances and
-bans a scanner for four hours, on every port but sshd's. Its rules are
+bans a scanner for four hours, on every port but sshd's and Tailscale's.
+Its rules are
 pinned in external-systems/pkgs; no rule is fetched at run time.
 
 - `crowdsec.localApi = "<machine>"` shares bans between entry machines.
@@ -432,6 +433,15 @@ pinned in external-systems/pkgs; no rule is fetched at run time.
   CrowdSec decides that and names no threshold, so a quiet server may stay
   on the short list. How many it holds:
   `ingress-cscli metrics show decisions`.
+- `crowdsec.ssh.enable = true` also reads the machine's sshd, and a ban
+  then closes sshd's port too. A login that succeeds never counts. Put
+  the addresses you administer from into `never`, the tailnet's ranges
+  among them: when your address changes, six failed logins from the new
+  one are a ban. Back in: the tailnet, another address, four hours, or
+  the provider's console and `ingress-cscli decisions delete --ip <address>`.
+- `crowdsec.exemptPorts.tcp = [22998]` keeps a port open to banned
+  addresses, for a service that proves its clients itself (a remote
+  builder's sshd, whose log is not read).
 - An IPv6 client is counted and banned as its /64.
 
 | Task | Command, on any entry machine, as root |

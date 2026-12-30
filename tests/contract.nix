@@ -153,6 +153,13 @@
       "D196" = ["HI04"];
       "D212" = ["HI01" "HI02" "HI03" "HI05"];
     };
+    "services/headscale/tests/vm/front.nix" = {
+      "D196" = ["HF04"];
+      "D212" = ["HF01" "HF02" "HF03" "HF05" "HF06"];
+      "D187" = ["HF15" "HF16"];
+      "D285" = ["HF07" "HF08" "HF09" "HF10" "HF12" "HF13"];
+      "D286" = ["HF11" "HF14"];
+    };
     "services/ingress/tests/vm/gitops.nix" = {
       "D221" = ["IO01" "IO02" "IO03" "IO04" "IO07" "IO08" "IO09" "IO10" "IO11" "IO12"];
       "D204" = ["IO13"];
@@ -186,6 +193,7 @@
       "D262" = ["IC21" "IC22" "IC24" "IC26"];
       "D263" = ["IC23" "IC25"];
       "D195" = ["IC09" "IC11" "IC13" "IC14" "IC15" "IC16"];
+      "D285" = ["IC27" "IC28"];
     };
     "services/ingress/tests/vm/cluster-logs.nix" = {
       "D249" = ["IY04" "IY11" "IY13" "IY15" "IY16"];
