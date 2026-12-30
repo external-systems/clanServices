@@ -1207,7 +1207,10 @@ in {
           else
             echo "${unitName}: the ClusterMesh certificates are unchanged; no rollout"
           fi
-          ${kubectl} rollout status deployment/clustermesh-apiserver -n kube-system --timeout=300s
+          # Not waited for (D292): its replicas each want a server of their
+          # own, so on the first server of a new cluster the rollout ends
+          # only when the others have joined, and boot and `deploy switch`
+          # would wait for machines that come after this one.
         '';
       };
     };

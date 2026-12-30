@@ -565,6 +565,7 @@ in {
       trusted = lib.elem "tailscale0" (cfg "laptop").networking.firewall.trustedInterfaces;
       rpf = (cfg "laptop").networking.firewall.checkReversePath;
       retry = (cfg "laptop").systemd.services.tailscaled-autoconnect.serviceConfig.Restart;
+      limit = (cfg "laptop").systemd.services.tailscaled.unitConfig.StartLimitIntervalSec;
     };
     expected = {
       tray = false;
@@ -574,6 +575,7 @@ in {
       trusted = false;
       rpf = "loose";
       retry = "on-failure";
+      limit = 0;
     };
   };
 

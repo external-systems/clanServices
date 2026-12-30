@@ -792,11 +792,23 @@ in {
 
             systemd.services = lib.mkMerge [
               {
-                # the listeners wait for the fabric loopback
-                prometheus.after = ["ifstate.service"];
-                alertmanager = lib.mkIf settings.alertmanager.enable {after = ["ifstate.service"];};
+                # the listeners wait for the fabric loopback; one that finds
+                # its address missing tries again for good (D292)
+                prometheus = {
+                  after = ["ifstate.service"];
+                  unitConfig.StartLimitIntervalSec = 0;
+                  serviceConfig.RestartSec = 5;
+                };
+                alertmanager = lib.mkIf settings.alertmanager.enable {
+                  after = ["ifstate.service"];
+                  unitConfig.StartLimitIntervalSec = 0;
+                  serviceConfig.RestartSec = 5;
+                };
                 grafana = lib.mkIf settings.grafana.enable {after = ["ifstate.service"];};
-                nginx = lib.mkIf (pushClusters != []) {after = ["ifstate.service"];};
+                nginx = lib.mkIf (pushClusters != []) {
+                  after = ["ifstate.service"];
+                  startLimitIntervalSec = lib.mkForce 0;
+                };
               }
               # R13: one vmagent per cluster: the cluster label set (a
               # pushed one overwritten), the series capped, an outage of

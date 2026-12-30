@@ -7,7 +7,7 @@
 #                          .env.schema loaded by `varlock run`: the sops
 #                          admin key reaches clan only, one 1Password
 #                          approval per call
-#   deploy boot|switch <m> ping a machine, build it, then change it: boot
+#   deploy boot|switch <m> check the vars, ping, build, then change it: boot
 #                          and reboot, or clan machines update (switch);
 #                          check it runs the new system (deploy.sh).
 #                          Tab completes the mode, then the machines

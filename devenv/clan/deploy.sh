@@ -2,6 +2,9 @@
 # deploy boot|switch <machine>...: the org's way a clan machine changes,
 # one machine at a time, in the order given. The mode is always named:
 # no default, so no reboot and no live switch happens by accident.
+# First, for all of them: `clan vars check`. A machine with a missing or
+# stale var stops the deploy before anything is built or changed; the
+# check needs no key.
 # Per machine:
 #   1. is it online: `clan network ping`, else SSH to its own deploy
 #      address; a machine that answers neither stops the deploy before
@@ -67,6 +70,12 @@ network_ping() {
   echo "$said"
   grep -qF "$1 (" <<<"$said" && grep -qF "): reachable" <<<"$said"
 }
+
+echo "== $*: clan vars check"
+if ! "$DEVENV_STATE/clan-cli/bin/clan" vars check "$@"; then
+  echo "deploy: vars are missing or stale (above); nothing was built or changed. On a branch: clan vars generate <machine>" >&2
+  exit 1
+fi
 
 for m in "$@"; do
   echo "== $m: is it online"

@@ -79,6 +79,8 @@ in {
   test_decider = {
     expr = {
       b1 = (unit base.b1).serviceConfig.Restart;
+      # D292: the node's identity is there first
+      afterKube = lib.elem "rke2-server.service" (unit base.b1).after;
       notOnBackend = base.n3.systemd.services ? floating-ip-web-ip;
       credentials = map (entry: builtins.head (lib.splitString ":" entry)) (unit base.b1).serviceConfig.LoadCredential;
       identity = lib.elem "kube-key:/var/lib/rancher/rke2/agent/client-kubelet.key" (unit base.b1).serviceConfig.LoadCredential;
@@ -92,6 +94,7 @@ in {
     };
     expected = {
       b1 = "always";
+      afterKube = true;
       notOnBackend = false;
       # the node's identity (rke2 here) and the provider's token
       credentials = ["kube-ca" "kube-cert" "kube-key" "kubeconfig" "token"];
