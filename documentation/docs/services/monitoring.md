@@ -212,7 +212,9 @@ Without one the alerts show in Alertmanager and go nowhere. More rules:
   cluster's server CA (`monitoring-<instance>-kube-<cluster>`, from the
   cluster's `kube-pki-<cluster>`). Valid 365 days. Renew with
   `clan vars generate --regenerate --generator
-  monitoring-<instance>-kube-<cluster>` and a deploy.
+  monitoring-<instance>-kube-<cluster>` and a deploy. For a server outside
+  the cluster, name the cluster's `clusterInit` server in that command too:
+  it has the CA.
 
 ## Not built
 

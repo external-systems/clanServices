@@ -2086,6 +2086,13 @@
               then isServer
               else isInit
             ) (kube.vars.mkPkiGenerator {inherit pkgs instanceName;})
+            # a monitoring server's certificate comes from that CA (D290)
+            ++ lib.optionals isInit (map (scraper:
+              kube.vars.mkMetricsCertGenerator {
+                inherit pkgs;
+                inherit (scraper) instanceName;
+                cluster = instanceName;
+              }) (lib.filter (scraper: scraper.kubeMetrics) hostServices.scrapers))
             # registry passwords asked by `clan vars generate`, never in
             # the store (`registries.configs.<host>.auth.passwordPrompt`)
             ++ lib.optional (promptedRegistries != []) {

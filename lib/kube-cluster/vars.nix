@@ -20,6 +20,7 @@
 # certificates are synced INTO differs per distro (rke2 vs k3s tls dirs) —
 # that is nixos.mkPkiSync's parameter, not the generator's.
 {lib}: let
+  metricsCertName = instanceName: cluster: "monitoring-${instanceName}-kube-${cluster}";
   # One join token generator: `role` names the var, `kind` is the
   # token's role word (`server` or `node`).
   mkTokenGenerator = {
@@ -667,6 +668,46 @@ in {
               namespace: default
         current-context: admin@${instanceName}
         KUBECONFIG_EOF
+      '';
+    };
+  };
+
+  # D97, D290: the metrics-only client certificate of a monitoring
+  # server. The CLI looks a generator's dependencies up on the machines
+  # that declare it, and only the cluster's servers declare the PKI: so
+  # the machine with the PKI declares this one too, with the same files.
+  inherit metricsCertName;
+  mkMetricsCertGenerator = {
+    pkgs,
+    # the monitoring instance
+    instanceName,
+    cluster,
+  }: {
+    ${metricsCertName instanceName cluster} = {
+      share = true;
+      dependencies = ["kube-pki-${cluster}"];
+      files = lib.genAttrs ["client.crt" "client.key" "server-ca.crt"] (_: {});
+      runtimeInputs = with pkgs; [openssl coreutils];
+      # 365 days: a credential off the cluster's nodes. Renew with
+      # `clan vars generate --regenerate --generator
+      # ${metricsCertName instanceName cluster}` and a deploy.
+      script = ''
+        set -euo pipefail
+        WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
+        trap 'rm -rf "$WORK_DIR"' EXIT
+        cp "$in/kube-pki-${cluster}/server-ca.crt" "$out/server-ca.crt"
+        openssl ecparam -name prime256v1 -genkey -noout -out "$out/client.key"
+        openssl req -new -key "$out/client.key" \
+          -subj "/O=clan-monitoring/CN=clan-monitoring" \
+          -out "$WORK_DIR/client.csr"
+        printf 'keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' > "$WORK_DIR/ext.cnf"
+        openssl x509 -req -sha256 -days 365 \
+          -in "$WORK_DIR/client.csr" \
+          -CA "$in/kube-pki-${cluster}/client-ca.crt" \
+          -CAkey "$in/kube-pki-${cluster}/client-ca.key" \
+          -set_serial "0x$(openssl rand -hex 16)" \
+          -extfile "$WORK_DIR/ext.cnf" \
+          -out "$out/client.crt"
       '';
     };
   };

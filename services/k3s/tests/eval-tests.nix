@@ -37,7 +37,7 @@
         fake-ingress = fakeIngressModule;
         k3s = k3sModule;
         modes = ../../modes/default.nix;
-        inherit (self.clan.modules) edge floating-ip headscale netif router routed-fabric;
+        inherit (self.clan.modules) edge floating-ip headscale monitoring netif router routed-fabric;
       };
       machines = machineConfigs;
       inherit inventory;
@@ -2036,6 +2036,74 @@ in {
       hostPrefixes = true;
       alpha = true;
       perMember = true;
+    };
+  };
+
+  # D290: the server with the cluster's CA declares the certificate of a
+  # monitoring server too, with the same files: the clan CLI finds the CA
+  # on the machines that declare the certificate, and nowhere else.
+  test_metricsCertificate = let
+    machinesOf = kubeMetrics:
+      (mkEvaled {
+        instances = {
+          net = {
+            module.name = "headscale";
+            module.input = "self";
+            roles.client = {
+              settings.loginServer = "https://hs.test";
+              machines = lib.genAttrs ["alpha" "gamma"] (_: {});
+            };
+          };
+          wan = {
+            module.name = "netif";
+            module.input = "self";
+            roles.default.machines.alpha.settings.links.wan = {
+              interface = "eth7";
+              static.ipv4 = ["192.0.2.2/24"];
+              gateway.ipv4 = "192.0.2.1";
+            };
+          };
+          k3s = {
+            module.name = "k3s";
+            module.input = "self";
+            roles.server = {
+              settings.network.tailnet = "net";
+              machines.alpha.settings.clusterInit = true;
+            };
+          };
+          watch = {
+            module.name = "monitoring";
+            module.input = "self";
+            roles.server.machines.gamma.settings = {
+              inherit kubeMetrics;
+              clusters = ["k3s"];
+              tailnetAddress = {
+                ipv4 = "10.90.0.1";
+                ipv6 = "fd00:90::1";
+              };
+            };
+          };
+        };
+      }).config.nixosConfigurations;
+    generatorsOf = kubeMetrics: name: (machinesOf kubeMetrics).${name}.config.clan.core.vars.generators;
+    name = "monitoring-watch-kube-k3s";
+    # what the CLI compares between the machines
+    shape = generator: {
+      inherit (generator) share dependencies;
+      files = lib.mapAttrs (_: file: {inherit (file) secret deploy neededFor;}) generator.files;
+    };
+  in {
+    expr = {
+      ca = generatorsOf true "alpha" ? kube-pki-k3s;
+      same = shape (generatorsOf true "alpha").${name} == shape (generatorsOf true "gamma").${name};
+      caStaysHome = generatorsOf true "gamma" ? kube-pki-k3s;
+      off = generatorsOf false "alpha" ? ${name};
+    };
+    expected = {
+      ca = true;
+      same = true;
+      caStaysHome = false;
+      off = false;
     };
   };
 
