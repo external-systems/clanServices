@@ -15,6 +15,7 @@ Roles: `server`, `target`. The service's own page: [monitoring](../../services/m
 | `alertmanager.webhook.urlFile` | null or string | `null` | A file on the server (a clan var) that holds the webhook's URL. Set `url` or `urlFile`, not both. Neither: the alerts show in Alertmanager and go nowhere. |
 | `clusters` | list of string | `[ ]` | The cluster instances this server watches: it reads their nodes' metrics ports (tier A) and, with `kubeMetrics`, their kubelet and API metrics (tier B); their pods may push to it from namespaces labelled `clan.lol/to-remote-write=allow`. |
 | `defaultRules` | boolean | `true` | Load the minimal alert rules (specs/host-services.md §9.7): a target down, a BGP session down, a guard lockdown, a source filter missing, Cilium drift. |
+| `grafana.dashboards` | boolean | `true` | Give Grafana this service's dashboards: an overview, the servers, the network and, with a watched cluster, Kubernetes, Cilium and etcd. They cannot be changed in Grafana: save a copy. |
 | `grafana.enable` | boolean | `true` | Run Grafana beside Prometheus, with Prometheus as its data source. Its admin password and secret key are clan vars. |
 | `kubeMetrics` | boolean | `true` | Read the kubelet's metrics (`/metrics`, cAdvisor, resource, probes) on every node and the API server's `/metrics` on every server, with a client certificate of the cluster's client CA that may read metrics only (user `clan-monitoring`, a clan var). Off: the server holds no cluster credential. |
 | `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `9090` | Prometheus's port, on the fabric loopback: the query API for Grafana and the owner. No pod reaches it: pods push to `push.port`. |
@@ -22,7 +23,8 @@ Roles: `server`, `target`. The service's own page: [monitoring](../../services/m
 | `push.maxSeries` | `positive integer, meaning >0` | `100000` | Series one cluster may push per hour and per day; the rest is dropped and counted (vmagent's series limits). |
 | `push.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `9201` | The push front's port, the endpoint `remote-write` of the clusters' pods: `POST /api/v1/write` only, nothing to read (specs/host-services.md §9.6). |
 | `push.rate` | `positive integer, meaning >0` | `50` | Write requests per second one cluster may send (burst 4 x the rate); over it the front answers 503. |
-| `retention` | string | `"15d"` | How long Prometheus keeps samples. |
+| `retention` | string | `"7d"` | How long Prometheus keeps samples. |
+| `retentionSize` | null or string | `"5GB"` | The most disk space the samples may take: the oldest go first, before `retention` is over. Null: no limit. |
 | `ruleFiles` | list of absolute path | `[ ]` | More alert and recording rule files. |
 | `scrapeInterval` | string | `"30s"` | How often Prometheus reads its targets. |
 | `tailnetAddress` | null or (submodule) | `null` | Watch over the clan's tailnet: the server announces these two addresses there and binds its listeners to them, and finds the targets and the nodes of `clusters` by their tags. Pods push to `ipv4` or `ipv6`. Every machine of the instance is a client of the clan's `headscale`. null: over the `routed-fabric` loopbacks. |

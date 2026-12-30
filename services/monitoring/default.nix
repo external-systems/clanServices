@@ -177,8 +177,13 @@ in {
         };
         retention = mkOption {
           type = types.str;
-          default = "15d";
+          default = "7d";
           description = "How long Prometheus keeps samples.";
+        };
+        retentionSize = mkOption {
+          type = types.nullOr types.str;
+          default = "5GB";
+          description = "The most disk space the samples may take: the oldest go first, before `retention` is over. Null: no limit.";
         };
         scrapeInterval = mkOption {
           type = types.str;
@@ -189,6 +194,11 @@ in {
           type = types.bool;
           default = true;
           description = "Run Grafana beside Prometheus, with Prometheus as its data source. Its admin password and secret key are clan vars.";
+        };
+        grafana.dashboards = mkOption {
+          type = types.bool;
+          default = true;
+          description = "Give Grafana this service's dashboards: an overview, the servers, the network and, with a watched cluster, Kubernetes, Cilium and etcd. They cannot be changed in Grafana: save a copy.";
         };
         alertmanager.enable = mkOption {
           type = types.bool;
@@ -486,6 +496,30 @@ in {
           cert_file = (kubeFiles cluster)."client.crt".path;
           key_file = (kubeFiles cluster)."client.key".path;
         };
+        dashboards = pkgs.linkFarm "monitoring-dashboards" (
+          lib.mapAttrs' (name: dashboard: lib.nameValuePair "${name}.json" (pkgs.writeText "${name}.json" (builtins.toJSON dashboard)))
+          (import ./dashboards.nix {inherit lib;} {hasClusters = clusterFacts != {} && settings.kubeMetrics;})
+        );
+        # K3s is one process: its kubelet answers with the metrics of the API
+        # server too, and the API server with the kubelet's. The histograms
+        # are the largest ones, and no rule or dashboard here reads them
+        # (D295; two thirds of all series).
+        without = names: {
+          metric_relabel_configs = [
+            {
+              source_labels = ["__name__"];
+              regex = lib.concatStringsSep "|" names;
+              action = "drop";
+            }
+          ];
+        };
+        notTheKubelets = without ["(aggregator|apiextensions|apiserver|authentication|authorization|endpoint_slice|etcd|field_validation|lasso|node_authorizer|scheduler|watch|workqueue)_.+"];
+        notTheApis = without [
+          "(container|kubelet|prober|storage|volume)_.+"
+          "kubernetes_feature_enabled"
+          "(etcd_request_duration|apiserver_request_sli_duration|apiserver_watch_list_duration|apiserver_watch_cache_read_wait|workqueue_(queue|work)_duration|scheduler_plugin_execution_duration)_seconds_bucket"
+          "apiserver_(request_body_size_bytes|response_sizes|watch_events_sizes)_bucket"
+        ];
         clusterJobs = cluster: facts: let
           members = withFabric (builtins.attrNames facts.members);
           nodes =
@@ -511,14 +545,16 @@ in {
                 scheme = "https";
                 metrics_path = path;
                 tls_config = tlsOf cluster;
-              })
+              }
+              // lib.optionalAttrs (name == "kubelet") notTheKubelets)
             kubeletPaths
             ++ [
               (job "${cluster}-apiserver" facts.apiPort serverNodes labels
                 // {
                   scheme = "https";
                   tls_config = tlsOf cluster;
-                })
+                }
+                // notTheApis)
             ]
           );
       in {
@@ -676,7 +712,7 @@ in {
               checkConfig = "syntax-only";
               # the receiver takes the push front's writes (its vmagents,
               # on this machine); no pod reaches this port
-              extraFlags = ["--web.enable-remote-write-receiver"] ++ listenV6 own settings.port;
+              extraFlags = ["--web.enable-remote-write-receiver"] ++ lib.optional (settings.retentionSize != null) "--storage.tsdb.retention.size=${settings.retentionSize}" ++ listenV6 own settings.port;
               globalConfig.scrape_interval = settings.scrapeInterval;
               ruleFiles = lib.optional settings.defaultRules defaultRules ++ settings.ruleFiles;
               alertmanagers = lib.optional settings.alertmanager.enable {
@@ -737,15 +773,26 @@ in {
                   secret_key = "$__file{${config.clan.core.vars.generators.${secrets}.files.secret-key.path}}";
                 };
                 analytics.reporting_enabled = false;
+                dashboards = lib.mkIf settings.grafana.dashboards {default_home_dashboard_path = "${dashboards}/overview.json";};
               };
-              provision.datasources.settings.datasources = [
-                {
-                  name = "Prometheus";
-                  type = "prometheus";
-                  url = "http://${url own.ipv4 settings.port}";
-                  isDefault = true;
-                }
-              ];
+              provision = {
+                datasources.settings.datasources = [
+                  {
+                    name = "Prometheus";
+                    type = "prometheus";
+                    url = "http://${url own.ipv4 settings.port}";
+                    isDefault = true;
+                  }
+                ];
+                dashboards.settings.providers = lib.mkIf settings.grafana.dashboards [
+                  {
+                    name = "clan";
+                    options.path = dashboards;
+                    disableDeletion = true;
+                    allowUiUpdates = false;
+                  }
+                ];
+              };
             };
 
             # R13: the push front. nginx knows the cluster by the pod's

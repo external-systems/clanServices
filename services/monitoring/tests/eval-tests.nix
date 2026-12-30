@@ -176,6 +176,32 @@ in {
 
   # D97: tier B's client certificate comes from the cluster's client CA
   # (the shared kube PKI); off, the server holds no cluster credential.
+  # D295: what is kept, and the dashboards, whose ids are what links name
+  test_dashboards = let
+    boards = import ../dashboards.nix {inherit lib;};
+    of = hasClusters: boards {inherit hasClusters;};
+    inherit (base.mon.services) prometheus grafana;
+  in {
+    expr = {
+      without = builtins.attrNames (of false);
+      uids = map (board: board.uid) (builtins.attrValues (of true));
+      panels = lib.all (board: let
+        ids = map (panel: panel.id) board.panels;
+      in
+        ids != [] && lib.unique ids == ids) (builtins.attrValues (of true));
+      home = lib.hasSuffix "/overview.json" grafana.settings.dashboards.default_home_dashboard_path;
+      kept = [prometheus.retentionTime (lib.elem "--storage.tsdb.retention.size=5GB" prometheus.extraFlags)];
+      onceOnly = map (job: job.job_name) (builtins.filter (job: (job.metric_relabel_configs or null) != null && job.metric_relabel_configs != []) prometheus.scrapeConfigs);
+    };
+    expected = {
+      without = ["network" "overview" "servers"];
+      uids = ["clan-cilium" "clan-etcd" "clan-kubernetes" "clan-network" "clan-overview" "clan-servers"];
+      panels = true;
+      home = true;
+      kept = ["7d" true];
+      onceOnly = ["k3s-kubelet" "k3s-apiserver"];
+    };
+  };
   test_kubeMetricsCredential = {
     expr = {
       on = base.mon.clan.core.vars.generators.monitoring-monitoring-kube-k3s.dependencies;
