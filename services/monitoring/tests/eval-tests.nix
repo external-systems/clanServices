@@ -611,6 +611,8 @@ in {
       listen = map (entry: "${entry.addr}:${toString entry.port}") host.listen;
       inherit (cert) dnsProvider dnsResolver group;
       prompts = lib.attrNames config.clan.core.vars.generators.monitoring-monitoring-acme-dns.prompts;
+      # an `ingress` beside it takes the whole port at dstnat - 10
+      beforeIngress = lib.hasInfix "hook prerouting priority dstnat - 20;" config.networking.nftables.tables.monitoring-monitoring-grafana.content;
       # nobody but nginx opens it: the header is believed there
       socket = {inherit (config.services.grafana.settings.server) protocol socket_mode;};
       portV6 = config.systemd.sockets ? monitoring-grafana-v6;
@@ -630,6 +632,7 @@ in {
       dnsProvider = "cloudflare";
       dnsResolver = "1.1.1.1:53";
       group = "nginx";
+      beforeIngress = true;
       prompts = ["environment"];
       socket = {
         protocol = "socket";
