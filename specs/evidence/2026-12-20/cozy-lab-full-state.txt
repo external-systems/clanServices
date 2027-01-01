@@ -1,0 +1,389 @@
+exit 0
+## helmreleases
+cozy-backup-controller backup-controller True
+cozy-backup-controller backupstrategy-controller True
+cozy-cert-manager cert-manager True
+cozy-cert-manager cert-manager-crds True
+cozy-cert-manager cert-manager-issuers True
+cozy-cilium cilium True
+cozy-cilium cilium-networkpolicy True
+cozy-clickhouse-operator clickhouse-operator True
+cozy-cluster-api capi-operator True
+cozy-cluster-api capi-providers-bootstrap True
+cozy-cluster-api capi-providers-core True
+cozy-cluster-api capi-providers-cpprovider True
+cozy-cluster-api capi-providers-infraprovider True
+cozy-dashboard dashboard True
+cozy-etcd-operator etcd-operator True
+cozy-etcd-operator etcd-operator-crds True
+cozy-fluxcd flux-plunger True
+cozy-fluxcd flux-shard-operator True
+cozy-foundationdb-operator foundationdb-operator True
+cozy-gateway-api gateway-api-crds True
+cozy-goldpinger goldpinger True
+cozy-grafana-operator grafana-operator True
+cozy-kafka-operator kafka-operator True
+cozy-kamaji kamaji True
+cozy-kubeovn kubeovn True
+cozy-kubeovn kubeovn-plunger True
+cozy-kubeovn kubeovn-webhook True
+cozy-kubevirt-cdi kubevirt-cdi True
+cozy-kubevirt-cdi kubevirt-cdi-operator True
+cozy-kubevirt kubevirt True
+cozy-kubevirt kubevirt-instancetypes True
+cozy-kubevirt kubevirt-operator True
+cozy-linstor linstor True
+cozy-linstor linstor-scheduler True
+cozy-linstor piraeus-operator True
+cozy-linstor piraeus-operator-crds True
+cozy-mariadb-operator mariadb-operator True
+cozy-metallb metallb True
+cozy-mongodb-operator mongodb-operator True
+cozy-monitoring metrics-server True
+cozy-monitoring monitoring-agents True
+cozy-multus multus True
+cozy-objectstorage-controller objectstorage-controller True
+cozy-observability-proxy observability-proxy True
+cozy-opensearch-operator opensearch-operator True
+cozy-postgres-operator postgres-operator True
+cozy-rabbitmq-operator rabbitmq-operator True
+cozy-redis-operator redis-operator True
+cozy-reloader reloader True
+cozy-securitygroup-controller securitygroup-controller True
+cozy-snapshot-controller snapshot-controller True
+cozy-system application-definition-crd True
+cozy-system bucket-rd True
+cozy-system clickhouse-rd True
+cozy-system computeplane-rd True
+cozy-system cozy-proxy True
+cozy-system cozystack-api True
+cozy-system cozystack-basics True
+cozy-system cozystack-controller True
+cozy-system cozystack-platform True
+cozy-system etcd-rd True
+cozy-system foundationdb-rd True
+cozy-system harbor-rd True
+cozy-system info-rd True
+cozy-system ingress-rd True
+cozy-system kafka-rd True
+cozy-system kubernetes-nodes-rd True
+cozy-system kubernetes-rd True
+cozy-system lineage-controller-webhook True
+cozy-system mariadb-rd True
+cozy-system mongodb-rd True
+cozy-system monitoring-rd True
+cozy-system nats-rd True
+cozy-system openbao-rd True
+cozy-system opensearch-rd True
+cozy-system postgres-rd True
+cozy-system qdrant-rd True
+cozy-system rabbitmq-rd True
+cozy-system redis-rd True
+cozy-system seaweedfs-rd True
+cozy-system tcp-balancer-rd True
+cozy-system tenant-rd True
+cozy-system valkey-rd True
+cozy-system virtualprivatecloud-rd True
+cozy-system vm-disk-rd True
+cozy-system vm-instance-rd True
+cozy-system vpn-rd True
+cozy-velero velero True
+cozy-vertical-pod-autoscaler vertical-pod-autoscaler True
+cozy-vertical-pod-autoscaler vertical-pod-autoscaler-crds True
+cozy-victoria-metrics-operator prometheus-operator-crds True
+cozy-victoria-metrics-operator victoria-metrics-operator True
+cozy-vpa-for-vpa vpa-for-vpa True
+kube-system cozystack-scheduler True
+tenant-root bucket-cozy-backups True
+tenant-root bucket-cozy-backups-system True
+tenant-root info True
+tenant-root tenant-root True
+## packages
+cozystack.backup-controller default True
+cozystack.backupstrategy-controller default True
+cozystack.bucket-application default True
+cozystack.capi-operator default True
+cozystack.capi-provider-bootstrap-kubeadm default True
+cozystack.capi-provider-core default True
+cozystack.capi-provider-cp-kamaji default True
+cozystack.capi-provider-infra-kubevirt default True
+cozystack.cert-manager default True
+cozystack.clickhouse-application default True
+cozystack.clickhouse-operator default True
+cozystack.computeplane-application kubevirt True
+cozystack.cozy-proxy default True
+cozystack.cozystack-basics default True
+cozystack.cozystack-engine default True
+cozystack.cozystack-platform isp-full-generic True
+cozystack.cozystack-scheduler linstor True
+cozystack.etcd-application default True
+cozystack.etcd-operator default True
+cozystack.flux-plunger default True
+cozystack.flux-shard-operator default True
+cozystack.foundationdb-application default True
+cozystack.foundationdb-operator default True
+cozystack.gateway-api-crds default True
+cozystack.gateway-application default True
+cozystack.goldpinger default True
+cozystack.grafana-operator default True
+cozystack.harbor-application default True
+cozystack.info-application default True
+cozystack.ingress-application default True
+cozystack.kafka-application default True
+cozystack.kafka-operator default True
+cozystack.kamaji default True
+cozystack.kubeovn-plunger default True
+cozystack.kubeovn-webhook default True
+cozystack.kubernetes-application kubevirt True
+cozystack.kubernetes-nodes-application kubevirt True
+cozystack.kubevirt default True
+cozystack.kubevirt-cdi default True
+cozystack.linstor default True
+cozystack.linstor-scheduler default True
+cozystack.mariadb-application default True
+cozystack.mariadb-operator default True
+cozystack.metallb default True
+cozystack.metrics-server default True
+cozystack.mongodb-application default True
+cozystack.mongodb-operator default True
+cozystack.monitoring-agents default True
+cozystack.monitoring-application default True
+cozystack.multus default True
+cozystack.nats-application default True
+cozystack.networking kubeovn-cilium-generic True
+cozystack.objectstorage-controller default True
+cozystack.observability-proxy default True
+cozystack.openbao-application default True
+cozystack.opensearch-application default True
+cozystack.opensearch-operator default True
+cozystack.postgres-application default True
+cozystack.postgres-operator default True
+cozystack.prometheus-operator-crds default True
+cozystack.qdrant-application default True
+cozystack.rabbitmq-application default True
+cozystack.rabbitmq-operator default True
+cozystack.redis-application default True
+cozystack.redis-operator default True
+cozystack.reloader default True
+cozystack.seaweedfs-application default True
+cozystack.securitygroup-controller default True
+cozystack.snapshot-controller default True
+cozystack.tcp-balancer-application default True
+cozystack.tenant-application default True
+cozystack.valkey-application default True
+cozystack.velero default True
+cozystack.vertical-pod-autoscaler default True
+cozystack.victoria-metrics-operator default True
+cozystack.virtualprivatecloud-application kubevirt True
+cozystack.vm-disk-application kubevirt True
+cozystack.vm-instance-application kubevirt True
+cozystack.vpn-application default True
+## pod images (unique)
+altinity/clickhouse-operator:0.25.2
+altinity/metrics-exporter:0.25.2
+bloomberg/goldpinger:3.11.5
+cr.fluentbit.io/fluent/fluent-bit:3.2.8
+docker.io/alpine/k8s:1.33.4@sha256:b0523f0a244ddc4c8e055aa335c040d3d78b3ead5528f4544395f7f9f69c7b68
+docker.io/library/busybox:1.37.0@sha256:1487d0af5f52b4ba31c7e465126ee2123fe3f2305d638e7827681e7cf6c83d5e
+docker.io/velero/velero:v1.18.5
+docker-registry3.mariadb.com/mariadb-operator/mariadb-operator:25.10.2
+foundationdb/fdb-kubernetes-monitor:7.3.63
+foundationdb/fdb-kubernetes-monitor:7.4.1
+foundationdb/fdb-kubernetes-operator:v2.30.0
+ghcr.io/cloudnative-pg/cloudnative-pg:1.30.0
+ghcr.io/cloudnative-pg/plugin-barman-cloud:v0.13.0
+ghcr.io/cozystack/cozystack/backup-controller:v1.8.0@sha256:e1d76e3f93692fd6e3587a431da1813b142c753579357813ee05c098004d2d34
+ghcr.io/cozystack/cozystack/backupstrategy-controller:v1.8.0@sha256:16a08207c86445f83dd1a0768a9f675ba5c8a39df0f9061894cfbececdfcf4e2
+ghcr.io/cozystack/cozystack/cilium-operator:v1.8.0@sha256:a571b5c10883bcef53c183998f5b083047d24728b10dcc217e5af29a76b30b94
+ghcr.io/cozystack/cozystack/cilium:v1.8.0@sha256:600cd0b66abcf8446d5742c51b18cb978acf44f7c9511302e53af82286de68d7
+ghcr.io/cozystack/cozystack/cluster-api-control-plane-provider-kamaji:v0.19.0-cozystack.0@sha256:83d50befa58da339e5bb613891f3dd501ddbe5a977a716bc0011f613d80f0abc
+ghcr.io/cozystack/cozystack/cluster-api-provider-kubevirt:v1.8.0@sha256:7e21776313da30f22891d0f5c11531c3d603413e98e8b7f20c18095faaddd875
+ghcr.io/cozystack/cozystack/cozy-proxy:v0.4.0
+ghcr.io/cozystack/cozystack/cozystack-api:v1.8.0@sha256:f170b65db9d3afb0abc84a06109bc46908b36f9c5f8242ad5aa72eaa7f5ecc15
+ghcr.io/cozystack/cozystack/cozystack-controller:v1.8.0@sha256:0bdad618c59ab31b91dca7cced9529b6543c07578b70c24e3d7dff4659903930
+ghcr.io/cozystack/cozystack/cozystack-operator:v1.8.0@sha256:9cd065d158b8c12f43b3ae63f2c235c4304da115edcc2ab215603952b22e0f27
+ghcr.io/cozystack/cozystack/cozystack-scheduler:v0.4.0@sha256:7b4ba25bc8b3adbcbe780f6ab064f813f3e01a0f5829cfd4a2a33fb06822731a
+ghcr.io/cozystack/cozystack/cozystack-ui:v1.8.0@sha256:466d96176171ddb27da1613c409ba1cb4582217ab47743c837ff4d0f106b9678
+ghcr.io/cozystack/cozystack/flux-plunger:v1.8.0@sha256:d81a3f1f4652cb43f859d5fa8bd711dd3fe4cbe6ef1e95dca1d17a3c171244e7
+ghcr.io/cozystack/cozystack/flux-shard-operator:v1.8.0@sha256:9c0000685ae2539ddcf304f69b1de98907470f6f00016e2c7fcd7d8d925ec94d
+ghcr.io/cozystack/cozystack/grafana-dashboards:v1.8.0@sha256:7ead76b71a7b9bc65dc2aab504c295e20b501ee5eb44e648e4f018dd98443929
+ghcr.io/cozystack/cozystack/kamaji:v1.8.0@sha256:3b1874b15ae808bbf4c4b5ed3ebd52f44081dc6289140e943b690b31f8c28111
+ghcr.io/cozystack/cozystack/kubeovn-plunger:v1.8.0@sha256:dcf01791131fa067164a1e90eefdac8e0bd444252742b18cde6637403b35603d
+ghcr.io/cozystack/cozystack/kubeovn:v1.8.0@sha256:27221e26e8050060a89a5414368a368e6a6f6e541443f8803e3c89aecd013f02
+ghcr.io/cozystack/cozystack/kubeovn-webhook:v1.8.0@sha256:1835ffd19da7fea7051067e24f318d6d31bedd866f678f8321a1eceda6fa595f
+ghcr.io/cozystack/cozystack/kubevirt-velero-plugin:v1.8.0@sha256:0eae28a7ff076b7946d97a31fd88dba79438c6aa3045b23b2175526dd94a4224
+ghcr.io/cozystack/cozystack/lineage-controller-webhook:v1.8.0@sha256:ef04756952a476d32e6b7ed3c34688cf491b752e81c4d0435696e789537cd621
+ghcr.io/cozystack/cozystack/linstor-csi:v1.8.0@sha256:6e2ea16b02c5eb9d20c4b6ca34afc55e490d04788612fa20b9f6ea65e542363f
+ghcr.io/cozystack/cozystack/metallb-controller:v1.8.0@sha256:eb14bcf06027e0ac9e025915941525a794ef622ab17696fcf37cf17fe98fd4b9
+ghcr.io/cozystack/cozystack/metallb-speaker:v1.8.0@sha256:e92754eff23277af566e7e1eaef6cf0a14b1550aa55ba6a3bd8bc1b0832c9d71
+ghcr.io/cozystack/cozystack/multus-cni:v1.8.0@sha256:edadb8bacde91809928b996b7c423408de5e45ead3c81c658a9fa1ddf6f4e667
+ghcr.io/cozystack/cozystack/objectstorage-controller:v1.8.0@sha256:acabeb36fd7c42f34f5eb847fb20057fefda68a29b4f2b6034f290af165aabb6
+ghcr.io/cozystack/cozystack/observability-proxy:v1.8.0@sha256:b31461a5c2f83233dd836dffc49977f3f7ba20af2a45288c3e3c6f686c108601
+ghcr.io/cozystack/cozystack/opensearch-operator:v1.8.0@sha256:c7802808b785a664f8a61182959a0a16a77357d18b0db91a083be7515ee60402
+ghcr.io/cozystack/cozystack/piraeus-server:v1.8.0@sha256:248083c5c013d2f5e75734481facb62c87267527da88ac09485384fe86684841
+ghcr.io/cozystack/cozystack/redis-operator:v1.8.0@sha256:fbab5cc651001be00ae47c5b95817eecd1a06ef493c6bc27b24e64d0cd3b9c70
+ghcr.io/cozystack/cozystack/s3manager:v1.8.0@sha256:12623b5999202111f1fc943b9609c91eaf2dbf8c05615646607e88b84d2ab02a
+ghcr.io/cozystack/cozystack/securitygroup-controller:v1.8.0@sha256:39f28094297ad0ea7c60f20b572caf8dea78127f7d80b968796514532fa8d87d
+ghcr.io/cozystack/cozystack/token-proxy:v1.8.0@sha256:8898f8ea659062a52e198a8e84935b6b25f82d17ecd7b3c4e157f1ac7e28c902
+ghcr.io/cozystack/etcd-operator:v0.5.6
+ghcr.io/fluxcd/helm-controller:v1.5.0
+ghcr.io/fluxcd/kustomize-controller:v1.8.0
+ghcr.io/fluxcd/notification-controller:v1.8.0
+ghcr.io/fluxcd/source-controller:v1.8.0
+ghcr.io/fluxcd/source-watcher:v2.1.0
+ghcr.io/grafana/grafana-operator:v5.13.0
+ghcr.io/rabbitmq/messaging-topology-operator:1.20.2
+ghcr.io/siderolabs/cluster-api-talos-controller:v0.6.13
+ghcr.io/stakater/reloader:v1.3.0
+percona/percona-server-mongodb-operator:1.22.0
+quay.io/brancz/kube-rbac-proxy:v0.15.0
+quay.io/cilium/cilium-envoy:v1.37.6-1789133542-cbec91f666af0bf742da986d43832932dbb26b82@sha256:af7382699576b9e65e9184efa52eeca0b58aea70ad6e511bf260c91d9f740463
+quay.io/frrouting/frr:10.4.3
+quay.io/jetstack/cert-manager-cainjector:v1.20.2
+quay.io/jetstack/cert-manager-controller:v1.20.2
+quay.io/jetstack/cert-manager-webhook:v1.20.2
+quay.io/kubevirt/cdi-apiserver:v1.66.1
+quay.io/kubevirt/cdi-controller:v1.66.1
+quay.io/kubevirt/cdi-operator:v1.66.1
+quay.io/kubevirt/cdi-uploadproxy:v1.66.1
+quay.io/kubevirt/virt-api:v1.9.0
+quay.io/kubevirt/virt-controller:v1.9.0
+quay.io/kubevirt/virt-exportproxy:v1.9.0
+quay.io/kubevirt/virt-handler:v1.9.0
+quay.io/kubevirt/virt-launcher:v1.9.0
+quay.io/kubevirt/virt-operator:v1.9.0
+quay.io/metallb/frr-k8s:v0.0.25
+quay.io/piraeusdatastore/drbd9-resolute:v9.3.4
+quay.io/piraeusdatastore/drbd-reactor:v1.12.0
+quay.io/piraeusdatastore/drbd-shutdown-guard:v1.1.2
+quay.io/piraeusdatastore/linstor-affinity-controller:v1.5.0
+quay.io/piraeusdatastore/linstor-scheduler-extender:v0.3.6
+quay.io/piraeusdatastore/piraeus-csi-nfs-server:v1.13.2
+quay.io/piraeusdatastore/piraeus-ha-controller:v1.3.4
+quay.io/piraeusdatastore/piraeus-operator:v2.12.1
+quay.io/prometheus/node-exporter:v1.9.0
+quay.io/strimzi/operator:1.3.1-1
+rabbitmqoperator/cluster-operator:2.9.0
+rancher/mirrored-coredns-coredns:1.14.7
+registry.k8s.io/autoscaling/vpa-admission-controller:1.5.1
+registry.k8s.io/autoscaling/vpa-recommender:1.5.1
+registry.k8s.io/autoscaling/vpa-updater:1.5.1
+registry.k8s.io/capi-operator/cluster-api-operator:v0.30.0
+registry.k8s.io/cluster-api/cluster-api-controller:v1.14.4
+registry.k8s.io/cluster-api/kubeadm-bootstrap-controller:v1.14.4
+registry.k8s.io/kube-scheduler:v1.36.6
+registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.15.0
+registry.k8s.io/metrics-server/metrics-server:v0.7.2
+registry.k8s.io/sig-storage/csi-attacher:v4.13.0
+registry.k8s.io/sig-storage/csi-node-driver-registrar:v2.18.0
+registry.k8s.io/sig-storage/csi-provisioner:v6.4.0
+registry.k8s.io/sig-storage/csi-resizer:v2.3.0
+registry.k8s.io/sig-storage/csi-snapshotter:v8.7.0
+registry.k8s.io/sig-storage/livenessprobe:v2.20.0
+registry.k8s.io/sig-storage/snapshot-controller:v8.7.0
+velero/velero-plugin-for-aws:v1.14.4
+victoriametrics/operator:config-reloader-v0.68.4
+victoriametrics/operator:v0.68.4
+victoriametrics/vmagent:v1.136.0
+## pods per namespace
+      4 cozy-backup-controller
+      3 cozy-cert-manager
+      5 cozy-cilium
+      1 cozy-clickhouse-operator
+      7 cozy-cluster-api
+      2 cozy-dashboard
+      1 cozy-etcd-operator
+      5 cozy-fluxcd
+      1 cozy-foundationdb-operator
+      2 cozy-goldpinger
+      2 cozy-grafana-operator
+      1 cozy-kafka-operator
+      2 cozy-kamaji
+     12 cozy-kubeovn
+     10 cozy-kubevirt
+      4 cozy-kubevirt-cdi
+     16 cozy-linstor
+      2 cozy-mariadb-operator
+      6 cozy-metallb
+      1 cozy-mongodb-operator
+      7 cozy-monitoring
+      2 cozy-multus
+      1 cozy-objectstorage-controller
+      2 cozy-observability-proxy
+      3 cozy-opensearch-operator
+      2 cozy-postgres-operator
+      2 cozy-rabbitmq-operator
+      1 cozy-redis-operator
+      1 cozy-reloader
+      2 cozy-securitygroup-controller
+      2 cozy-snapshot-controller
+      8 cozy-system
+      3 cozy-velero
+      4 cozy-vertical-pod-autoscaler
+      1 cozy-victoria-metrics-operator
+      2 cozy-vpa-for-vpa
+      2 kube-system
+      1 tenant-root
+## nodes
+agent    Ready   <none>          21m   v1.36.6+k3s1   10.0.1.2   <none>   NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+server   Ready   control-plane   22m   v1.36.6+k3s1   10.0.1.1   <none>   NixOS 27.05 (Axolotl)   6.18.66 (amd64)   containerd://2.3.7-k3s1.36
+## kube-ovn subnets
+NAME          PROVIDER   VPC           VLAN   PROTOCOL   CIDR            PRIVATE   NAT     DEFAULT   GATEWAYTYPE   V4USED   V4AVAILABLE   V6USED   V6AVAILABLE   EXCLUDEIPS                                   U2OINTERCONNECTIONIP
+join          ovn        ovn-cluster          IPv4       100.64.0.0/16   false     false   false                   2        65531         0        0             ["100.64.0.1"]                               
+ovn-default   ovn        ovn-cluster          IPv4       10.42.0.0/16    false     true    true      distributed   103      63383         0        0             ["10.42.0.1","10.42.248.0..10.42.255.255"]   
+NAME          ENABLEEXTERNAL   ENABLEBFD   STANDBY   SUBNETS                  EXTRAEXTERNALSUBNETS   NAMESPACES   DEFAULTSUBNET
+ovn-cluster   false            false       true      ["join","ovn-default"]                                       ovn-default
+## cilium
+KubeProxyReplacement:    True      [eth0    10.0.2.15 fec0::5054:ff:fe12:3456 fe80::5054:ff:fe12:3456, eth1     10.0.1.1 192.168.1.3 2001:db8:1::3 fe80::5054:ff:fe12:103 (Direct Routing), genev_sys_6081  fe80::7cf6:46ff:fe83:1dcb, ovn0   100.64.0.2 fe80::2015:11ff:fef6:52e8]
+Host firewall:           Enabled   [eth0, eth1, genev_sys_6081, ovn0]
+CNI Chaining:            generic-veth
+Cilium:                  Ok   1.20.2 (v1.20.2-e0dc92bd)
+IPAM:                    IPv4: 2/6 allocated from 10.42.248.8/29, 
+Routing:                 Network: Native   Host: Legacy
+Masquerading:            Disabled
+Encryption:              Disabled   
+## links
+eth1             UP             52:54:00:12:01:03 <BROADCAST,MULTICAST,UP,LOWER_UP> 
+cilium_net@cilium_host UP             36:c1:54:89:55:5a <BROADCAST,MULTICAST,NOARP,UP,LOWER_UP> 
+cilium_host@cilium_net UP             12:23:12:7a:15:5a <BROADCAST,MULTICAST,NOARP,UP,LOWER_UP> 
+br-int           DOWN           ae:f8:99:48:49:4e <BROADCAST,MULTICAST> 
+genev_sys_6081   UNKNOWN        5a:ae:9b:c8:37:a2 <BROADCAST,MULTICAST,UP,LOWER_UP> 
+ovn0             UNKNOWN        22:15:11:f6:52:e8 <BROADCAST,MULTICAST,UP,LOWER_UP> 
+eth1             UP             10.0.1.1/24 192.168.1.3/24 
+cilium_host@cilium_net UP             10.42.248.11/32 
+ovn0             UNKNOWN        100.64.0.2/16 
+default via 10.0.2.2 dev eth0 proto dhcp src 10.0.2.15 metric 1024 
+10.0.1.0/24 dev eth1 proto kernel scope link src 10.0.1.1 
+10.0.2.0/24 dev eth0 proto kernel scope link src 10.0.2.15 metric 1024 
+10.0.2.2 dev eth0 proto dhcp scope link src 10.0.2.15 metric 1024 
+10.0.2.3 dev eth0 proto dhcp scope link src 10.0.2.15 metric 1024 
+10.42.0.0/16 via 100.64.0.1 dev ovn0 proto static src 10.0.1.1 
+100.64.0.0/16 dev ovn0 proto kernel scope link src 100.64.0.2 
+192.168.1.0/24 dev eth1 proto kernel scope link src 192.168.1.3 
+## storage
+local (default)   linstor.csi.linbit.com   Delete   WaitForFirstConsumer   true   25s
+replicated        linstor.csi.linbit.com   Delete   Immediate              true   25s
+No resources found
+## memory
+Mem:           15989        9094         261          35        7014        6895
+/dev/vda         49G   19G   29G  40% /
+## metallb
+metallb-controller-7cf6675dfb-q6vqn              1/1   Running   0     17m
+metallb-frr-k8s-bxwmx                            5/5   Running   0     17m
+metallb-frr-k8s-j7ps5                            5/5   Running   0     17m
+metallb-frr-k8s-statuscleaner-5c95dc7f4c-jvj52   1/1   Running   0     17m
+metallb-speaker-9f5nc                            1/1   Running   0     17m
+metallb-speaker-gqxth                            1/1   Running   0     17m
+bfdprofiles.metallb.io
+bgpadvertisements.metallb.io
+bgppeers.metallb.io
+bgpsessionstates.frrk8s.metallb.io
+communities.metallb.io
+configurationstates.metallb.io
+frrconfigurations.frrk8s.metallb.io
+frrk8sconfigurations.frrk8s.metallb.io
+frrnodestates.frrk8s.metallb.io
+ipaddresspools.metallb.io
+l2advertisements.metallb.io
+servicebgpstatuses.metallb.io
+servicel2statuses.metallb.io

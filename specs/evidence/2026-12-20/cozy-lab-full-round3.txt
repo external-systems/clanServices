@@ -1,0 +1,25 @@
+exit 0
+== bgp listeners on the node
+LISTEN 0      3          127.0.0.1:2601       0.0.0.0:*    users:(("zebra",pid=12721,fd=28))
+LISTEN 0      3          127.0.0.1:2605       0.0.0.0:*    users:(("bgpd",pid=12755,fd=18))
+true controller:["--node-name=$(NODE_NAME)","--namespace=$(NAMESPACE)","--metrics-bind-address=0.0.0.0:9140","--log-level=info"]
+frr:
+reloader:
+frr-metrics:["--metrics-port=9141","--metrics-bind-address=0.0.0.0"]
+frr-status:["--node-name=$(NODE_NAME)","--namespace=$(NAMESPACE)","--pod-name=$(POD_NAME)","--log-level=info","--poll-interval=2m"]
+== live migration
+virtualmachineinstancemigration.kubevirt.io/m1 created
+Succeeded
+vm-instance-vm1   106s   Running   10.42.0.57   agent   True   True   
+== vm on the vpc subnet
+vmdisk.apps.cozystack.io/cirros2 created
+vminstance.apps.cozystack.io/vm2 created
+vm1   True   True   3m10s   7a8ac962c5cb
+vm2   True   True   83s     7a8ac962c5cb
+default 10.42.0.70
+subnet-5b4ebba7 172.16.0.2
+subnet-5b4ebba7   9m30s
+Helm install succeeded for release tenant-a/vm-instance-vm2.v1 with chart vm-instance@0.0.0+7a8ac962c5cb
+
+== memory
+Mem:           15989        9831         199          53        6359        6158

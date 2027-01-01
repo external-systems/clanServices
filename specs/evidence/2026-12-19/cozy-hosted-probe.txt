@@ -1,0 +1,148 @@
+# nixos-test-driver of cozy-hosted-probe on the remote builder's KVM with internet, 2026-12-19; passed
+FINDING Q1 node server: spec.podCIDRs from Kubernetes = []
+FINDING Q1 node agent: spec.podCIDRs from Kubernetes = []
+FINDING Q2 the server's kubelet identity wrote spec.podCIDRs on its own Node: ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']
+FINDING Q2 a second write of spec.podCIDRs on the own Node: exit 1: The Node "server" is invalid: spec.podCIDRs: Forbidden: node updates may not change podCIDR except from "" to valid
+FINDING Q2 the agent's kubelet identity on the server's Node: exit 1: Error from server (Forbidden): nodes "server" is forbidden: User "system:node:agent" cannot get resource "nodes" in API group "" at the cluster scope: node 'agent' cannot read 'server', only its own Node object
+FINDING Q1 the Cilium agent is ready on the server (blocks written before it started)
+FINDING Q2 without its blocks the agent on `agent` is ready after 60 s: False
+FINDING Q2 agent log: [pod/cilium-gggk2/cilium-agent] time=2026-12-20T00:40:06.41755767Z level=info msg="  --agent-health-require-k8s-connectivity='true'"
+FINDING Q2 with its blocks the agent on `agent` became ready
+FINDING Q1 CiliumNode server: podCIDRs = ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']; Node spec.podCIDRs = ['10.42.1.0/24', 'fd00:a1:0:0:1::/80']
+FINDING Q1 CiliumNode agent: podCIDRs = ['10.42.2.0/24', 'fd00:a2:0:0:1::/80']; Node spec.podCIDRs = ['10.42.2.0/24', 'fd00:a2:0:0:1::/80']
+FINDING Q5 server to agent: 10.42.2.0/24 via 10.0.1.2 dev eth1 proto kernel | fd00:a2:0:0:1::/80 via fd00:1::2 dev eth1 proto kernel metric 1024 pref medium
+FINDING Q5 agent to server: 10.42.1.0/24 via 10.0.1.1 dev eth1 proto kernel | fd00:a1:0:0:1::/80 via fd00:1::1 dev eth1 proto kernel metric 1024 pref medium
+FINDING C0 ghcr.io from the server: exit 0, http 401
+FINDING C1 the operator runs and made the platform PackageSource
+FINDING C2 round 0: 0 of 2 HelmReleases ready; tenant-root: no
+FINDING C2 round 4: 7 of 20 HelmReleases ready; tenant-root: no
+FINDING C2 round 8: 13 of 20 HelmReleases ready; tenant-root: no
+FINDING C2 round 12: 22 of 22 HelmReleases ready; tenant-root: yes
+FINDING C2 HelmRelease: cozy-cert-manager cert-manager 6m35s True Helm install succeeded for release cozy-cert-manager/cert-manager.v1 with chart cozy-cert-manager@0.0.0+cfe4b0d9d30b
+FINDING C2 HelmRelease: cozy-cert-manager cert-manager-crds 6m35s True Helm install succeeded for release cozy-cert-manager/cert-manager-crds.v1 with chart cozy-cert-manager-crds@0.0.0+3b2bf306a51d
+FINDING C2 HelmRelease: cozy-cert-manager cert-manager-issuers 6m35s True Helm install succeeded for release cozy-cert-manager/cert-manager-issuers.v1 with chart cozy-cert-manager-issuers@0.0.0+78f8d0198218
+FINDING C2 HelmRelease: cozy-dashboard dashboard 6m34s True Helm install succeeded for release cozy-dashboard/dashboard.v1 with chart cozy-dashboard@0.0.0+391512b77f8d
+FINDING C2 HelmRelease: cozy-fluxcd flux-plunger 6m33s True Helm install succeeded for release cozy-fluxcd/flux-plunger.v1 with chart cozy-flux-plunger@0.0.0+1607bb2daae1
+FINDING C2 HelmRelease: cozy-fluxcd flux-shard-operator 6m31s True Helm install succeeded for release cozy-fluxcd/flux-shard-operator.v1 with chart cozy-flux-shard-operator@0.0.0+6ade7a75362f
+FINDING C2 HelmRelease: cozy-gateway-api gateway-api-crds 6m37s True Helm install succeeded for release cozy-gateway-api/gateway-api-crds.v1 with chart cozy-gateway-api-crds@0.0.0+3ee5b6558fc1
+FINDING C2 HelmRelease: cozy-objectstorage-controller objectstorage-controller 6m37s True Helm install succeeded for release cozy-objectstorage-controller/objectstorage-controller.v1 with chart cozy-objectstorage-controller@0.0.0+caa2c677f21c
+FINDING C2 HelmRelease: cozy-system application-definition-crd 6m34s True Helm install succeeded for release cozy-system/application-definition-crd.v1 with chart application-definition-crd@0.0.0+0a9384ed5d22
+FINDING C2 HelmRelease: cozy-system cozystack-api 6m34s True Helm install succeeded for release cozy-system/cozystack-api.v1 with chart cozy-cozystack-api@0.0.0+3e61cf05618c
+FINDING C2 HelmRelease: cozy-system cozystack-basics 6m28s True Helm install succeeded for release cozy-system/cozystack-basics.v1 with chart cozy-basics@0.0.0+1ebb87e5a985
+FINDING C2 HelmRelease: cozy-system cozystack-controller 6m34s True Helm install succeeded for release cozy-system/cozystack-controller.v1 with chart cozy-cozystack-controller@0.0.0+aef9166f4a35
+FINDING C2 HelmRelease: cozy-system cozystack-platform 7m7s True Helm install succeeded for release cozy-system/cozystack-platform.v1 with chart cozy-platform@0.0.0+8cb938049d4d
+FINDING C2 HelmRelease: cozy-system info-rd 6m33s True Helm install succeeded for release cozy-system/info-rd.v1 with chart info-rd@0.0.0+b5c7f128a140
+FINDING C2 HelmRelease: cozy-system ingress-rd 6m33s True Helm install succeeded for release cozy-system/ingress-rd.v1 with chart ingress-rd@0.0.0+4930bd174aae
+FINDING C2 HelmRelease: cozy-system lineage-controller-webhook 6m34s True Helm install succeeded for release cozy-system/lineage-controller-webhook.v1 with chart cozy-lineage-controller-webhook@0.0.0+177967532f43
+FINDING C2 HelmRelease: cozy-system tenant-rd 6m29s True Helm install succeeded for release cozy-system/tenant-rd.v1 with chart tenant-rd@0.0.0+698b85ad16f5
+FINDING C2 HelmRelease: cozy-victoria-metrics-operator prometheus-operator-crds 6m37s True Helm install succeeded for release cozy-victoria-metrics-operator/prometheus-operator-crds.v1 with chart cozy-prometheus-operator-crds@0.0.0+9e6009b8d722
+FINDING C2 HelmRelease: cozy-victoria-metrics-operator victoria-metrics-operator 6m35s True Helm install succeeded for release cozy-victoria-metrics-operator/victoria-metrics-operator.v1 with chart cozy-victoria-metrics-operator@0.0.0+37655be4b
+FINDING C2 HelmRelease: kube-system cozystack-scheduler 6m36s True Helm install succeeded for release kube-system/cozystack-scheduler.v1 with chart cozy-cozystack-scheduler@0.4.0+8293b7ab8b62
+FINDING C2 HelmRelease: tenant-root info 80s True Helm install succeeded for release tenant-root/info.v1 with chart info@0.0.0+9292d850349d
+FINDING C2 HelmRelease: tenant-root tenant-root 81s True Helm install succeeded for release tenant-root/tenant-root.v1 with chart tenant@0.0.0+9aa47a033229
+FINDING C2 Package: cozystack.cert-manager default True reconciliation succeeded, generated 3 helmrelease(s)
+FINDING C2 Package: cozystack.cozystack-basics default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.cozystack-engine default True reconciliation succeeded, generated 5 helmrelease(s)
+FINDING C2 Package: cozystack.cozystack-platform isp-hosted-slim True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.cozystack-scheduler default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.flux-plunger default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.flux-shard-operator default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.gateway-api-crds default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.gateway-application default True reconciliation succeeded, generated 0 helmrelease(s)
+FINDING C2 Package: cozystack.info-application default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.ingress-application default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.networking noop True reconciliation succeeded, generated 0 helmrelease(s)
+FINDING C2 Package: cozystack.objectstorage-controller default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.prometheus-operator-crds default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.tenant-application slim True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C2 Package: cozystack.victoria-metrics-operator default True reconciliation succeeded, generated 1 helmrelease(s)
+FINDING C3 Tenant: tenant-a x True <none> 32s 9aa47a033229
+FINDING C3 Tenant: tenant-root a True <none> 34s 9aa47a033229
+FINDING C3 Tenant: tenant-root b True <none> 34s 9aa47a033229
+FINDING C3 Tenant: tenant-root root True <none> 115s 9aa47a033229
+FINDING C3 tenant-root: CiliumNetworkPolicy = ['allow-external-communication', 'allow-internal-communication', 'allow-to-apiserver', 'allow-to-cdi-upload-proxy', 'allow-to-dashboard', 'allow-to-dns', 'allow-to-grafana-dashboards', 'allow-to-ingress', 'allow-to-keycloak', 'allow-to-linstor-gui', 'allow-to-observability-proxy', 'allow-to-vm-exportproxy']
+FINDING C3 tenant-root: labels = {"app.kubernetes.io/managed-by":"Helm","helm.toolkit.fluxcd.io/name":"cozystack-basics","helm.toolkit.fluxcd.io/namespace":"cozy-system","internal.cozystack.io/flux-shard":"shard0","kubernetes.io/metadata.name":"tenant-root","namespace.cozystack.io/host":"example.org","platform.cozystack.io/no-delete":"true"}
+FINDING C3 tenant-a: CiliumNetworkPolicy = ['allow-external-communication', 'allow-internal-communication', 'allow-to-apiserver', 'allow-to-cdi-upload-proxy', 'allow-to-dashboard', 'allow-to-dns', 'allow-to-grafana-dashboards', 'allow-to-ingress', 'allow-to-keycloak', 'allow-to-linstor-gui', 'allow-to-observability-proxy', 'allow-to-vm-exportproxy']
+FINDING C3 tenant-a: labels = {"alpha.kubevirt.io/auto-memory-limits-ratio":"1.0","app.kubernetes.io/managed-by":"Helm","helm.toolkit.fluxcd.io/name":"tenant-a","helm.toolkit.fluxcd.io/namespace":"tenant-root","internal.cozystack.io/flux-shard":"shard0","kubernetes.io/metadata.name":"tenant-a","namespace.cozystack.io/etcd":"tenant-root","namespace.cozystack.io/gateway":"","namespace.cozystack.io/host":"a.example.org","namespac
+FINDING C3 tenant-b: CiliumNetworkPolicy = ['allow-external-communication', 'allow-internal-communication', 'allow-to-apiserver', 'allow-to-cdi-upload-proxy', 'allow-to-dashboard', 'allow-to-dns', 'allow-to-grafana-dashboards', 'allow-to-ingress', 'allow-to-keycloak', 'allow-to-linstor-gui', 'allow-to-observability-proxy', 'allow-to-vm-exportproxy']
+FINDING C3 tenant-b: labels = {"alpha.kubevirt.io/auto-memory-limits-ratio":"1.0","app.kubernetes.io/managed-by":"Helm","helm.toolkit.fluxcd.io/name":"tenant-b","helm.toolkit.fluxcd.io/namespace":"tenant-root","internal.cozystack.io/flux-shard":"shard0","kubernetes.io/metadata.name":"tenant-b","namespace.cozystack.io/etcd":"tenant-root","namespace.cozystack.io/gateway":"","namespace.cozystack.io/host":"b.example.org","namespac
+FINDING C3 tenant-a-x: CiliumNetworkPolicy = ['allow-external-communication', 'allow-internal-communication', 'allow-to-apiserver', 'allow-to-cdi-upload-proxy', 'allow-to-dashboard', 'allow-to-dns', 'allow-to-grafana-dashboards', 'allow-to-ingress', 'allow-to-keycloak', 'allow-to-linstor-gui', 'allow-to-observability-proxy', 'allow-to-vm-exportproxy']
+FINDING C3 tenant-a-x: labels = {"alpha.kubevirt.io/auto-memory-limits-ratio":"1.0","app.kubernetes.io/managed-by":"Helm","helm.toolkit.fluxcd.io/name":"tenant-x","helm.toolkit.fluxcd.io/namespace":"tenant-a","internal.cozystack.io/flux-shard":"shard0","kubernetes.io/metadata.name":"tenant-a-x","namespace.cozystack.io/etcd":"tenant-root","namespace.cozystack.io/gateway":"","namespace.cozystack.io/host":"x.a.example.org","namespa
+FINDING C3 CiliumClusterwideNetworkPolicy = ['tenant-a-egress', 'tenant-a-ingress', 'tenant-a-x-egress', 'tenant-a-x-ingress', 'tenant-b-egress', 'tenant-b-ingress', 'tenant-root-egress', 'tenant-root-ingress']
+FINDING T0 endpoint: 62 Disabled Disabled 41779 gen:io.cilium.k8s.named-ports=webhook.TCP.9443 fd00:a1::1:0:0:3254 10.42.1.153 ready
+FINDING T0 endpoint: 71 Disabled Disabled 49410 gen:io.cilium.k8s.named-ports=dns.UDP.53_dns-tcp.TCP.53_metrics.TCP.9153 fd00:a1::1:0:0:5826 10.42.1.6 ready
+FINDING T0 endpoint: 91 Disabled Disabled 45089 k8s:app.kubernetes.io/component=controller fd00:a1::1:0:0:1dc8 10.42.1.20 ready
+FINDING T0 endpoint: 229 Disabled Disabled 61241 gen:io.cilium.k8s.named-ports=http-metrics.TCP.9402 fd00:a1::1:0:0:67b 10.42.1.173 ready
+FINDING T1 tenant-a to tenant-a (other node): v4=yes v6=yes
+FINDING T1 tenant-a to tenant-b: v4=no v6=no
+FINDING T1 tenant-b to tenant-a: v4=no v6=no
+FINDING T2 tenant-a to tenant-a-x: v4=yes v6=yes
+FINDING T2 tenant-a-x to tenant-a: v4=no v6=no
+FINDING T2 tenant-b to tenant-a-x: v4=no v6=no
+FINDING T2 tenant-root to tenant-a: v4=yes v6=yes
+FINDING T2 tenant-a to tenant-root: v4=no v6=no
+FINDING T2 default to tenant-a: v4=yes v6=yes
+FINDING T2 tenant-a to default: v4=no v6=no
+FINDING T2 tenant-a to the Service of tenant-a at 10.43.125.52: yes
+FINDING T2 tenant-b to the Service of tenant-a at 10.43.125.52: no
+FINDING T2 tenant-a to the Service of tenant-a at fd00:43::78d8: yes
+FINDING T2 tenant-b to the Service of tenant-a at fd00:43::78d8: no
+FINDING T2 the node `server` to the tenant-a pod on `agent` at 10.42.2.117: yes
+FINDING T2 the node `server` to the tenant-a pod on `agent` at fd00:a2::1:0:0:dff7: yes
+FINDING T3 tenant-a pod to mon, ipv4: exit 0, mon saw '::ffff:10.42.2.117'
+FINDING T3 tenant-a pod to mon, ipv6: exit 0, mon saw 'fd00:a2::1:0:0:dff7'
+FINDING T3 mon to a tenant-a pod address, tenant policies only: v4=yes v6=yes
+FINDING T3 mon to a default pod address, tenant policies only: v4=yes v6=yes
+FINDING T3 mon to a tenant-a pod address, with the gate (allow from cluster): v4=yes v6=yes
+FINDING T3 mon to a default pod address, with the gate: v4=no v6=no
+FINDING T3 mon to a tenant-a pod address, with a deny of world: v4=no v6=no
+FINDING T3 with the deny of world, tenant-a to tenant-a: v4=yes v6=yes
+FINDING T3 with the deny of world, the tenant-a pod still reaches mon: yes
+FINDING C9 image on server: docker.io/clastix/kubectl:v1.32@sha256:c98cd23a140c4636d434b4d48f2eaa02c384c22748b7c289f839e2316d2d06de
+FINDING C9 image on server: docker.io/library/busybox:1.36.1@sha256:b116e155074440ffd9e449559433feb4cd2341eb3554b1da1c638c976e56451d
+FINDING C9 image on server: docker.io/rancher/klipper-helm:v0.13.3-build20261021@sha256:4c0594a91721547ec7b6179a046e9cb305f7febfd26a1e2aea5345495eb20231
+FINDING C9 image on server: docker.io/rancher/klipper-lb:v0.4.17@sha256:eaa1212a2b4569c811bfa0ad5708428703ad3120a6dbae3b4353ec3cb36f36d2
+FINDING C9 image on server: docker.io/rancher/local-path-provisioner:v0.0.37@sha256:683316f41426e4fc774e1cd7388e3bcbd5d4d63837753a789d929d64365c399a
+FINDING C9 image on server: docker.io/rancher/mirrored-coredns-coredns:1.14.7@sha256:97efff2babf85310d6f87bd969ac64d7006bbbadb147c90579d68d57634750f4
+FINDING C9 image on server: docker.io/rancher/mirrored-library-busybox:1.37.0@sha256:ff7a7936e9306ce4a789cf5523922da5e585dc1216e400efb3b6872a5137ee6b
+FINDING C9 image on server: docker.io/rancher/mirrored-library-traefik:3.7.15@sha256:6cfd9663a5d3591fde0170042b72dd00614a6b99208cb377a46ec23a91560b65
+FINDING C9 image on server: docker.io/rancher/mirrored-metrics-server:v0.9.0@sha256:d7b01abacd67fcd2cd2f61b87cb46c850c4f090e77d3d5ae0878b9894e0fcd0f
+FINDING C9 image on server: docker.io/rancher/mirrored-pause:3.10.2@sha256:4a83b15d3ecfe0d916b2d0a7991bc2854a629b8097017c2ee1ff65b30ae4c07c
+FINDING C9 image on server: docker.io/victoriametrics/operator:v0.68.4@sha256:ba4c732af7339eccdac6ca8eea1af20ba95d8cfc3aefd12cbca772641a5d9855
+FINDING C9 image on server: ghcr.io/cozystack/cozystack/cozystack-api:<none>@sha256:5317d4aa5cbb66162c1d8766446e33699e548d8ff9545ec6a988ae397cd0c075
+FINDING C9 image on server: ghcr.io/cozystack/cozystack/cozystack-controller:<none>@sha256:54aa05bd47ac8e90bd940786ae319186115933762f635fb91e50019208b593c2
+FINDING C9 image on server: ghcr.io/cozystack/cozystack/cozystack-scheduler:<none>@sha256:f6af5cb786e9449b1095218828c070ca2e02b204a367345bd64e2c2ea82646aa
+FINDING C9 image on server: ghcr.io/cozystack/cozystack/cozystack-ui:<none>@sha256:420be2948f62f6e596baace8d06a945a1ee0d2f7d5a8002ec0920da8633e028b
+FINDING C9 image on server: ghcr.io/cozystack/cozystack/flux-shard-operator:<none>@sha256:35e28b0f8cafdc6a24cc936565195ea114f05000f52174b1d5a76432b6b9e4f4
+FINDING C9 image on server: ghcr.io/cozystack/cozystack/lineage-controller-webhook:<none>@sha256:e5418b2b60ccb1386c9d983d96eadf8098eb1377ae4ce68fca76dcb597ca7ee1
+FINDING C9 image on server: ghcr.io/cozystack/cozystack/objectstorage-controller:<none>@sha256:eb90b44f294fe880e0202febbbfa6eadf23f89d4f03803fb6c4d837fb78adbde
+FINDING C9 image on server: ghcr.io/cozystack/cozystack/token-proxy:<none>@sha256:7b60f258f92db7f88ff8334dc30a8bdcd4f42151e95395cb0fea522047b61ea5
+FINDING C9 image on server: ghcr.io/fluxcd/helm-controller:v1.5.0@sha256:73798ce2284054fd963a85131827d990843acd1990c6275ff065ab365ad79cde
+FINDING C9 image on server: quay.io/cilium/cilium:v1.20.5@sha256:33f1b95a921dd4ed3acfb9a7fbaa003f51bd221295e6715c7904682d11525264
+FINDING C9 image on server: quay.io/cilium/operator-generic:v1.20.5@sha256:56a7372da23608057bd206438f0655e1e6e7d8df9934cffe78be4ff9954afea5
+FINDING C9 image on server: quay.io/jetstack/cert-manager-cainjector:v1.20.2@sha256:fc17e65ce54a6d6690a57efe1215aa16795395ef7f7b1e1c775bf69379a76b0b
+FINDING C9 image on server: quay.io/jetstack/cert-manager-controller:v1.20.2@sha256:2f30405c1df3ff0c8be4ab226d0fb9b50981f35bbeac36f864efb0df305dba5c
+FINDING C9 image on server: quay.io/jetstack/cert-manager-startupapicheck:v1.20.2@sha256:52e1fae058eeb26eb137e1df03f4fc6192230ddd976ddd0f341226996e4c1314
+FINDING C9 image on server: quay.io/jetstack/cert-manager-webhook:v1.20.2@sha256:bc9543d455c65a41c258c11b8a438d7f083a8e03e040e8bea96064664d1b50f3
+FINDING C9 image on agent: docker.io/library/busybox:1.36.1@sha256:b116e155074440ffd9e449559433feb4cd2341eb3554b1da1c638c976e56451d
+FINDING C9 image on agent: docker.io/rancher/klipper-helm:v0.13.3-build20261021@sha256:4c0594a91721547ec7b6179a046e9cb305f7febfd26a1e2aea5345495eb20231
+FINDING C9 image on agent: docker.io/rancher/klipper-lb:v0.4.17@sha256:eaa1212a2b4569c811bfa0ad5708428703ad3120a6dbae3b4353ec3cb36f36d2
+FINDING C9 image on agent: docker.io/rancher/local-path-provisioner:v0.0.37@sha256:683316f41426e4fc774e1cd7388e3bcbd5d4d63837753a789d929d64365c399a
+FINDING C9 image on agent: docker.io/rancher/mirrored-coredns-coredns:1.14.7@sha256:97efff2babf85310d6f87bd969ac64d7006bbbadb147c90579d68d57634750f4
+FINDING C9 image on agent: docker.io/rancher/mirrored-library-busybox:1.37.0@sha256:ff7a7936e9306ce4a789cf5523922da5e585dc1216e400efb3b6872a5137ee6b
+FINDING C9 image on agent: docker.io/rancher/mirrored-library-traefik:3.7.15@sha256:6cfd9663a5d3591fde0170042b72dd00614a6b99208cb377a46ec23a91560b65
+FINDING C9 image on agent: docker.io/rancher/mirrored-metrics-server:v0.9.0@sha256:d7b01abacd67fcd2cd2f61b87cb46c850c4f090e77d3d5ae0878b9894e0fcd0f
+FINDING C9 image on agent: docker.io/rancher/mirrored-pause:3.10.2@sha256:4a83b15d3ecfe0d916b2d0a7991bc2854a629b8097017c2ee1ff65b30ae4c07c
+FINDING C9 image on agent: ghcr.io/cozystack/cozystack/cozystack-operator:<none>@sha256:be4172e91c0340f7dd570d6629b163a51a0aa6a5dc9d4e6e7d1090c437ec57f5
+FINDING C9 image on agent: ghcr.io/cozystack/cozystack/flux-plunger:<none>@sha256:90d0864aef875f2706db5b1a3b1559446527ad25a3a8841108c55aae32182ec3
+FINDING C9 image on agent: ghcr.io/cozystack/cozystack/flux-shard-operator:<none>@sha256:35e28b0f8cafdc6a24cc936565195ea114f05000f52174b1d5a76432b6b9e4f4
+FINDING C9 image on agent: ghcr.io/cozystack/cozystack/lineage-controller-webhook:<none>@sha256:e5418b2b60ccb1386c9d983d96eadf8098eb1377ae4ce68fca76dcb597ca7ee1
+FINDING C9 image on agent: ghcr.io/fluxcd/helm-controller:v1.5.0@sha256:73798ce2284054fd963a85131827d990843acd1990c6275ff065ab365ad79cde
+FINDING C9 image on agent: ghcr.io/fluxcd/kustomize-controller:v1.8.0@sha256:60c5e38263c2751194cabbfbd503716ed34fc34ade5a936377ed9f942074a0f0
+FINDING C9 image on agent: ghcr.io/fluxcd/notification-controller:v1.8.0@sha256:f7719eab616967024f2db0a8f5c1660dfcb9e463f936c71d91f4245e45a497c9
+FINDING C9 image on agent: ghcr.io/fluxcd/source-controller:v1.8.0@sha256:f4c4d3e5085177cc842f147f612480e339334051d6bdefbe81a2386afe30a9a5
+FINDING C9 image on agent: ghcr.io/fluxcd/source-watcher:v2.1.0@sha256:00a60862f10d5ab46053951b994768e46e533681bfd1da59e62f6b05c758b6cf
+FINDING C9 image on agent: quay.io/cilium/cilium:v1.20.5@sha256:33f1b95a921dd4ed3acfb9a7fbaa003f51bd221295e6715c7904682d11525264
+FINDING C9 image on agent: quay.io/cilium/operator-generic:v1.20.5@sha256:56a7372da23608057bd206438f0655e1e6e7d8df9934cffe78be4ff9954afea5
+FINDING C9 server memory and disk: Mem: 7939 2830 278 18 5147 5108 /dev/vda 30G 3.9G 24G 14% /
+COZY_HOSTED_PROBE_OK
