@@ -79,14 +79,10 @@ behavior remain unchanged.
   An agent's supervisor front has port 9345, the supervisor's own:
   the agent's tunnel (`kubectl logs`, `exec`) dials the servers on the
   port of its join URL.
-- **A fabric, a site or a tailnet, exactly one (D76, D162, D272).** `network.fabric`
-  names the routed fabric this page describes; `network.site` names a
-  [site](site.md) instead (pods routed natively on its network, no
-  FRR on a node; the kinds `lan` and `hcloud` are built, proven with
-  k3s only); `network.tailnet` names the clan's tailnet instead, as on
-  [k3s](k3s.md#on-the-tailnet). There are no
-  manual addresses. The README quick start is a one-machine fabric, and
-  a test evaluates it.
+- **The tailnet is the transport (D272, D300).** `network.tailnet` names
+  the `headscale` instance whose clients the nodes are. There are no
+  manual addresses: a node finds its own and its peers' when it runs. The
+  README quick start is one machine, and a test evaluates it.
 - **Pods and Services only over the fabric (D74).** The table
   `inet kube-<instance>` drops and counts a packet for the cluster's
   pod or Service CIDRs that arrives on any link but a fabric link, a

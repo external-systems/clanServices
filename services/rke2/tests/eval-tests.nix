@@ -27,16 +27,9 @@
     clanLib.clan {
       self = {};
       directory = ./fixtures;
-      # D71 reads the members' netif and router exports
-      exportInterfaces =
-        exportInterfaces
-        // {
-          netif = ../../netif/netif-interface.nix;
-          router = ../../router/router-interface.nix;
-          # the README quick start rides a routed-fabric instance
-          # a router exports its fabric zones (SPEC.md D77, D79)
-          fabric_origin = ../../routed-fabric/fabric-origin-interface.nix;
-        };
+      # every interface of this repo: D71 reads the members' netif and
+      # router exports, the tailnet its clients'
+      exportInterfaces = exportInterfaces // import ../../../lib/export-interfaces.nix;
       # Fleet-wide kube-cluster assertions (§6.2) as clan.checks — enforced
       # by clanLib.clan's checkConfig.
       imports = [kube.fleetChecksModule];
@@ -45,7 +38,7 @@
         rke2 = rke2Module;
         modes = ../../modes/default.nix;
         k3s = k3sModule;
-        inherit (self.clan.modules) netif router routed-fabric;
+        inherit (self.clan.modules) headscale netif router;
       };
       machines = machineConfigs;
       inherit inventory;

@@ -1,6 +1,6 @@
 # <distro>-topolvm and <distro>-topolvm-extender: TopoLVM in the kube
 # services (specs/topolvm.md §8; D155, D157, D171, D175, D181). Four
-# nodes on a `lan` site (the smallest transport: no fabric, no FRR).
+# nodes on the tailnet.
 # `alpha`, the server, names no device class. The agents `beta` and
 # `gamma` have a spare virtual disk with the volume group `vg0` and the
 # thin pool `pool0`: two machines alike, so the scheduler's other
@@ -64,29 +64,15 @@
   full = scoring == "capacity";
   suite = "${distro}-topolvm${lib.optionalString (!full) "-extender"}";
   marker = lib.toUpper (lib.replaceStrings ["-"] ["_"] suite);
-  kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   serverUnit = "k3s";
   agentUnit = "k3s";
   lvmdUnit = "lvmd-${distro}";
 
-  number = {
-    alpha = 1;
-    beta = 2;
-    gamma = 3;
-    omega = 4;
-  };
-  address4 = lib.mapAttrs (_: n: "192.168.1.${toString n}") number;
-  address6 = lib.mapAttrs (_: n: "2001:db8:1::${toString n}") number;
-
-  siteSettings = {
-    kind = "lan";
-    links.node = "lan";
-  };
-  clusterSettings = {
-    network.site = "home";
-    # Pinned id (§6.2): keeps the ranges and the HAProxy ports stable.
-    cilium.id = 1;
-    storage.topolvm = {
+  base = import ./tailnet-base.nix {
+    inherit lib distro;
+    servers = ["alpha"];
+    workers = ["beta" "gamma" "omega"];
+    settings.storage.topolvm = {
       enable = true;
       inherit scoring;
       snapshots = full;
@@ -105,102 +91,35 @@
         };
       };
     };
+    # alpha names no device class: no lvmd and no node plugin there. On omega
+    # the class is declared and the volume group is not there.
+    machineSettings = {
+      beta.nodeDeviceClasses = ["ssd" "thin"];
+      gamma.nodeDeviceClasses = ["ssd" "thin"];
+      omega.nodeDeviceClasses = ["ssd"];
+    };
   };
-  withGroup = {nodeDeviceClasses = ["ssd" "thin"];};
 
   varsOf = generator: file: nodes.alpha.clan.core.vars.generators."${generator}-${distro}".files.${file}.path;
 in {
   name = suite;
 
-  clan = {
-    directory = ./.;
-    test.useContainers = false;
-
-    inventory = {
-      meta.domain = "test.clan";
-
-      machines = lib.mapAttrs (_: _: {}) number;
-
-      instances = {
-        lan = {
-          module.name = "netif";
-          module.input = "self";
-          roles.default.machines =
-            lib.mapAttrs (name: _: {
-              settings.links.lan = {
-                interface = "eth1";
-                static = {
-                  ipv4 = ["${address4.${name}}/24"];
-                  ipv6 = ["${address6.${name}}/64"];
-                };
-                ra = false;
-              };
-            })
-            number;
-        };
-
-        home = {
-          module.name = "site";
-          module.input = "self";
-          roles.node = {
-            settings = siteSettings;
-            machines = lib.mapAttrs (_: _: {}) number;
-          };
-        };
-
-        ${distro} = {
-          module.name = distro;
-          module.input = "self";
-          roles = {
-            server = {
-              settings = clusterSettings;
-              # no device class: no lvmd and no node plugin here
-              machines.alpha.settings.clusterInit = true;
-            };
-            agent = {
-              settings = clusterSettings;
-              machines = {
-                beta.settings = withGroup;
-                gamma.settings = withGroup;
-                # the class is declared; the volume group is not there
-                omega.settings.nodeDeviceClasses = ["ssd"];
-              };
-            };
-          };
-        };
-      };
-    };
-  };
+  inherit (base) clan;
 
   nodes = let
-    node = {pkgs, ...}: let
-      busyboxImage = pkgs.dockerTools.pullImage {
-        imageName = "busybox";
-        imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
-        hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
-        finalImageTag = "1.36.1";
-      };
-    in {
-      # the phases run busybox pods (airgap: preload the image)
-      services.${distro}.images = [busyboxImage];
-      virtualisation = {
-        cores = 2;
-        memorySize = 3584;
-        diskSize = 8192;
-      };
+    node = name: {pkgs, ...}: {
+      imports = [base.nodes.${name}];
       environment.systemPackages = [
-        pkgs.kubectl
         pkgs.cilium-cli
         pkgs.curl
         pkgs.openssl
-        pkgs.jq
       ];
     };
     # What disko does on a real machine, on the spare disk only: a
     # physical volume, the volume group and a thin pool. Once: a boot
     # that finds the group changes nothing.
-    withDisk = {config, ...}: {
-      imports = [node];
+    withDisk = name: {config, ...}: {
+      imports = [(node name)];
       virtualisation.emptyDiskImages = [16384];
       systemd.services.test-volume-group = {
         description = "The test's stand-in for disko: vg0 and its thin pool on the spare disk";
@@ -223,19 +142,20 @@ in {
         '';
       };
     };
-  in {
-    alpha = node;
-    beta = withDisk;
-    gamma = withDisk;
-    omega = node;
-  };
+  in
+    base.nodes
+    // {
+      alpha = node "alpha";
+      beta = withDisk "beta";
+      gamma = withDisk "gamma";
+      omega = node "omega";
+    };
 
   testScript = ''
     ${lib.optionalString (!full) "import base64"}
-    import json
+    ${base.script}
     import time
 
-    KUBECTL = "KUBECONFIG=${kubeconfig} kubectl"
     FULL = ${
       if full
       then "True"
@@ -392,13 +312,13 @@ in {
         return landed
 
 
-    start_all()
-
     with state_dump_on_failure(nodes, extra=[f"{KUBECTL} get nodes -o wide", f"{KUBECTL} get pods -A -o wide", f"{KUBECTL} get pvc,pv,sc,csistoragecapacities -A", f"{KUBECTL} get events -A --sort-by=.lastTimestamp | tail -n 40", f"{KUBECTL} -n {NS} logs deploy/topolvm-controller --all-containers --tail=40", "systemctl status ${lvmdUnit}.service --no-pager -l | tail -n 30", "lvs -a; vgs", "journalctl -u ${serverUnit} --no-pager -l | tail -n 60"]):
         with subtest("every node is Ready and TopoLVM runs"):
-            alpha.wait_for_unit("${serverUnit}.service", timeout=600)
+            join(alpha, key_of("alpha"))
+            ready(alpha, ["alpha"])
             for node in [beta, gamma, omega]:
-                node.wait_for_unit("${agentUnit}.service", timeout=600)
+                join(node, key_of(node.name))
+            ready(alpha, ["beta", "gamma", "omega"])
             alpha.wait_until_succeeds(f"{KUBECTL} wait --for=condition=Ready node/alpha node/beta node/gamma node/omega --timeout=120s", timeout=600)
             for node in nodes:
                 print_versions(node, ["kernel", "${distro}"])

@@ -15,7 +15,6 @@
             {Overview = "architecture/overview.md";}
             {Networking = "architecture/networking.md";}
             {Multi-cluster = "architecture/multi-cluster.md";}
-            {"Routed fabric" = "architecture/routed-fabric.md";}
             {"Data plane contract" = "architecture/data-plane-contract.md";}
             {"Shared guards" = "architecture/guards.md";}
             {"Network diagrams" = "architecture/network-diagrams.md";}
@@ -50,13 +49,10 @@
             {k3s = "services/k3s.md";}
             {"kubernetes (upstream, reserved)" = "services/kubernetes.md";}
             {netif = "services/netif.md";}
-            {routed-fabric = "services/routed-fabric.md";}
-            {site = "services/site.md";}
             {edge = "services/edge.md";}
             {floating-ip = "services/floating-ip.md";}
             {monitoring = "services/monitoring.md";}
             {headscale = "services/headscale.md";}
-            {wireguard-mesh = "services/wireguard-mesh.md";}
             {attic = "services/attic.md";}
             {mdmesh = "services/mdmesh.md";}
             {remote-builder = "services/remote-builder.md";}

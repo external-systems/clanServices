@@ -19,6 +19,20 @@
     "102" = "192.168.1.2";
   };
   address = "192.168.1.3";
+  metadata = "169.254.169.254";
+  mockApi = ../../../../services/floating-ip/floating_ip/mock_api.py;
+  state = {
+    token = "test-token";
+    robot_user = "unused";
+    robot_password = "unused";
+    servers =
+      lib.mapAttrs (id: ip: {
+        name = id;
+        inherit ip;
+        route_via = ip;
+      })
+      servers;
+  };
 in {
   clan = lib.recursiveUpdate base.clan {
     inventory.instances.web-ip = {
@@ -33,9 +47,10 @@ in {
             credentials.token = "/etc/floating-ip-test/token";
           };
         };
+        # no `target`: each reads its own id from the metadata service (D103)
         machines = {
-          alpha.settings.target = "101";
-          beta.settings.target = "102";
+          alpha = {};
+          beta = {};
         };
       };
     };
@@ -47,37 +62,46 @@ in {
     // {
       alpha.imports = [base.nodes.alpha candidate];
       beta.imports = [base.nodes.beta candidate];
+      # the gateway of the nodes, and the provider's metadata service
+      head = {pkgs, ...}: {
+        imports = [base.nodes.head];
+        networking.firewall.allowedTCPPorts = [80];
+        environment = {
+          systemPackages = [pkgs.nftables];
+          etc."mock/state.json".text = builtins.toJSON state;
+        };
+        systemd.services.mock-metadata = {
+          description = "The mock of the provider's metadata service";
+          wantedBy = ["multi-user.target"];
+          path = [pkgs.iproute2];
+          serviceConfig = {
+            ExecStartPre = "${pkgs.iproute2}/bin/ip address replace ${metadata}/32 dev lo";
+            ExecStart = "${pkgs.python3}/bin/python3 ${mockApi} 80 /etc/mock/state.json";
+          };
+        };
+      };
       client = {pkgs, ...}: {
         imports = [base.nodes.client];
         networking.firewall.allowedTCPPorts = [port];
         environment.etc = {
-          "mock/state.json".text = builtins.toJSON {
-            token = "test-token";
-            robot_user = "unused";
-            robot_password = "unused";
-            servers =
-              lib.mapAttrs (id: ip: {
-                name = id;
-                inherit ip;
-                route_via = ip;
-              })
-              servers;
-            floating_ips = {
-              "1" = {
-                name = "web4";
-                ip = vip4;
-                type = "ipv4";
-                server = null;
+          "mock/state.json".text = builtins.toJSON (state
+            // {
+              floating_ips = {
+                "1" = {
+                  name = "web4";
+                  ip = vip4;
+                  type = "ipv4";
+                  server = null;
+                };
+                "2" = {
+                  name = "web6";
+                  ip = "2001:db8:f::/64";
+                  type = "ipv6";
+                  server = null;
+                };
               };
-              "2" = {
-                name = "web6";
-                ip = "2001:db8:f::/64";
-                type = "ipv6";
-                server = null;
-              };
-            };
-            route_hook = "/etc/mock/route-hook {ip} {via}";
-          };
+              route_hook = "/etc/mock/route-hook {ip} {via}";
+            });
           "mock/route-hook".source = lib.getExe (pkgs.writeShellApplication {
             name = "route-hook";
             runtimeInputs = [pkgs.iproute2 pkgs.nftables];
@@ -96,7 +120,7 @@ in {
           description = "The mock of the provider's API";
           wantedBy = ["multi-user.target"];
           path = [pkgs.iproute2];
-          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${../../../../services/floating-ip/floating_ip/mock_api.py} ${toString port} /etc/mock/state.json";
+          serviceConfig.ExecStart = "${pkgs.python3}/bin/python3 ${mockApi} ${toString port} /etc/mock/state.json";
         };
       };
     };
@@ -113,6 +137,19 @@ in {
           """Every move the provider did, in order."""
           log = json.loads(client.succeed("curl -s http://127.0.0.1:${toString port}/_log"))
           return [(move["ip"], NODE[str(move["server"])]) for move in log["moves"]]
+
+      def mock(**settings):
+          client.succeed(f"curl -s -X POST -d '{json.dumps(settings)}' http://127.0.0.1:${toString port}/_control >/dev/null")
+
+      def gateway_silent(names):
+          """The nodes' gateway answers these no more: they are unhealthy."""
+          macs = ", ".join(both[name].succeed("cat /sys/class/net/public/address").strip() for name in names)
+          rule = f"ether saddr {{ {macs} }} drop;" if names else ""
+          head.succeed(f"echo 'table netdev silent; delete table netdev silent; table netdev silent {{ chain in {{ type filter hook ingress device eth1 priority -500; {rule} }}; }}' | nft -f -")
+
+      def metrics(name):
+          """(healthy, holder), as the alert rules read them."""
+          return both[name].succeed("cat /run/floating-ip-web-ip/metrics.prom").split()[1::2]
 
       def states(up):
           return {name: both[name].succeed("edge-entry status").split()[-1] for name in up}
@@ -179,6 +216,10 @@ in {
               user = machine.succeed(f"ps -o uid= -p $(systemctl show -P MainPID {UNIT})").strip()
               print(f"{name}: the decider runs as {user}")
               assert user != "0"
+              # D103: the id of the metadata service is the target
+              own = machine.succeed("curl -s -m 5 http://${metadata}/hetzner/v1/metadata/instance-id").strip()
+              assert NODE[own] == name, own
+              machine.succeed(f"journalctl -u {UNIT} --no-pager | grep 'start: target {own} ' >/dev/null")
           # control: nobody else may write who holds them
           for machine in both.values():
               machine.fail("setpriv --reuid=65534 --regid=65534 --clear-groups edge-entry hold")
@@ -191,6 +232,65 @@ in {
           failed = stop_asking("a quiet time")
           assert not failed, failed
           assert len(moves()) == before, moves()
+
+      with subtest("a rollout of the backends moves nothing"):
+          before = len(moves())
+          alpha.succeed(f"{KUBECTL} rollout restart ds/web && {KUBECTL} rollout status ds/web --timeout=180s")
+          assert len(moves()) == before, moves()
+          answered("after the rollout")
+
+      with subtest("the cluster does not answer for 45 s: the address stays and is served"):
+          before = len(moves())
+          expect_daemon_abort(r"Leader election lost, shutting down")
+          expect_daemon_abort(r"failed to start: Get .*/api/v1/namespaces/kube-system.*: EOF")
+          alpha.succeed("systemctl stop ${base.serverUnit}")
+          client.succeed("sleep 45")
+          # it cannot renew the lock, so it yields (D235), and serves
+          assert states([first]) == {first: "yielding"}, states(both)
+          answered("the cluster is away")
+          alpha.succeed("systemctl start ${base.serverUnit}")
+          alpha.wait_until_succeeds(f"{KUBECTL} get --raw=/readyz", timeout=300)
+          settled(first, both, 120)
+          assert len(moves()) == before, moves()
+
+      with subtest("an unhealthy holder and a dead provider: the address stays; the provider is back: it moves once"):
+          before = len(moves())
+          other = "beta" if first == "alpha" else "alpha"
+          mock(down=True)
+          gateway_silent([first])
+          alpha.wait_until_succeeds(f"{KUBECTL} -n kube-system get configmap floating-ip-web-ip -o jsonpath='{{.data.holderIdentity}}' | grep -x {other}", timeout=120)
+          client.succeed("sleep 15")
+          assert len(moves()) == before and states(both)[other] != "held", f"{moves()} {states(both)}"
+          answered("the provider is away")
+          # back, with a switch that takes 10 s
+          mock(down=False, move_delay=10)
+          settled(other, both, 180)
+          answered(f"{other} holds")
+          mock(move_delay=0)
+          gateway_silent([])
+          client.succeed("sleep 30")
+          # one move of each address, and the healthy old holder takes none back
+          assert len(moves()) == before + 2, moves()
+          settled(other, both, 30)
+          first = other
+
+      with subtest("every candidate looks bad: nothing moves, and nobody reports the lock"):
+          before = len(moves())
+          assert metrics(first) == ["1", "1"], metrics(first)
+          gateway_silent(list(both))
+          for machine in both.values():
+              machine.wait_until_succeeds("test \"$(awk '{print $2}' /run/floating-ip-web-ip/metrics.prom | tr -d '\\n')\" = 00", timeout=90)
+          assert len(moves()) == before, moves()
+          answered("nobody is healthy")
+          gateway_silent([])
+          started = time.monotonic()
+          while "1" not in [metrics(name)[1] for name in both]:
+              assert time.monotonic() - started < 120, [metrics(name) for name in both]
+              time.sleep(2)
+          first = moves()[-1][1]
+          client.succeed("sleep 15")
+          first = moves()[-1][1]
+          settled(first, both, 90)
 
       with subtest("a reapply of the network keeps the public addresses (D293)"):
           for name, machine in both.items():

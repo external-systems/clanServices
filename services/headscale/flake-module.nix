@@ -94,7 +94,8 @@ in {
         inherit (self.lib) exportInterfaces;
         modules = {
           headscale = module;
-          inherit (self.clan.modules) ingress netif site;
+          inherit (self.clan.modules) ingress netif;
+          lan-network = lib.modules.importApply ../../tests/lan-network.nix {clanLib = inputs.clan-core.lib;};
         };
       };
     };
@@ -105,7 +106,8 @@ in {
         inherit (self.lib) exportInterfaces;
         modules = {
           headscale = module;
-          inherit (self.clan.modules) ingress netif site;
+          inherit (self.clan.modules) ingress netif;
+          lan-network = lib.modules.importApply ../../tests/lan-network.nix {clanLib = inputs.clan-core.lib;};
         };
       };
     };

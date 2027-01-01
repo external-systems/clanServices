@@ -193,21 +193,10 @@ file itself) prove it.
   `::1`; the kubeapi name resolves there. No other host and no pod
   reaches them. Every backend connection leaves from the node's fabric
   address.
-- **A fabric, a site or a tailnet, exactly one (D76, D162, D272).** `network.fabric`
-  names the routed fabric this page describes; `network.site` names a
-  [site](site.md) instead (pods routed natively on its network, no
-  FRR on a node; the kinds `lan` and `hcloud` are built). There are no
-  manual addresses. The README quick start is a one-machine fabric, and
-  a test evaluates it.
-- **On a site: the same gates on the site's links, and Cilium's host
-  firewall in audit mode (D151, D178).** The matrix above holds on the
-  node link (on an `hcloud` site: IPv4 on the private card, IPv6 on the
-  public card), a filter drops forged senders on the link they can
-  arrive on, and every node loads one Cilium host policy made from the
-  same matrix. `firewall.hostPolicy` is `audit` (default: Cilium logs,
-  nftables is the gate), `enforce` or `off`. The limits are on the
-  [site](site.md) page. `k3s-native-hostile-lan` and
-  `k3s-native-hostile-hcloud` prove it.
+- **The tailnet is the transport (D272, D300).** `network.tailnet` names
+  the `headscale` instance whose clients the nodes are. There are no
+  manual addresses: a node finds its own and its peers' when it runs. The
+  README quick start is one machine, and a test evaluates it.
 - **Pods and Services only over the fabric (D74).** The table
   `inet kube-<instance>` drops and counts a packet for the cluster's
   pod or Service CIDRs that arrives on any link but a fabric link, a

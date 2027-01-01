@@ -1,12 +1,11 @@
-# <distro>-single: one clusterInit server on the routed fabric, a lone
-# spine (routed-fabric, FRR, Cilium native routing), and `outside`, a host
-# on the same LAN that is no cluster member: it reaches no cluster port
-# (SPEC.md §6.12).
+# <distro>-single: a cluster of one server on the tailnet, and `outside`, a
+# host of the same underlay that is no member: it reaches no cluster port
+# (D78). The bootstrap bundle, the PKI, DNS, the datapath profile and the
+# server's start with changed vars are judged here.
 # Shared by the k3s and rke2 suites; every distro difference is a `k3s`
 # branch below.
 {
   lib,
-  inputs,
   distro,
 }: let
   k3s = distro == "k3s";
@@ -15,8 +14,13 @@
     then "k3s"
     else "rke2-server";
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
-  # The fabric loopback that holds the node addresses.
-  loopback = "rflo${builtins.substring 0 10 (builtins.hashString "sha256" "mesh")}";
+  base = import ./tailnet-base.nix {
+    inherit lib distro;
+    servers = ["alpha"];
+    workers = [];
+    outsiders = ["outside"];
+    settings.coredns.rewrites = ["name foo.test.clan kubernetes.default.svc.cluster.local"];
+  };
   lbPorts =
     if k3s
     then ''"6443", "7443", "8404"''
@@ -44,158 +48,53 @@
 in {
   name = "${distro}-single";
 
-  clan = {
-    directory = ./.;
-    test.useContainers = false;
+  inherit (base) clan;
 
-    modules.routed-fabric = lib.modules.importApply ../../../../services/routed-fabric/default.nix {
-      ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
-    };
-    exportInterfaces = {
-      node_transport = ../../../node-transport-interface.nix;
-    };
+  nodes =
+    base.nodes
+    // {
+      outside = {pkgs, ...}: {environment.systemPackages = [pkgs.netcat];};
+      alpha = {
+        config,
+        pkgs,
+        ...
+      }: {
+        imports = [base.nodes.alpha];
+        environment.systemPackages = [
+          pkgs.kubectl
+          pkgs.cilium-cli
+          pkgs.socat
+          pkgs.openssl
+        ];
 
-    inventory = {
-      meta.domain = "test.clan";
+        # D40 (K4/K5): a generation whose deployed bundle has one more
+        # labelled pool. Switching to it re-applies the bundle; switching
+        # back prunes the pool. Only the deployed file differs, as after a
+        # deploy that adds a pool to the inventory.
+        specialisation.morepool.configuration.environment.etc.${bundleEtc}.source = lib.mkForce (
+          pkgs.concatText "bundle-morepool.yaml" [
+            config.environment.etc.${bundleEtc}.source
+            (pkgs.writeText "k4-extra-pool.yaml" ''
 
-      machines = {
-        alpha = {};
-        # no cluster member: the negative firewall probe
-        outside = {};
-      };
-
-      instances = {
-        underlay = {
-          module.name = "internet";
-          roles.default.machines.alpha.settings.host = "alpha";
-        };
-
-        mesh = {
-          module.name = "routed-fabric";
-          module.input = "self";
-          # one LAN: the fast timers (the default between sites is `wan`)
-          roles.spine.settings.site = "lab";
-          # D75 (A5): the pinned loopbacks lie in their pools
-          roles.spine.settings.loopback4Pool = "192.168.77.0/24";
-          roles.spine.settings.loopback6Pool = "fd00:77::/64";
-          roles.leaf.settings.loopback4Pool = "192.168.77.0/24";
-          roles.leaf.settings.loopback6Pool = "fd00:77::/64";
-          roles.leaf.settings.site = "lab";
-          roles.spine.machines.alpha.settings = {
-            ipv4 = "192.168.77.1";
-            ipv6 = "fd00:77::1";
-            endpointSources = [
-              {
-                service = "clan-core/internet";
-                instance = "underlay";
-              }
-            ];
-          };
-        };
-
-        ${distro} = {
-          module.name = distro;
-          module.input = "self";
-
-          roles.server = {
-            settings = {
-              network.fabric = "mesh";
-
-              # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
-              cilium.id = 1;
-
-              coredns.rewrites = [
-                "name foo.test.clan kubernetes.default.svc.cluster.local"
-              ];
-            };
-            machines.alpha.settings = {
-              clusterInit = true;
-            };
-          };
-        };
+              ---
+              apiVersion: cilium.io/v2
+              kind: CiliumLoadBalancerIPPool
+              metadata:
+                name: k4-extra
+                labels:
+                  clan.lol/cluster: ${distro}
+              spec:
+                blocks:
+                  - cidr: 198.51.100.0/28
+            '')
+          ]
+        );
+        environment.sessionVariables.KUBECONFIG = kubeconfig;
       };
     };
-  };
-
-  # A host on alpha's LAN that is not a cluster member (the test driver's
-  # own address on eth1), with a route to alpha's node address.
-  nodes.outside = {pkgs, ...}: {
-    networking.interfaces.eth1.ipv4.routes = [
-      {
-        address = "192.168.77.1";
-        prefixLength = 32;
-        via = "192.168.1.1";
-      }
-    ];
-    environment.systemPackages = [pkgs.netcat];
-  };
-
-  nodes.alpha = {
-    config,
-    pkgs,
-    ...
-  }: let
-    busyboxImage = pkgs.dockerTools.pullImage {
-      imageName = "busybox";
-      imageDigest = "sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662";
-      hash = "sha256-OasmfjRQsuVWudSc4qWuMKK5nNz4hdIS8Si4B0okXEw=";
-      finalImageTag = "1.36.1";
-    };
-  in {
-    imports = [
-      (import ../../../../tests/ifstate-vm.nix {
-        ifstateOverlay = inputs.org-pkgs.overlays.ifstate;
-        addresses = ["192.168.1.1/24"];
-      })
-    ];
-    virtualisation = {
-      cores = 2;
-      memorySize = 4096;
-      diskSize = 8192;
-    };
-
-    environment.systemPackages = [
-      pkgs.kubectl
-      pkgs.cilium-cli
-      pkgs.socat
-      pkgs.openssl
-    ];
-
-    # D40 (K4/K5): a generation whose deployed bundle has one more
-    # labelled pool. Switching to it re-applies the bundle; switching
-    # back prunes the pool. Only the deployed file differs, as after a
-    # deploy that adds a pool to the inventory.
-    specialisation.morepool.configuration.environment.etc.${bundleEtc}.source = lib.mkForce (
-      pkgs.concatText "bundle-morepool.yaml" [
-        config.environment.etc.${bundleEtc}.source
-        (pkgs.writeText "k4-extra-pool.yaml" ''
-
-          ---
-          apiVersion: cilium.io/v2
-          kind: CiliumLoadBalancerIPPool
-          metadata:
-            name: k4-extra
-            labels:
-              clan.lol/cluster: ${distro}
-          spec:
-            blocks:
-              - cidr: 198.51.100.0/28
-        '')
-      ]
-    );
-    environment.sessionVariables.KUBECONFIG = kubeconfig;
-
-    services.${distro}.images = [busyboxImage];
-    # RKE2: a top-level symlink plus the service's .cache.json marker makes
-    # the airgap importer see the busybox image.
-    systemd.tmpfiles.rules = lib.mkIf (!k3s) [
-      "L+ /var/lib/rancher/rke2/agent/images/${builtins.unsafeDiscardStringContext (baseNameOf busyboxImage)} - - - - ${busyboxImage}"
-    ];
-  };
 
   testScript = ''
-    import json
-
+    ${base.script}
 
     def fail_dump(m):
         for cmd in [
@@ -233,18 +132,11 @@ in {
             m.execute(cmd)
 
     try:
-        start_all()
-
-        with subtest("ifstate, haproxy and the runtime come up"):
-            alpha.wait_until_succeeds("systemctl show -p Result --value ifstate.service | grep '^success$' >/dev/null", timeout=120)
+        with subtest("the server starts once it is on the tailnet"):
+            node4, node6 = sorted(join(alpha, key_of("alpha")), key=lambda ip: ":" in ip)
+            lan = alpha.succeed("ip -4 -o addr show dev eth1 | awk '{print $4}' | cut -d/ -f1 | grep '^192.168.1.'").split()[0]
             alpha.wait_for_unit("haproxy.service", timeout=240)
             alpha.wait_for_unit("${serverUnit}.service", timeout=600)
-
-        # Transport (§6.3, dual-stack asserted in every boot test): the
-        # node holds both families on its fabric loopback.
-        with subtest("dual-stack node addresses on the fabric loopback"):
-            alpha.succeed("ip -br addr show ${loopback} | grep '192.168.77.1/32' >/dev/null")
-            alpha.succeed("ip -br addr show ${loopback} | grep 'fd00:77::1/128' >/dev/null")
 
         # The bootstrap bundle was applied by the oneshot (D40): unit
         ${indent 4 (
@@ -310,7 +202,7 @@ in {
             out = alpha.succeed(
                 "kubectl get node alpha -o jsonpath='{.status.addresses[?(@.type==\"InternalIP\")].address}'"
             )
-            assert "192.168.77.1" in out and "fd00:77::1" in out, f"dual-stack InternalIPs: {out!r}"
+            assert node4 in out and node6 in out, f"dual-stack InternalIPs: {out!r}"
             alpha.succeed("kubectl get node alpha --show-labels | grep 'topology.kubernetes.io/region=${distro}' >/dev/null")
             alpha.succeed("kubectl get node alpha --show-labels | grep 'topology.kubernetes.io/zone=${distro}' >/dev/null")
 
@@ -354,7 +246,7 @@ in {
                 "kubectl wait -n ${distro}-probe --for=condition=Ready pod/api-probe --timeout=120s",
                 timeout=180,
             )
-            for host, port in [("192.168.77.1", 6443), ("10.2.0.1", 443)]:
+            for host, port in [(node4, 6443), ("10.2.0.1", 443)]:
                 alpha.wait_until_succeeds(
                     f"kubectl exec -n ${distro}-probe api-probe -- nc -z -w 3 {host} {port}",
                     timeout=60,
@@ -364,15 +256,15 @@ in {
         # cluster ports, not every port of its node.
         with subtest("a pod reaches no host port outside the cluster set"):
             alpha.succeed("systemd-run --unit k2-listener socat TCP-LISTEN:9999,fork,reuseaddr SYSTEM:true")
-            alpha.wait_until_succeeds("socat -u /dev/null TCP:192.168.77.1:9999", timeout=30)
-            alpha.fail("kubectl exec -n ${distro}-probe api-probe -- nc -z -w 3 192.168.77.1 9999")
+            alpha.wait_until_succeeds(f"socat -u /dev/null TCP:{node4}:9999", timeout=30)
+            alpha.fail(f"kubectl exec -n ${distro}-probe api-probe -- nc -z -w 3 {node4} 9999")
             alpha.succeed("systemctl stop k2-listener")
 
         # SPEC.md §6.12: no cluster port answers a host that is no member,
-        # on the node address or the LAN address (the path itself works).
+        # on its LAN address (the path itself works).
         with subtest("an outside host reaches no cluster port"):
-            outside.wait_until_succeeds("ping -c1 -W2 192.168.77.1", timeout=120)
-            for addr in ["192.168.77.1", "192.168.1.1"]:
+            outside.wait_until_succeeds(f"ping -c1 -W2 {lan}", timeout=120)
+            for addr in [lan]:
                 # 4244 and 9965: Hubble's peer service and metrics (D96)
                 for port in [6443, 10250, 2379, 2380, 4244, 9965, ${
       if k3s
@@ -451,7 +343,7 @@ in {
             ui_type = alpha.succeed("kubectl -n kube-system get svc hubble-ui -o jsonpath='{.spec.type}'").strip()
             fact("K37 Relay lists the node over TLS from the group's Hubble CA; the UI answers on its ClusterIP only", "Connected" in listed and "CN=hubble-" in issuer.replace(" ", "") and code_ui == "200" and ui_type == "ClusterIP", f"{listed.strip()[-300:]} | {issuer} | UI {code_ui} {ui_type}")
 
-        # DP-F15: a packet is encrypted once, by the fabric link: Cilium's
+        # DP-F15: a packet is encrypted once, by the tailnet: Cilium's
         # own encryption is off.
         with subtest("Cilium's own encryption is off (DP-F15)"):
             config = json.loads(alpha.succeed("kubectl get configmap -n kube-system cilium-config -o jsonpath='{.data}'"))

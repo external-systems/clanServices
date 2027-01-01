@@ -110,12 +110,12 @@
     }
     {
       name = "wireguard";
-      option = "networking.wireguard.interfaces (scripted WireGuard; use routed-fabric)";
+      option = "networking.wireguard.interfaces (scripted WireGuard)";
       enabled = (config.networking.wireguard.interfaces or {}) != {};
     }
     {
       name = "wg-quick";
-      option = "networking.wg-quick.interfaces (scripted WireGuard; use routed-fabric)";
+      option = "networking.wg-quick.interfaces (scripted WireGuard)";
       enabled = (config.networking.wg-quick.interfaces or {}) != {};
     }
   ];

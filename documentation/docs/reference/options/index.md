@@ -36,11 +36,4 @@ declarations themselves, so they always match the code.
 | [rke2](rke2.md) | [`agent`](rke2.md#role-agent) | 73 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
 | [rke2](rke2.md) | [`elastic`](rke2.md#role-elastic) | 73 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
 | [rke2](rke2.md) | [`server`](rke2.md#role-server) | 73 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
-| [routed-fabric](routed-fabric.md) | [`leaf`](routed-fabric.md#role-leaf) | 16 | Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy |
-| [routed-fabric](routed-fabric.md) | [`spine`](routed-fabric.md#role-spine) | 16 | Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy |
 | [router](router.md) | [`router`](router.md#role-router) | 22 | The edge of a LAN: zones with default deny, NAT44, DHCPv4, router advertisements from the delegated prefix, a resolver per zone |
-| [site](site.md) | [`gateway`](site.md#role-gateway) | 7 | The machines that reach each other without a tunnel (one LAN, or one cloud network): a node's transport facts from its netif links, for a cluster with natively routed pods |
-| [site](site.md) | [`host`](site.md#role-host) | 4 | The machines that reach each other without a tunnel (one LAN, or one cloud network): a node's transport facts from its netif links, for a cluster with natively routed pods |
-| [site](site.md) | [`node`](site.md#role-node) | 4 | The machines that reach each other without a tunnel (one LAN, or one cloud network): a node's transport facts from its netif links, for a cluster with natively routed pods |
-| [wireguard-mesh](wireguard-mesh.md) | [`hub`](wireguard-mesh.md#role-hub) | 13 | A private network between hosts that share none: WireGuard, hubs and peers, both address families |
-| [wireguard-mesh](wireguard-mesh.md) | [`peer`](wireguard-mesh.md#role-peer) | 12 | A private network between hosts that share none: WireGuard, hubs and peers, both address families |

@@ -33,22 +33,6 @@ in rec {
   };
 
   clanTests = {
-    k3s-single = {
-      imports = [./tests/vm/single.nix];
-      inherit clan;
-    };
-    # The join cluster (a server and an agent of two machine classes)
-    # on a dual-stack netif underlay, with the FRR failure phases last
-    # (D72; the former k3s-frr-failure).
-    k3s-join = {
-      imports = [(import ./tests/vm/join.nix {inherit lib inputs;})];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
-        };
-    };
     # A cluster on the clan's tailnet (specs/tailnet-services.md §5):
     # addresses found at run time, and a tailnet machine that is no member.
     k3s-tailnet-join = {
@@ -167,60 +151,48 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
-    # A cluster on a `lan` site (specs/site.md §9): three nodes on one
-    # dual-stack LAN, pods routed natively between them with no tunnel,
-    # no fabric and no routing daemon; a machine of the LAN that is no
-    # node.
-    k3s-native-lan = {
-      imports = [(import ./tests/vm/native-lan.nix {inherit lib;})];
+    # A cluster of one server; the bundle, the PKI, DNS and the datapath.
+    k3s-single = {
+      imports = [(import ./tests/vm/single.nix {inherit lib;})];
       clan =
         clan
         // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
         };
     };
-    # A cluster on an `hcloud` site (specs/site.md §9): three servers on
-    # a stand-in for a cloud provider's networks (a routed private
-    # network with a source check, a public /64 per node), every node
-    # with the pod blocks it wrote itself.
-    k3s-native-hcloud = {
-      imports = [(import ./tests/vm/native-hcloud.nix {inherit lib;})];
+    # The state beacon and the init decider (D78): a wiped init server
+    # refuses, then rejoins.
+    k3s-decider = {
+      imports = [(import ./tests/vm/decider.nix {inherit lib;})];
       clan =
         clan
         // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
         };
     };
-    # TopoLVM (specs/topolvm.md §8): `lvmd` on the host, thick and thin
-    # device classes, capacity, expansion, snapshots and clones, on
-    # three nodes of a `lan` site. A cluster scores nodes by free space
+    # A Cilium patch upgrade under load, one node at a time.
+    k3s-cilium-upgrade = {
+      imports = [(import ./tests/vm/upgrade.nix {inherit lib inputs;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
+    # TopoLVM (specs/topolvm.md §8). A cluster scores nodes by free space
     # in one way (D175), so there are two suites of one body: the
-    # scheduler's `StorageCapacityScoring` gate, and the TopoLVM
-    # scheduler with the pod webhook and its clan vars certificate.
+    # scheduler's `StorageCapacityScoring` gate, and the TopoLVM scheduler
+    # with the pod webhook.
     k3s-topolvm = {
       imports = [./tests/vm/topolvm.nix];
       clan =
         clan
         // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
         };
     };
     k3s-topolvm-extender = {
@@ -228,189 +200,31 @@ in rec {
       clan =
         clan
         // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
         };
     };
-    # The guards of a cluster on a site under attack (specs/site.md §6,
-    # §9): a machine of the same LAN that is no member, forging
-    # addresses (`lan`); the internet at the nodes' public addresses and
-    # at the pods' public IPv6 addresses, a server of the private
-    # network that is no node, and the host policy in audit and enforce
-    # mode (`hcloud`).
-    k3s-native-hostile-lan = {
-      imports = [(import ./tests/vm/native-hostile-lan.nix {inherit lib;})];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
-        };
-    };
-    k3s-native-hostile-hcloud = {
-      imports = [(import ./tests/vm/native-hostile-hcloud.nix {inherit lib;})];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
-        };
-    };
-    # The `edge` service on an `hcloud` site, without a fabric
-    # (specs/site.md §10 step 5): three servers that are border and
-    # backend at once, the floating addresses moved by `floating-ip`
-    # against the mock provider. One suite per entry kind (D172).
-    k3s-native-edge = {
-      imports = [(import ./tests/vm/native-edge.nix {inherit lib;})];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site edge floating-ip;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              edge = ../edge/edge-interface.nix;
-              floating_ip = ../floating-ip/floating-ip-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
-        };
-    };
-    # The same with `spread = "local-first"` (D251).
-    k3s-native-edge-local-first = {
-      imports = [(import ./tests/vm/native-edge-local-first.nix {inherit lib;})];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site edge floating-ip;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              edge = ../edge/edge-interface.nix;
-              floating_ip = ../floating-ip/floating-ip-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
-        };
-    };
-    # Two clusters on two sites, linked by their gateways (specs/site.md
-    # §5, §9, §10 step 6): an `hcloud` site whose holder is named by a
-    # Lease, a `lan` site with one gateway, one WireGuard link, IPv4.
-    site-gateway = {
-      imports = [(import ./tests/vm/site-gateway.nix {inherit lib;})];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site floating-ip;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              floating_ip = ../floating-ip/floating-ip-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
-        };
-    };
-    k3s-native-edge-local = {
-      imports = [(import ./tests/vm/native-edge-local.nix {inherit lib;})];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif site edge floating-ip;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              edge = ../edge/edge-interface.nix;
-              floating_ip = ../floating-ip/floating-ip-interface.nix;
-              site_gateway = ../../lib/site-gateway-interface.nix;
-            };
-        };
-    };
-    # Hostile actors against the cluster: an outsider on the node LAN
-    # and on a Cilium device LAN, fabric leaves outside the cluster
-    # (client, member, admin), a pod, a local user, a cluster admin;
-    # and the host services: a member that scrapes, pods that push to a
-    # member and to a node (specs/kube.md, specs/host-services.md).
-    # Every verdict has a positive control.
-    # A Cilium patch upgrade under load, one node at a time, through the
-    # proposed cilium.version (round 6).
-    k3s-cilium-upgrade = {
-      imports = [./tests/vm/upgrade.nix];
-      inherit clan;
-    };
-    k3s-hostile = {
-      imports = [./tests/vm/hostile.nix];
-      inherit clan;
-    };
-    # Edge ECMP on the service code: a floating entry on two borders,
-    # spread over the backends (specs/edge-ecmp.md).
-    k3s-edge = {
-      imports = [./tests/vm/edge.nix];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif edge;};
-          exportInterfaces =
-            clan.exportInterfaces
-            // {
-              netif = ../netif/netif-interface.nix;
-              edge = ../edge/edge-interface.nix;
-            };
-        };
-    };
-    k3s-ha = {
-      imports = [./tests/vm/ha.nix];
-      inherit clan;
-    };
-    # The state beacon and the init decider (D78): the same three
-    # servers as k3s-ha; a wiped init server refuses, then rejoins.
-    k3s-decider = {
-      imports = [./tests/vm/decider.nix];
-      inherit clan;
-    };
-    # The nodes' underlay is a netif link (the data-plane-netif suite
-    # was folded in, D78).
-    k3s-data-plane = {
-      imports = [(import ./tests/vm/data-plane.nix {inherit inputs;})];
-      clan =
-        clan
-        // {
-          modules = clan.modules // {inherit (self.clan.modules) netif;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
-        };
-    };
-    # A single-node cluster that exists in one mode of its machine (N4, U2).
+    # A cluster that exists in one mode of its machine only (specs/netif.md
+    # N4, U2).
     k3s-modes = {
-      imports = [./tests/vm/modes.nix];
+      imports = [(import ./tests/vm/modes.nix {inherit lib;})];
       clan =
         clan
         // {
-          modules = clan.modules // {inherit (self.clan.modules) netif modes;};
-          exportInterfaces = clan.exportInterfaces // {netif = ../netif/netif-interface.nix;};
+          modules = clan.modules // {inherit (self.clan.modules) headscale modes netif;};
+          inherit (self.lib) exportInterfaces;
         };
     };
-    # ClusterMesh on three clusters: selective peers,
-    # placement, ETP Local, Hubble (the former k3s-clustermesh
-    # folded in).
-    k3s-clustermesh-selective = {
-      imports = [./tests/vm/clustermesh-selective.nix];
-      inherit clan;
+    # What a pod, a user, an admin and a local user may not do; the guards
+    # come back when deleted or edited (specs/kube.md).
+    k3s-guards = {
+      imports = [./tests/vm/guards.nix];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
     };
   };
 }

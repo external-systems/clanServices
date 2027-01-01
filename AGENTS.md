@@ -105,16 +105,14 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1 to D214) before implementing a
+7. Read `specs/decisions.md` (D1 to D300) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.x is the only
    static network renderer (no systemd-networkd, netdevs or scripted
-   network units; D61); one owner each for Cilium and FRR objects; FRR +
-   per-pair WireGuard + native routing is the only data plane (D72:
-   tunnel mode and `wireguard-mesh` were removed), beside a cluster on a
-   `site`, which routes pods on the site's own network without FRR
-   (`specs/site.md`; the kinds `lan` and `hcloud` are built, D176,
-   D177); Cilium is
-   networking-only (D1) and multi-pool; every LoadBalancer address comes from an
+   network units; D61); one owner each for Cilium and FRR objects; the clan's tailnet
+   is the only transport between machines and pods are routed natively over
+   it (D72, D300: tunnel mode, `routed-fabric`, `site` and
+   `wireguard-mesh` were removed); Cilium is
+   networking-only (D1); every LoadBalancer address comes from an
    LB-IPAM pool, there is no Node IPAM (DP-K21, T14 replaces D41); `node-bgp` is owner-only, `shared-bgp` uses ECMP (D8);
    servicelb stays disabled (D42); the control domain is GitOps-neutral
    (D43, planned).
@@ -136,9 +134,9 @@ frozen (planned for the 0.1.x release).
     never add migration shims, deprecation aliases, or renamed-option
     warnings.
 11. Keep the deploy target (`clan.core.networking.targetHost`) on the
-    underlay address, never a fabric or tunnel address, so a fabric change
-    cannot lock out its own deployment. A tunnel may be offered as a clan
-    network above it (the tailnet, D147): the CLI tries it first and
+    underlay address, never a tailnet address, so a change of the tailnet
+    cannot lock out its own deployment. The tailnet may be offered as a clan
+    network above it (D147): the CLI tries it first and
     falls back to the underlay.
 12. A suite passes when its sandboxed build exits 0. Test scripts group
     their steps in `with subtest("...")` phases, so the summary names the
