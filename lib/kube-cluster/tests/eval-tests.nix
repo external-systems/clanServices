@@ -1738,8 +1738,8 @@ in {
     };
   };
 
-  # K10: the admin identity (a per-generation user, B12) lives 365 days; the HAProxy
-  # health check, the CAs and the mesh leaves keep long lives (one expiry
+  # K10, D304: people's identities (a per-generation user, B12), the HAProxy
+  # health check, the CAs and the mesh leaves have long lives (one expiry
   # on every node at once is an outage of its own); every serial is
   # random (no fixed 1/3, no sequential serial file).
   test_certificateValidityAndSerials = let
@@ -1785,7 +1785,7 @@ in {
       days = {
         pki = ["7300" "3700" "3700"];
         haproxy = ["3650"];
-        admin = ["365"];
+        admin = ["3650"];
         # one per leaf: server, remote, local, admin
         mesh = ["3650" "3650" "3650" "3650"];
         meshCa = ["3650"];
@@ -4464,7 +4464,7 @@ in {
       deploy = generator.files."kubeconfig.yaml".deploy;
       public = !generator.files.user.secret;
       subject = lib.hasInfix "/O=clan:developers/CN=$user" generator.script;
-      year = lib.hasInfix "-days 365" generator.script;
+      tenYears = lib.hasInfix "-days 3650 " generator.script;
     };
     expected = {
       nobody = [];
@@ -4482,7 +4482,7 @@ in {
       deploy = false;
       public = true;
       subject = true;
-      year = true;
+      tenYears = true;
     };
   };
 }

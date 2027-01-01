@@ -274,7 +274,7 @@ on loopback only (`127.0.0.1` and `::1`, D76):
 - `kube-haproxy-<instance>` (every node) — the `/readyz` healthcheck client
   cert + CA chain.
 - `kube-admin-kubeconfig-<instance>` (servers only) — an operator client
-  cert (user `clan-admin-<random>`, 365 days, random serial) signed by the vars
+  cert (user `clan-admin-<random>`, ten years, random serial) signed by the vars
   client CA. It is not in `system:masters`: the bundle's ClusterRoleBinding
   `clan-cluster-admin` binds `cluster-admin` to that user (B12), so a new
   generation revokes the old one. Renew or revoke with `clan vars generate
