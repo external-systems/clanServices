@@ -7,7 +7,11 @@
   module = lib.modules.importApply ./default.nix {clanLib = inputs.clan-core.lib;};
   clanLib = inputs.clan-core.lib;
 in {
-  clan.modules.monitoring = module;
+  clan = {
+    modules.monitoring = module;
+    # what the server opens to a cluster's pods, and what it scrapes
+    exportInterfaces.host_service = ../../lib/host-service-interface.nix;
+  };
 
   perSystem = {pkgs, ...}: {
     checks.monitoring-tailnet = pkgs.runCommand "monitoring-tailnet-check" {nativeBuildInputs = [pkgs.python3];} ''
