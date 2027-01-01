@@ -2,7 +2,7 @@
 
 A thin [RKE2](https://docs.rke2.io/) Kubernetes cluster service built on
 `lib/kube-cluster`. It deploys an airgap-ready RKE2 control plane with
-`cni: none` — Cilium (native routing over the `node_transport`, D72;
+`cni: none` — Cilium (native routing over the clan's tailnet, D72, D300;
 kube-proxy replacement, LB-IPAM pools),
 pools, and a uniform clan-rendered CoreDNS for cluster.local (D46) come
 from the kubenix bootstrap bundle, applied at boot, on each deploy that changes it and every 5 minutes (drift repair) via server-side apply by a
@@ -26,18 +26,31 @@ networking invariants, and delivery plan, see [SPEC.md](../../SPEC.md).
 ```nix
 {
   instances = {
-    # A one-machine fabric: routed-fabric is the only transport (D72),
-    # and the cluster takes its node addresses from it.
-    fabric = {
-      module.name = "routed-fabric";
+    # The clan's tailnet: the machines reach each other over it.
+    tailnet = {
+      module.name = "headscale";
       module.input = "self";
-      roles.spine.machines.alpha = {};
+      roles.server.machines.alpha.settings = {
+        serverUrl = "https://hs.example.org";
+        baseDomain = "tail.example.org";
+      };
+      roles.client.machines.alpha = {};
+    };
+    # The machine's own network: the cluster asks which link is its uplink.
+    wan = {
+      module.name = "netif";
+      module.input = "self";
+      roles.default.machines.alpha.settings.links.wan = {
+        interface = "eth0";
+        static.ipv4 = ["192.0.2.2/24"];
+        gateway.ipv4 = "192.0.2.1";
+      };
     };
     kube = {
       module.name = "rke2";
       module.input = "self";
       roles.server = {
-        settings.network.fabric = "fabric";
+        settings.network.tailnet = "tailnet";
         machines.alpha.settings.clusterInit = true;
       };
     };
@@ -45,9 +58,10 @@ networking invariants, and delivery plan, see [SPEC.md](../../SPEC.md).
 }
 ```
 
-A cluster always rides a fabric: its node addresses, links and MTU come
-from the fabric's `node_transport` export (SPEC.md D72, D76). One machine
-is a one-machine fabric, as above. `module.input = "self"` names the flake
+The nodes reach each other over the clan's tailnet (`specs/tailnet.md`):
+their node addresses come from it, at run time. The one machine above runs
+Headscale and the cluster; a fleet puts Headscale on a machine outside
+every cluster. `module.input = "self"` names the flake
 that holds the services; use its input name in your clan. A nix-unit test
 (`test_readmeQuickStart`) evaluates this inventory and expects no failed
 assertion (H7).
@@ -57,22 +71,17 @@ set it; joining servers and agents use `server` through their local haproxy.
 
 ## Node addressing
 
-A cluster names its transport, exactly one: `settings.network.fabric`,
-the `routed-fabric` instance (or any transport that implements the
-neutral `node_transport` schemaVersion 1, D58), or
-`settings.network.site`, a `site` instance (schemaVersion 2; pods are
-then routed natively on the site's own network, without a fabric: see
-the `site` service). Its export gives every member its node addresses. The service never
-branches on provider service names (SPEC.md D58). Every member must be in
-that instance; a member without an export is an eval error. There are no
-per-machine address options: manual addresses were removed in round 67
-(D76).
+`settings.network.tailnet` names the `headscale` instance. Every member
+must be a client of it. Headscale assigns the addresses when a machine
+joins, so no configuration holds one: a node reads its own and finds its
+peers by tag (`specs/tailnet-services.md` §3.2). There are no per-machine
+address options.
 
 ## Who reaches what
 
 The node firewall opens each port by source, from one matrix
-(`lib/kube-cluster/firewall.nix`, SPEC.md D76). Every rule also needs a
-fabric link or a local pod link; no link is trusted.
+(`lib/kube-cluster/firewall.nix`, SPEC.md D76). Every rule also needs the
+tailnet's link or a local pod link; no link is trusted.
 
 | Port | On | From |
 |---|---|---|
@@ -87,7 +96,7 @@ fabric link or a local pod link; no link is trusted.
 
 The HAProxy fronts listen on loopback only, so no other host and no pod
 reaches them. etcd's metrics port (2381) listens on loopback and the
-node's fabric addresses; the metrics rows open only when a `monitoring`
+node's tailnet addresses; the metrics rows open only when a `monitoring`
 server names the cluster. A pod
 reaches the API on a server and nothing else of a node. A metrics scraper
 in a pod (metrics-server) needs `firewall.kubeletFromPods = true`.
@@ -103,8 +112,8 @@ D78), and a source outside the cluster must pass both:
 | Source ranges on every Service front | LoadBalancer addresses and NodePorts | the source in the Service's `loadBalancerSourceRanges` |
 
 "Outside" is Cilium's `world`: every address that is no member, no pod of
-this cluster and no ClusterMesh peer. That includes a fabric member that
-is not in the cluster and a host of a router zone with `fabric = true`.
+this cluster and no ClusterMesh peer. That includes a machine of the
+tailnet that is not in the cluster.
 Members and pods are never judged by either gate: pods reach each other,
 the nodes reach every pod, a pod's own connections get their replies, and
 the cluster reaches its own Services. Both gates hold on every link, also
@@ -126,9 +135,7 @@ LoadBalancer only, so the admission policies `clan-service-sources`:
 
 - refuse type NodePort and `externalIPs` (they would answer every source);
 - give a LoadBalancer Service without ranges the default: the pod CIDRs;
-- refuse a range outside the members, the pods, the networks of a
-  router's `fabric = true` zones on the cluster's fabric (derived from
-  the router's fabric origin, nothing to copy) and
+- refuse a range outside the members, the pods and
   `serviceSources.allowed`.
 
 To let a source in, list it in `serviceSources.allowed` (cluster-wide,
@@ -176,11 +183,11 @@ joins later changes nothing (members and pods are never judged by
 ranges). A chart that creates a NodePort Service needs type LoadBalancer.
 Every LoadBalancer is stored with `externalTrafficPolicy: Local`. A
 Service that names no pool gets no address: there is no Node IPAM. A
-pool never gives out the first or last address of a CIDR. The fabric
-carries at most 1024 LoadBalancer routes per cluster and family, so a
-cluster's private pools together (its fabric pool included) hold at
+pool never gives out the first or last address of a CIDR. A BGP
+session takes at most 1024 LoadBalancer routes per cluster and family, so
+a cluster's private pools together (`<cluster>-fabric` included) hold at
 most 1024 addresses per family, and its public pools together at most
-1024 too (eval error otherwise; the default fabric blocks are a /24 and
+1024 too (eval error otherwise; the default private blocks are a /24 and
 a /120, DP-F5).
 
 ### Services for the people of the tailnet
@@ -209,8 +216,8 @@ spec:
 - One replica: the address follows the pod. Two on different nodes: another
   node takes the address when one is gone.
 
-The ClusterMesh API Service is type LoadBalancer with source ranges: the members of every cluster on the same fabric and
-their pod CIDRs. The mesh checks read `kvstoremesh-dbg status` in every
+The ClusterMesh API Service is type LoadBalancer with source ranges: the members of every cluster of its mesh group and
+their pod CIDRs. No two clusters are linked today (D300). The mesh checks read `kvstoremesh-dbg status` in every
 `clustermesh-apiserver` replica and `cilium clustermesh status` (DP-K8).
 Only `kube-system/clustermesh-apiserver` may request the internal mesh
 VIP (admission), and the CiliumNetworkPolicy `clan-clustermesh-apiserver`
@@ -222,15 +229,13 @@ CA (`kube-hubble-ca-<group>`); the UI has its own client certificate.
 
 ## Exports
 
-The service consumes the `node_transport` export of the routed-fabric
-instance named in `network.fabric` (schemaVersion 1, D58), or of the
-site named in `network.site` (schemaVersion 2), and publishes
+The service reads the clan's `headscale` instance named in
+`network.tailnet` and its `edge` entries, and publishes
 `kube_cluster` on every member machine. It carries only what a consumer
-reads (D84): name, resolved cilium id, pod and Service CIDRs, the fabric
-instance, selective peers and `maxConnectedClusters`, the internal mesh
-VIP peers dial, member node IPv4 addresses, pool facts, the Cilium ASN
-and the fabric blocks. Fleet-wide assertions (duplicate names, ids and
-Cilium ASNs, CIDR overlap on one fabric, a node in two clusters incl.
+reads (D84): name, resolved cilium id, pod and Service CIDRs,
+selective peers and `maxConnectedClusters`, the internal mesh VIP peers
+dial, pool facts, the Cilium ASN and the private blocks. Fleet-wide assertions (duplicate names, ids and
+Cilium ASNs, CIDR overlap on one tailnet, a node in two clusters incl.
 cross-distro, selective peers) are computed from these exports as
 `clan.checks` by the shared lib's fleet-checks module.
 
@@ -254,7 +259,8 @@ on loopback only (`127.0.0.1` and `::1`, D76):
   `kubectl logs` and `exec` ride, dials every server's node address on the
   port of the agent's join URL: with `9345` it reaches the real
   supervisor, which the firewall opens to members.
-- Backends are every server member's node addresses with TLS `/readyz`
+- Backends are every server's tailnet addresses, found by tag when the
+  node runs, with TLS `/readyz`
   healthchecks (`check check-ssl` — the check connects with TLS, the data path
   stays raw end-to-end TCP). Every server line pins its source to this
   node's address (`source`). The check verifies the serving chain against the
@@ -264,8 +270,8 @@ on loopback only (`127.0.0.1` and `::1`, D76):
 - The supervisor backend's check probes the real API port (`check port 6443`)
   as the anti-deadlock signal: a joining server's supervisor is L4-up but
   cannot serve joins until its local apiserver is ready.
-- Loopback always exists, so haproxy starts before the fabric is up; a
-  backend is DOWN until the fabric holds the node's address, then UP.
+- Loopback always exists, so haproxy starts before the tailnet is up; a
+  backend is DOWN until the tailnet has the node's address, then UP.
 - The checks also verify that the certificate names the kubeapi FQDN
   (`verifyhost`).
 - A read-only stats page on loopback (`127.0.0.1:8404`, `[::1]:8404`), with
@@ -326,7 +332,7 @@ Cilium LB-IPAM pools.
 ## Options
 
 Most cluster-wide settings live in `lib/kube-cluster` (`cluster-interface.nix`
-and `node-interface.nix`): `cilium`, `pools`, `fabric`, `mesh`,
+and `node-interface.nix`): `cilium`, `pools`, `mesh`,
 `serviceSources.allowed` (the extra source ranges a LoadBalancer
 Service may name; a NodePort is always refused), `coredns.rewrites`, and
 the `packages.*` airgap escape hatches. The rke2 service adds:
@@ -414,8 +420,8 @@ binary and its core images always come from one package.
 
 ## Tests
 
-Every suite runs on `routed-fabric` with Cilium native routing (D72
-removed tunnel mode and `wireguard-mesh`). All are registered as
+Every suite runs on the clan's tailnet with Cilium's native routing.
+All are registered as
 `clanTests` and exposed under `legacyPackages.x86_64-linux.vmTests`. Their
 bodies are shared with k3s in `lib/kube-cluster/tests/vm/`; the files in
 `tests/vm/` pass `distro = "rke2"`. Run them on the remote builder (see
@@ -423,16 +429,14 @@ bodies are shared with k3s in `lib/kube-cluster/tests/vm/`; the files in
 
 ```bash
 vm-test rke2-single --remote --quiet
-vm-test rke2-join --remote --quiet
-vm-test rke2-hostile --remote --quiet
-vm-test rke2-ha --remote --quiet
 vm-test rke2-decider --remote --quiet
-vm-test rke2-data-plane --remote --quiet
+vm-test rke2-tailnet-ha --remote --quiet
+vm-test rke2-tailnet-hostile --remote --quiet
+vm-test rke2-tailnet-entry-node --remote --quiet
 ```
 
-`vm-test --list` prints every suite; the rke2 ones beyond these are
-`rke2-edge`, `rke2-cilium-upgrade` and
-`rke2-clustermesh-selective`.
+`vm-test --list` prints every suite, and `specs/testing.md` says what each
+proves. No suite runs `profile = "cis"` today.
 
 - `rke2-single` — one server: PKI sync, haproxy LB, admin kubeconfig through
   the LB, certificate lifetimes and random serials, a changed bundle
@@ -440,36 +444,13 @@ vm-test rke2-data-plane --remote --quiet
   while the server restarts on its live CAs, Cilium health, ClusterIP round-trip, clan CoreDNS (default
   cluster.local lookup + rewrite via direct pod-IP queries + a negative),
   a workload pod, and an etcd write/read smoke.
-- `rke2-join` — one server + one agent on a dual-stack netif underlay,
-  with two machine classes. The agent joins
-  through its LOCAL haproxy (loopback fronts), both nodes Ready with mesh
-  InternalIPs, Cilium healthy on both; the agent holds no server token;
-  netif renders the underlay, pods reach each other across the fabric
-  adjacency, a netif reapply changes nothing, and the agent reboots.
-  It runs with `profile = "cis"`: the profile is in force (the runtime
-  flag, etcd's user, the API server's files, the profile's
-  NetworkPolicies), and Pod Security, pods across nodes, cluster DNS,
-  kube-system and the audit log work under it.
-- `rke2-hostile` — hostile actors: an outsider on the node LAN, a fabric
-  leaf outside the cluster (`access = "client"`), a `member` leaf, an
-  outsider on a Cilium device LAN, a scraper, a pod and a local user;
-  the `admin` leaf is the control
-  attack the cluster (scans, forced routes, BGP hijacks, the kubelet,
-  etcd, the supervisor, secrets on disk). Every verdict prints
-  `HOSTILE SAFE|GAP` with a positive control; any gap or failed control
-  fails the suite (`RKE2_HOSTILE_OK`).
-- `rke2-ha` — three servers. All backends UP on every node's haproxy, 3 etcd
-  members, then one manager crashes: the survivors' healthchecks mark it
-  DOWN, the API keeps answering through the local LB, fresh etcd writes
-  succeed with 2/3 quorum, pods still schedule, and the manager returns.
-- `rke2-decider` — the same three servers: the state beacon and the init
+- `rke2-tailnet-ha`, `rke2-tailnet-hostile`, `rke2-tailnet-entry-node` —
+  the same bodies as the k3s suites of that name.
+- `rke2-decider` — three servers: the state beacon and the init
   decider (every member answers `data`, also with its server stopped; the
   decider refuses, waits for silent members, founds on `empty` or the
   found marker), then a real wipe of the init server that refuses and
   rejoins with the first cluster's data.
-- `rke2-data-plane` — same data-plane suite as `k3s-data-plane`, on a netif underlay (bundle
-  oneshot, pool allocation, no address without a pool, ETP-Local
-  candidate restriction, firewall positive/negative), hermetic.
 
 ## Modes
 

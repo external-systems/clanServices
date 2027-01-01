@@ -13,34 +13,21 @@
   ofMachine = exports: machineName: clanLib.selectExports (scope: scope.machineName == machineName) exports;
 
   # The first tier that holds a shared network decides.
-  tiers = ["site" "fabric" "vpn"];
+  tiers = ["lan" "vpn"];
 
   # The networks a machine is in. One instance is one network.
   networksOf = exports: machineName:
     lib.concatLists (lib.mapAttrsToList (key: value: let
       name = (clanLib.parseScope key).instanceName;
       transport = value.node_transport or {};
-      site = transport.site or null;
-      cloud = site != null && site.kind == "hcloud";
       vpn = value.private_network or {};
     in
       lib.optional (known [(transport.ipv4 or null) (transport.ipv6 or null)] != []) {
         inherit name;
-        inherit (transport) ipv4;
-        # a cloud site's IPv6 address is the public one
-        ipv6 =
-          if cloud
-          then null
-          else transport.ipv6;
+        inherit (transport) ipv4 ipv6;
         hostname = null;
-        kind =
-          if site == null
-          then "fabric"
-          else "site";
-        interfaces =
-          if site == null
-          then builtins.attrNames (transport.interfaces or {})
-          else lib.optional (transport.directRoutingDevice != "") transport.directRoutingDevice;
+        kind = "lan";
+        interfaces = lib.optional (transport.directRoutingDevice != "") transport.directRoutingDevice;
       }
       ++ lib.optional ((vpn.interface or "") != "") {
         inherit name;
@@ -88,7 +75,7 @@
       if network != null && missing != []
       then "names the network '${network}', which ${quoted missing} is not in"
       else if found == []
-      then "shares no private network with '${from}', so it has no address this one can dial: put both in a `site` or in one VPN, or set its `address`"
+      then "shares no private network with '${from}', so it has no address this one can dial: put both in one VPN (the clan's tailnet: `headscale`), or set its `address`"
       else if builtins.length names > 1
       then "shares the networks ${quoted names} with '${from}': name one in its `network`"
       else if address == null
@@ -132,7 +119,7 @@
         to = machineName;
         inherit (e) network;
       };
-      sources = known [met.own.ipv4 met.own.ipv6] ++ lib.optionals (met.own.kind == "site" && met.own.ipv6 != null) (otherSenders exports other);
+      sources = known [met.own.ipv4 met.own.ipv6] ++ lib.optionals (met.own.kind == "lan" && met.own.ipv6 != null) (otherSenders exports other);
       # `address` says where to dial and not over what
       anywhere = lib.concatMap (n: known [n.ipv4 n.ipv6]) (networksOf exports other);
     in

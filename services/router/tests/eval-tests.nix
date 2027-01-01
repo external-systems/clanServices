@@ -288,39 +288,6 @@ in {
       inside = ["enp2s0"];
     };
   };
-  # G32, SPEC.md D77 (round 73): the static networks of the fabric
-  # zones are the machine's fabric origin; no fabric zone, no export
-  test_fabricOrigin = {
-    expr = let
-      origins = inventory:
-        map (value: value.fabric_origin.prefixes) (
-          builtins.filter (value: (value.fabric_origin or null) != null) (
-            builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "router") (mkEvaled inventory).config.exports)
-          )
-        );
-    in {
-      withZone = origins (lib.recursiveUpdate baseInventory {
-        instances.edge.roles.router.machines.router.settings.zones.home.fabric = true;
-      });
-      without = origins baseInventory;
-    };
-    expected = {
-      withZone = [["192.168.10.0/24" "fd00:10:1::/64"]];
-      without = [];
-    };
-  };
-  test_export = {
-    expr = let
-      evaled = mkEvaled baseInventory;
-    in
-      map (value: {inherit (value.router) wanZone zones;}) (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "router") evaled.config.exports));
-    expected = [
-      {
-        wanZone = "wan";
-        zones = ["home" "mgmt" "servers"];
-      }
-    ];
-  };
   # D73 (specs/gateway.md H3): a zone's hosts reach a fabric through
   # this machine only with `fabric = true`; routed-fabric's guard reads
   # the fact
@@ -451,7 +418,7 @@ in {
       clean = true;
     };
   };
-  # G31 (specs/routed-fabric.md f point 2): no boot marker and no `systemd-run`; a
+  # G31 (the old routed-fabric spec, in git, f point 2): no boot marker and no `systemd-run`; a
   # static timer runs the hook once after the boot window
   test_hookRecheckTimer = {
     expr = {
@@ -499,7 +466,7 @@ in {
     };
   };
   # G10: a router without a resolver address renders no CoreDNS
-  # G29 (specs/routed-fabric.md a): one value renders both firewalls. For every
+  # G29 (the old routed-fabric spec, in git, a): one value renders both firewalls. For every
   # router link the NixOS firewall opens exactly the offered ports, and
   # the router's table accepts each of them on that link (DNS on the
   # zone's address, every other port by an `offered on` rule).
@@ -653,7 +620,7 @@ in {
       table = true;
     };
   };
-  # G29 (specs/routed-fabric.md e): ICMP by type; an echo flood meets its rate ahead
+  # G29 (the old routed-fabric spec, in git, e): ICMP by type; an echo flood meets its rate ahead
   # of the connection tracking; no redirects (the netif baseline, N47).
   test_icmpAndRedirects = let
     at = needle: lib.stringLength (builtins.head (lib.splitString needle table));

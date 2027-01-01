@@ -12,7 +12,7 @@
   baseConfig = {
     inherit domain;
     network = {
-      fabric = "fleet";
+      tailnet = "net";
       podCIDRv4 = null;
       podCIDRv6 = null;
       serviceCIDRv4 = null;
@@ -42,36 +42,11 @@
 
   baseSettings = evalSettings {};
 
-  # Native transport device facts: EVERY datapath interface, smallest
-  # interface MTU (D58 — the derived profile MTU).
+  # The tailnet's link as the service passes it (D58: the derived MTU).
   transportFacts = {
-    interfaces = [
-      "wg-fleet-1"
-      "wg-fleet-2"
-    ];
-    directRoutingDevice = "wg-fleet-1";
-    mtu = 1404;
-  };
-
-  # The same facts via the generic resolver (profile validation, D58).
-  nativeProfile = kube.transport.resolve {
-    instanceName = "test";
-    machineName = "node-1";
-    transport = {
-      schemaVersion = 1;
-      ipv4 = "10.0.0.1";
-      ipv6 = "fd00::1";
-      endpoint = null;
-      interfaces = {
-        "wg-fleet-1" = {
-          mtu = 1404;
-        };
-        "wg-fleet-2" = {
-          mtu = 1420;
-        };
-      };
-      directRoutingDevice = "wg-fleet-1";
-    };
+    interfaces = ["tailscale0"];
+    directRoutingDevice = "tailscale0";
+    mtu = 1360;
   };
 
   instanceName = "test";
@@ -96,22 +71,10 @@
   # --- Bundle rendering (D26/D40) --------------------------------------
 
   ciliumVersions = import (inputs.org-pkgs + "/pkgs/cilium/versions.nix");
-  baseManifest = inputs.org-pkgs + "/manifests/cilium/${ciliumVersions.chartVersion}.yaml";
+  # the release the service renders: the native profile (D131)
+  baseManifest = (inputs.org-pkgs.lib.cilium.profiles.native.release ciliumVersions.chartVersion).manifest;
 
   corednsVersions = import (inputs.org-pkgs + "/pkgs/coredns/versions.nix");
-
-  members = [
-    {
-      machineName = "node-1";
-      ipv4 = "10.0.0.1";
-      ipv6 = "fd00::1";
-    }
-    {
-      machineName = "node-2";
-      ipv4 = "10.0.0.2";
-      ipv6 = "fd00::2";
-    }
-  ];
 
   # ClusterMesh members (placement selection needs role + settings).
   meshMembers = [
@@ -170,10 +133,8 @@
     # The same data-plane resolution seam the distro services use
     # (D9/D10/D19/D49).
     dp = kube.resolveDataPlane {
-      inherit settings instanceName members;
+      inherit settings instanceName;
       ciliumId = 1;
-      # every node's Cilium dials its fabric node ASN
-      hostAsns = lib.genAttrs (map (m: m.machineName) members) (_: 4238856295);
     };
   in
     kube.render.mkBundle ({
@@ -199,11 +160,18 @@
           inherit settings;
           extraPools = lib.optionalAttrs (dp.fabricPool != null) {${dp.fabricPool.name} = dp.fabricPool;};
         };
-        podIPCidr = "10.1.0.0/16,fd10:1::/56";
         clusterDNS = "10.2.0.10";
         coreDNSImage = "${corednsVersions.repo}:${corednsVersions.tag}@${corednsVersions.digest}";
         k8sServiceHost = "kubeapi-test.example.org";
-        bgp = dp.bgpBundle;
+        bgp = {
+          inherit (dp) asns;
+          # the public pools only: an entry asks for them (`edge`)
+          sharedBgpPoolNames = builtins.attrNames (lib.filterAttrs (_: pool: pool.public) settings.pools);
+          nodeAsn =
+            if lib.any (pool: pool.public) (builtins.attrValues settings.pools)
+            then 4209999001
+            else null;
+        };
         mesh = mkTestMesh {inherit settings;};
         # DP-K12: the admission policies render always
         serviceSources = {
@@ -298,11 +266,9 @@
 
   # Hand-built kube_cluster exports for the fleet checks (the applied
   # exports tree shape: scope string -> { kube_cluster = { ... }; }).
-  # schemaVersion 1 shape (D58/D60): the mesh group is the fabric.
   mkKubeExport = {
     name,
     ciliumId,
-    fabricInstance ? "fleet",
     meshPeers ? null,
     maxConnectedClusters ? 255,
     exposure ? {vip4 = "172.16.${toString ciliumId}.79";},
@@ -319,7 +285,6 @@
         serviceCIDRv4
         serviceCIDRv6
         ;
-      fabric = fabricInstance;
     };
     mesh = {
       peers = meshPeers;
@@ -348,6 +313,12 @@
       serviceCIDRv4 = "10.4.0.0/16";
       serviceCIDRv6 = "fd10:4::/112";
     };
+  };
+
+  # The same two clusters on machines of their own: nothing to report.
+  fleetExportsTwoClusters = {
+    "rke2:prod:server:alpha" = fleetExportsOverlap."rke2:prod:server:alpha";
+    "k3s:prod2:server:beta" = fleetExportsOverlap."k3s:prod2:server:alpha";
   };
 
   fleetExportsIdCollision = {
@@ -397,28 +368,6 @@
     };
   };
 
-  # Same overlap but DIFFERENT mesh groups → allowed.
-  fleetExportsCidrSeparateGroups = {
-    "rke2:prod:server:alpha".kube_cluster = mkKubeExport {
-      name = "prod";
-      ciliumId = 1;
-    };
-    "k3s:staging:server:beta".kube_cluster = mkKubeExport {
-      name = "staging";
-      ciliumId = 2;
-      fabricInstance = "other";
-      podCIDRv4 = "10.1.128.0/17";
-      podCIDRv6 = "fd10:3::/56";
-      serviceCIDRv4 = "10.4.0.0/16";
-      serviceCIDRv6 = "fd10:4::/112";
-    };
-  };
-
-  # Same group, different transport instances → rejected.
-
-  fleetChecksPass = kube.mkFleetChecks clanLib fleetExportsSeparateGroupsPass;
-  fleetExportsSeparateGroupsPass = fleetExportsCidrSeparateGroups;
-
   # --- BGP / fabric fixtures (D9/D10/D19/D49/D55) --------------------------
 
   # BGP ASN collision via the export facts (phase-5 schema).
@@ -460,28 +409,13 @@
       builtins.deepSeq (mkTestMesh {settings = evalSettings {mesh = extraMesh;};}) true
     )).success;
 
-  transportThrows = transport:
-    !(builtins.tryEval (
-      builtins.deepSeq (kube.transport.resolve {
-        inherit instanceName;
-        machineName = "node-1";
-        inherit transport;
-      })
-      true
-    )).success;
-
   ciliumThrows = helmValues:
     !(builtins.tryEval (
       builtins.deepSeq (mkCilium {
         settings = evalSettings {
           cilium.helmValues = helmValues;
         };
-        transportFacts = {
-          interfaces = ["wg-fleet-1"];
-          directRoutingDevice = "wg-fleet-1";
-          mtu = 1404;
-        };
-        inherit instanceName;
+        inherit instanceName transportFacts;
         k8sServiceHost = "kubeapi-test.example.org";
       })
       true
@@ -853,21 +787,21 @@ in {
   test_privatePool = let
     poolsOf = id: extra:
       (kube.resolveDataPlane {
-        inherit instanceName members;
+        inherit instanceName;
         ciliumId = id;
         settings = evalSettings (lib.recursiveUpdate {privatePool.enable = true;} extra);
       })
       .effectivePools;
     failedOf = id: extra:
       map (a: a.message) (lib.filter (a: !a.assertion) (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
+        inherit instanceName;
         ciliumId = id;
         settings = evalSettings (lib.recursiveUpdate {privatePool.enable = true;} extra);
         reservedCidrs = ["10.${toString (2 * id - 1)}.0.0/16" "10.${toString (2 * id)}.0.0/16"];
       }));
     fails = id: extra: part: lib.any (lib.hasInfix part) (failedOf id extra);
     off = kube.resolveDataPlane {
-      inherit instanceName members;
+      inherit instanceName;
       ciliumId = 1;
       settings = baseSettings;
     };
@@ -881,7 +815,7 @@ in {
       onBgp =
         lib.elem "private"
         (kube.resolveDataPlane {
-          inherit instanceName members;
+          inherit instanceName;
           ciliumId = 1;
           settings = evalSettings {privatePool.enable = true;};
         })
@@ -1223,8 +1157,8 @@ in {
     };
     expected = {
       keys = ["MTU" "cluster" "clustermesh" "devices" "ipv4NativeRoutingCIDR" "ipv6NativeRoutingCIDR" "k8sServiceHost" "k8sServicePort" "nodePort" "operator"];
-      MTU = 1404;
-      devices = "wg-fleet-1 wg-fleet-2";
+      MTU = 1360;
+      devices = "tailscale0";
       name = "test";
       id = 1;
     };
@@ -1368,24 +1302,10 @@ in {
       cluster-id = "1";
       routing-mode = "native";
       auto-direct-node-routes = "false";
-      direct-routing-device = "wg-fleet-1";
+      direct-routing-device = "tailscale0";
       install-iptables-rules = "true";
       envHost = "kubeapi-test.example.org";
       envPort = "6443";
-    };
-  };
-
-  # The dual-stack pod CIDRs land in the default CiliumPodIPPool.
-  test_bundlePodIPPool = {
-    expr = let
-      p = findObj "CiliumPodIPPool" "default";
-    in {
-      v4 = p.spec.ipv4.cidrs;
-      v6 = p.spec.ipv6.cidrs;
-    };
-    expected = {
-      v4 = ["10.1.0.0/16"];
-      v6 = ["fd10:1::/56"];
     };
   };
 
@@ -1626,7 +1546,7 @@ in {
   # removed deliveries, floating coverage.
   test_poolOverlapAssertion = {
     expr = failedAssertion (kube.assertions.mkPoolAssertions {
-      inherit instanceName members;
+      inherit instanceName;
       ciliumId = 1;
       settings = evalSettings {
         pools.one = {
@@ -1647,7 +1567,7 @@ in {
   test_poolHoldsNodeAddress = let
     with' = blocks:
       failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
+        inherit instanceName;
         ciliumId = 1;
         nodeAddresses = ["10.0.0.1/32" "fd00::1/128" "192.168.1.2/32"];
         settings = evalSettings {
@@ -1680,10 +1600,10 @@ in {
   test_poolRouteBudget = let
     with' = pools:
       failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
+        inherit instanceName;
         ciliumId = 1;
         settings = evalSettings {inherit pools;};
-      }) "LoadBalancer routes per cluster and family";
+      }) "every address in use is one route";
     bgp = blocks: {
       inherit blocks;
       delivery = "shared-bgp";
@@ -1704,7 +1624,6 @@ in {
           ciliumId = 3;
           settings = evalSettings {};
         }).v6;
-      inherit ((import ../frr.nix {inherit lib;})) routeLimit;
     };
     expected = {
       defaults = false;
@@ -1714,7 +1633,6 @@ in {
       publicBig = true;
       publicFits = false;
       fabricBlock = "fd11:3::/120";
-      routeLimit = 2112;
     };
   };
 
@@ -1730,7 +1648,7 @@ in {
             inherit delivery;
           };
         }).pools
-        true)).success) ["node-fate-bound" "external-class" "floating" "shared-bgp"];
+        true)).success) ["node-bgp" "external-class" "floating" "shared-bgp"];
     expected = [false false false true];
   };
 
@@ -1738,7 +1656,7 @@ in {
   # machine's name.
   test_poolNameCollisionAssertion = {
     expr = lib.filter (item: !item.assertion) (kube.assertions.mkPoolAssertions {
-      inherit instanceName members;
+      inherit instanceName;
       ciliumId = 1;
       settings = evalSettings {
         pools.node-1 = {
@@ -1767,7 +1685,8 @@ in {
   test_missingClusterInitAssertion = {
     expr = let
       assertions = kube.assertions.mkClusterAssertions {
-        inherit instanceName transportFacts;
+        inherit instanceName;
+        memberFacts.alpha = {};
         settings = baseSettings;
         roleMembers = [
           {
@@ -1784,33 +1703,14 @@ in {
     expected = true;
   };
 
-  # D76: a member without a node_transport export is named.
-  test_missingFabricExportAssertion = {
+  # A member that is no client of the tailnet is named.
+  test_missingClientAssertion = {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
       inherit instanceName;
       settings = baseSettings;
-      transportFacts = {};
+      memberFacts = {};
       roleMembers = oneServer;
-    }) "no node_transport export from network.fabric";
-    expected = true;
-  };
-
-  test_uniqueAddressesAssertion = {
-    expr = failedAssertion (kube.assertions.mkClusterAssertions {
-      inherit instanceName;
-      settings = baseSettings;
-      transportFacts = {
-        alpha = {
-          ipv4 = "10.0.0.1";
-          ipv6 = "fd00::1";
-        };
-        beta = {
-          ipv4 = "10.0.0.1";
-          ipv6 = "fd00::2";
-        };
-      };
-      roleMembers = parityMembers;
-    }) "unique IPv4";
+    }) "are no client of network.tailnet";
     expected = true;
   };
 
@@ -2017,22 +1917,6 @@ in {
     expr = let
       cfg = kube.render.mkHaproxyConfig {
         inherit instanceName;
-        nodeIPv4 = "192.168.77.1";
-        nodeIPv6 = "fd00:77::1";
-        backends = [
-          {
-            name = "alpha";
-            ipv4 = "192.168.77.1";
-            ipv6 = "fd00:77::1";
-            backup = false;
-          }
-          {
-            name = "beta";
-            ipv4 = "192.168.77.2";
-            ipv6 = "fd00:77::2";
-            backup = true;
-          }
-        ];
         lbKubeapiPort = 7443;
         caCrtPath = "/run/secrets/shared/kube-haproxy-test/kubeapi-ca.crt";
         clientPemPath = "/run/secrets/shared/kube-haproxy-test/kubeapi-client.pem";
@@ -2042,18 +1926,13 @@ in {
       # D76: the fronts bind loopback only
       bindsKubeapiLb = lib.hasInfix "bind 127.0.0.1:7443" cfg && lib.hasInfix "bind [::1]:7443" cfg;
       bindsSupervisorLb = lib.hasInfix "bind 127.0.0.1:8443" cfg && lib.hasInfix "bind [::1]:8443" cfg;
-      noNodeAddressBind = !(lib.hasInfix "bind 192.168.77.1" cfg) && !(lib.hasInfix "bind [fd00:77::1]" cfg);
-      # every connection to a server leaves with this node's address
-      sourcePinned = lib.hasInfix "server alpha-4 192.168.77.1:6443 source 192.168.77.1\n" cfg && lib.hasInfix "server alpha-6 [fd00:77::1]:6443 source [fd00:77::1]\n" cfg;
+      # the servers are found at run time (tailnet-node.py)
+      markers = map (name: lib.hasInfix "\n@SERVERS_${name}@" cfg) ["api" "supervisor"];
       # K15: the read-only stats page is on loopback, with no password
       bindsStats = lib.hasInfix "bind 127.0.0.1:8404" cfg && lib.hasInfix "bind [::1]:8404" cfg;
-      statsNotOnNodeAddress = !(lib.hasInfix "bind [fd00:77::1]:8404" cfg);
       noStatsPassword = !(lib.hasInfix "userlist" cfg) && !(lib.hasInfix "stats admin" cfg);
       # K15: the health check names the kubeapi FQDN, on both backends
       verifyhost = builtins.length (lib.splitString "verify required verifyhost kubeapi-test.example.org ca-file" cfg) == 3;
-      backupFlag = lib.hasInfix "server beta-4 192.168.77.2:6443 source 192.168.77.1 backup" cfg;
-      noBackupOnSelf = !(lib.hasInfix "server alpha-4 192.168.77.1:6443 source 192.168.77.1 backup" cfg);
-      supervisorTargets9345 = lib.hasInfix "server beta-6 [fd00:77::2]:9345 source [fd00:77::1] backup" cfg;
       checkSslDataStaysRaw = lib.hasInfix "default-server check check-ssl verify required" cfg;
       supervisorChecksRealApiPort = lib.hasInfix "default-server check check-ssl port 6443" cfg;
       sni = lib.hasInfix "sni str(kubeapi-test.example.org)" cfg;
@@ -2061,15 +1940,10 @@ in {
     expected = {
       bindsKubeapiLb = true;
       bindsSupervisorLb = true;
-      noNodeAddressBind = true;
-      sourcePinned = true;
+      markers = [true true];
       bindsStats = true;
-      statsNotOnNodeAddress = true;
       noStatsPassword = true;
       verifyhost = true;
-      backupFlag = true;
-      noBackupOnSelf = true;
-      supervisorTargets9345 = true;
       checkSslDataStaysRaw = true;
       supervisorChecksRealApiPort = true;
       sni = true;
@@ -2222,7 +2096,7 @@ in {
   # Explicit ids above 127 require explicit v4 CIDRs (§6.2).
   test_idAbove127RequiresCidrs = {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
-      transportFacts = {};
+      memberFacts = {};
       inherit instanceName;
       settings = evalSettings {cilium.id = 200;};
       roleMembers = oneServer;
@@ -2232,7 +2106,7 @@ in {
 
   test_idAbove127WithCidrsAccepted = {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
-      transportFacts = {};
+      memberFacts = {};
       inherit instanceName;
       settings = evalSettings {
         cilium.id = 200;
@@ -2250,7 +2124,7 @@ in {
       (
         settings:
           failedAssertion (kube.assertions.mkClusterAssertions {
-            transportFacts = {};
+            memberFacts = {};
             inherit instanceName settings;
             roleMembers = oneServer;
             resolvedCidrs = kube.render.resolveCidrs {
@@ -2352,7 +2226,7 @@ in {
   # All members must resolve the same id — per-member pin drift rejected.
   test_memberIdDriftRejected = {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
-      transportFacts = {};
+      memberFacts = {};
       inherit instanceName;
       settings = baseSettings;
       roleMembers = [
@@ -2373,7 +2247,7 @@ in {
 
   test_topologyEmptyRejected = {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
-      transportFacts = {};
+      memberFacts = {};
       inherit instanceName;
       settings = baseSettings;
       roleMembers = [
@@ -2392,7 +2266,7 @@ in {
 
   test_topologyNullAndOverrideAccepted = {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
-      transportFacts = {};
+      memberFacts = {};
       inherit instanceName;
       settings = baseSettings;
       roleMembers = [
@@ -2415,7 +2289,7 @@ in {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
       inherit instanceName;
       settings = baseSettings;
-      transportFacts = {
+      memberFacts = {
         alpha = {
           ipv4 = "10.42.0.1";
           ipv6 = "fd10:42::1";
@@ -2427,7 +2301,7 @@ in {
           role = "server";
           settings = {
             clusterInit = true;
-            network.fabric = "fleet";
+            network.tailnet = "net";
           };
         }
         {
@@ -2435,11 +2309,11 @@ in {
           role = "agent";
           settings = {
             clusterInit = false;
-            network.fabric = "fleet";
+            network.tailnet = "net";
           };
         }
       ];
-    }) "no node_transport export from network.fabric";
+    }) "are no client of network.tailnet";
     expected = true;
   };
 
@@ -2447,15 +2321,9 @@ in {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
       inherit instanceName;
       settings = baseSettings;
-      transportFacts = {
-        alpha = {
-          ipv4 = "10.42.0.1";
-          ipv6 = "fd10:42::1";
-        };
-        beta = {
-          ipv4 = "10.42.0.2";
-          ipv6 = "fd10:42::2";
-        };
+      memberFacts = {
+        alpha = {};
+        beta = {};
       };
       roleMembers = [
         {
@@ -2463,7 +2331,7 @@ in {
           role = "server";
           settings = {
             clusterInit = true;
-            network.fabric = "fleet";
+            network.tailnet = "net";
           };
         }
         {
@@ -2471,11 +2339,11 @@ in {
           role = "agent";
           settings = {
             clusterInit = false;
-            network.fabric = "fleet";
+            network.tailnet = "net";
           };
         }
       ];
-    }) "no node_transport export from network.fabric";
+    }) "are no client of network.tailnet";
     expected = false;
   };
 
@@ -2485,7 +2353,7 @@ in {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
       inherit instanceName;
       settings = baseSettings;
-      transportFacts = {};
+      memberFacts = {};
       roleMembers = parityMembers;
       roleSettings = [
         {
@@ -2508,7 +2376,7 @@ in {
       assertions = kube.assertions.mkClusterAssertions {
         inherit instanceName;
         settings = baseSettings;
-        transportFacts = {};
+        memberFacts = {};
         roleMembers = parityMembers;
         roleSettings = [
           {
@@ -2541,7 +2409,7 @@ in {
     expr = failedAssertion (kube.assertions.mkClusterAssertions {
       inherit instanceName;
       settings = baseSettings;
-      transportFacts = {};
+      memberFacts = {};
       roleMembers = parityMembers;
       roleSettings = [
         {
@@ -2560,9 +2428,9 @@ in {
   # --- fleet checks (§6.2, D16/D33) ----------------------------------------
 
   test_fleetChecksCleanTreePasses = {
-    expr = lib.mapAttrs (_: c: c.assertion) fleetChecksPass;
+    expr = lib.mapAttrs (_: c: c.assertion) (kube.mkFleetChecks clanLib fleetExportsTwoClusters);
     expected = {
-      edge-entry-one-owner = true;
+      edge-public-pool-one-owner = true;
       edge-entry-public-pool = true;
       fleet-schema-versions = true;
       kube-cluster-meshed-cidr-overlap = true;
@@ -2570,7 +2438,6 @@ in {
       kube-cluster-mesh-peers = true;
       kube-cluster-mesh-vip-collisions = true;
       kube-cluster-node-in-two-clusters = true;
-      kube-cluster-one-cluster-per-site = true;
       kube-cluster-private-pool-overlap = true;
       kube-cluster-unique-bgp-asns = true;
       kube-cluster-unique-cilium-ids = true;
@@ -2581,39 +2448,32 @@ in {
   # DP-E1, DP-E2: a fleet whose machines carry exports of two schema
   # versions does not evaluate; an entry address has one owner.
   test_fleetCheckSchemaAndEntries = let
+    cluster = name: version: block: {
+      schemaVersion = version;
+      inherit name;
+      pools.web = {
+        blocks = [block];
+        public = true;
+      };
+    };
     mixed = kube.mkFleetChecks clanLib {
-      "edge:a:border:b1".edge = {
-        schemaVersion = 1;
-        entries.web.addresses = ["203.0.113.0/28"];
-      };
-      "edge:b:border:b2".edge = {
-        schemaVersion = 2;
-        entries.other.addresses = ["203.0.113.8/29"];
-      };
-      "routed-fabric:mesh:leaf:b1".node_transport.schemaVersion = 1;
+      "k3s:a:server:b1".kube_cluster = cluster "a" 1 "203.0.113.0/28";
+      "k3s:b:server:b2".kube_cluster = cluster "b" 2 "203.0.113.8/29";
     };
     clean = kube.mkFleetChecks clanLib {
-      "edge:a:border:b1".edge = {
-        schemaVersion = 1;
-        entries.web.addresses = ["203.0.113.0/28"];
-      };
-      # the same instance on another border: one owner
-      "edge:a:border:b2".edge = {
-        schemaVersion = 1;
-        entries.web.addresses = ["203.0.113.0/28"];
-      };
+      "k3s:a:server:b1".kube_cluster = cluster "a" 1 "203.0.113.0/28";
+      # the same cluster on another machine: one owner
+      "k3s:a:server:b2".kube_cluster = cluster "a" 1 "203.0.113.0/28";
     };
   in {
     expr = {
       versions = mixed.fleet-schema-versions.assertion;
-      names = lib.hasInfix "edge:b:border:b2: edge has schema version 2" mixed.fleet-schema-versions.message;
-      owners = mixed.edge-entry-one-owner.assertion;
+      names = lib.hasInfix "k3s:b:server:b2: kube_cluster has schema version 2" mixed.fleet-schema-versions.message;
+      owners = mixed.edge-public-pool-one-owner.assertion;
       cleanVersions = clean.fleet-schema-versions.assertion;
-      cleanOwners = clean.edge-entry-one-owner.assertion;
+      cleanOwners = clean.edge-public-pool-one-owner.assertion;
       # R27: an export without a version is wrong, not skipped
-      unversioned = (kube.mkFleetChecks clanLib {"routed-fabric:mesh:leaf:b1".fabric_origin.prefixes = ["192.0.2.0/24"];}).fleet-schema-versions.assertion;
-      # fabric_origin carries its version
-      originVersion = (lib.evalModules {modules = [../../../services/routed-fabric/fabric-origin-interface.nix];}).config.schemaVersion;
+      unversioned = (kube.mkFleetChecks clanLib {"k3s:a:server:b1".kube_cluster.name = "a";}).fleet-schema-versions.assertion;
     };
     expected = {
       versions = false;
@@ -2622,7 +2482,6 @@ in {
       cleanVersions = true;
       cleanOwners = true;
       unversioned = false;
-      originVersion = 1;
     };
   };
 
@@ -2678,15 +2537,6 @@ in {
       assertion = false;
       namesInstances = true;
     };
-  };
-
-  # The same CIDR overlap in SEPARATE mesh groups is allowed (the trust
-  # domains never route into each other).
-  test_fleetCheckSeparateGroupsAllowOverlap = {
-    expr =
-      (kube.mkFleetChecks clanLib fleetExportsCidrSeparateGroups)
-      .kube-cluster-meshed-cidr-overlap.assertion;
-    expected = true;
   };
 
   # The bootstrap-apply oneshot (D40, revised G11): etc path, SSA apply,
@@ -2879,7 +2729,6 @@ in {
       ];
       serviceSelector."clan.lol/pool" = "test-fabric";
       delivery = "shared-bgp";
-      owner = null;
     };
   };
 
@@ -2911,128 +2760,35 @@ in {
     expected.ipv4 = "172.16.1.79";
   };
 
-  # Each node has one local session and selects common pod/shared routes;
-  # node-bgp advertisements are rendered only for their owner (D8/D49).
+  # D276: one BGP object set for every node, and only for public pools.
   test_bundleBgpResources = {
-    expr = let
-      cc1 = findObj "CiliumBGPClusterConfig" "test-node-1";
-      cc2 = findObj "CiliumBGPClusterConfig" "test-node-2";
-      pc = findObj "CiliumBGPPeerConfig" "test-node-1-frr";
-      adv = findObj "CiliumBGPAdvertisement" "test-node-1-service-vips";
-      podAdv = findObj "CiliumBGPAdvertisement" "test-node-1-pod-pools";
-      instance = builtins.head cc1.spec.bgpInstances;
-      peer = builtins.head instance.peers;
-    in {
-      cc1Selector = cc1.spec.nodeSelector.matchLabels;
-      cc2Present = cc2 != null;
-      inherit (instance) localASN;
-      inherit (peer) peerASN peerAddress;
-      noLocalPort = !(instance ? localPort);
-      timers = pc.spec.timers;
-      families = map (f: f.afi) pc.spec.families;
-      advertLabels = pc.spec.families;
-      advType = (builtins.head adv.spec.advertisements).advertisementType;
-      advAddresses = (builtins.head adv.spec.advertisements).service.addresses;
-      advSelector = (builtins.head adv.spec.advertisements).selector.matchExpressions;
-      advMatchedByPeer =
-        (builtins.head pc.spec.families).advertisements.matchLabels
-        == lib.intersectAttrs adv.metadata.labels (builtins.head pc.spec.families)
-          .advertisements.matchLabels;
-      advLabelValue = adv.metadata.labels."clan.lol/bgp-advertisement-node";
-      podAdvType = (builtins.head podAdv.spec.advertisements).advertisementType;
-      podAdvSelector = (builtins.head podAdv.spec.advertisements).selector.matchLabels;
-      advertisementNames = builtins.sort builtins.lessThan (
-        map (o: o.metadata.name) (builtins.filter (o: o.kind == "CiliumBGPAdvertisement") bundleObjects)
-      );
-      cmBgp = ciliumConfig."enable-bgp-control-plane";
-    };
-    expected = {
-      cc1Selector."kubernetes.io/hostname" = "node-1";
-      cc2Present = true;
-      localASN = 4250252234;
-      peerASN = 4238856295;
-      peerAddress = "::1";
-      noLocalPort = true;
-      timers = {
-        holdTimeSeconds = 9;
-        keepAliveTimeSeconds = 3;
-        connectRetryTimeSeconds = 5;
-      };
-      families = [
-        "ipv4"
-        "ipv6"
-      ];
-      advertLabels = [
-        {
-          afi = "ipv4";
-          safi = "unicast";
-          advertisements.matchLabels."clan.lol/bgp-advertisement-node" = "node-1";
-        }
-        {
-          afi = "ipv6";
-          safi = "unicast";
-          advertisements.matchLabels."clan.lol/bgp-advertisement-node" = "node-1";
-        }
-      ];
-      advType = "Service";
-      advAddresses = ["LoadBalancerIP"];
-      advSelector = [
-        {
-          key = "clan.lol/pool";
-          operator = "In";
-          values = ["test-fabric"];
-        }
-      ];
-      advMatchedByPeer = true;
-      advLabelValue = "node-1";
-      podAdvType = "CiliumPodIPPool";
-      podAdvSelector."clan.lol/cluster" = "test";
-      advertisementNames = [
-        "test-node-1-pod-pools"
-        "test-node-1-service-vips"
-        "test-node-2-pod-pools"
-        "test-node-2-service-vips"
-      ];
-      cmBgp = "true";
-    };
-  };
-
-  test_bundleBgpNodeBgpPoolSelector = {
     expr = let
       objects =
         builtins.fromJSON
         (mkTestBundle (evalSettings {
-          pools."pub-v4" = {
-            blocks = ["198.51.100.0/28"];
-            delivery = "node-bgp";
-            owner = "node-1";
+          pools.web = {
+            blocks = ["203.0.113.0/28"];
+            public = true;
           };
+          pools.inside.blocks = ["172.16.9.0/28"];
         })).json;
-      find = kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objects;
-      ownerAdv = find "CiliumBGPAdvertisement" "test-node-1-node-vips";
-      otherOwnerAdv = find "CiliumBGPAdvertisement" "test-node-2-node-vips";
-      sharedAdv = find "CiliumBGPAdvertisement" "test-node-1-service-vips";
+      of = list: lib.filter (o: lib.hasPrefix "CiliumBGP" o.kind) list;
+      find = kind: lib.findFirst (o: o.kind == kind) null objects;
+      peer = builtins.head (builtins.head (find "CiliumBGPClusterConfig").spec.bgpInstances).peers;
     in {
-      ownerPools = (builtins.head ownerAdv.spec.advertisements).selector.matchExpressions;
-      ownerOnly = otherOwnerAdv == null;
-      sharedPools = (builtins.head sharedAdv.spec.advertisements).selector.matchExpressions;
+      kinds = map (o: o.kind) (of objects);
+      inherit (peer) peerASN peerAddress;
+      announced = map (one: map (match: match.values) one.selector.matchExpressions) (find "CiliumBGPAdvertisement").spec.advertisements;
+      withoutPublicPool = of bundleObjects;
+      controlPlane = ciliumConfig."enable-bgp-control-plane";
     };
     expected = {
-      ownerPools = [
-        {
-          key = "clan.lol/pool";
-          operator = "In";
-          values = ["pub-v4"];
-        }
-      ];
-      ownerOnly = true;
-      sharedPools = [
-        {
-          key = "clan.lol/pool";
-          operator = "In";
-          values = ["test-fabric"];
-        }
-      ];
+      kinds = ["CiliumBGPAdvertisement" "CiliumBGPClusterConfig" "CiliumBGPPeerConfig"];
+      peerASN = 4209999001;
+      peerAddress = "::1";
+      announced = [[["web"]]];
+      withoutPublicPool = [];
+      controlPlane = "true";
     };
   };
 
@@ -3058,7 +2814,14 @@ in {
   # the fabric. The BGP resources are cilium.io/v2 (v2alpha1 is
   # deprecated); the pod pool has no v2 yet.
   test_noClusterIpAdvertisement = let
-    objects = builtins.fromJSON (mkTestBundle baseSettings).json;
+    objects =
+      builtins.fromJSON
+      (mkTestBundle (evalSettings {
+        pools.web = {
+          blocks = ["203.0.113.0/28"];
+          public = true;
+        };
+      })).json;
     adverts = builtins.filter (o: o.kind == "CiliumBGPAdvertisement") objects;
     option = builtins.tryEval (builtins.deepSeq (evalSettings {bgp.advertiseClusterIPs = true;}).bgp true);
     versionOf = kind: lib.unique (map (o: o.apiVersion) (builtins.filter (o: o.kind == kind) objects));
@@ -3067,13 +2830,11 @@ in {
       announcesClusterIp = lib.any (a: lib.any (adv: lib.elem "ClusterIP" (adv.service.addresses or [])) a.spec.advertisements) adverts;
       optionExists = option.success;
       bgp = map versionOf ["CiliumBGPAdvertisement" "CiliumBGPClusterConfig" "CiliumBGPPeerConfig" "CiliumLoadBalancerIPPool"];
-      podPool = versionOf "CiliumPodIPPool";
     };
     expected = {
       announcesClusterIp = false;
       optionExists = false;
       bgp = [["cilium.io/v2"] ["cilium.io/v2"] ["cilium.io/v2"] ["cilium.io/v2"]];
-      podPool = ["cilium.io/v2alpha1"];
     };
   };
 
@@ -3083,7 +2844,7 @@ in {
   test_fabricReservedOverlapAndSize = {
     expr = {
       overlap = failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
+        inherit instanceName;
         ciliumId = 1;
         reservedCidrs = ["10.1.0.0/16"];
         settings = evalSettings {
@@ -3091,7 +2852,7 @@ in {
         };
       }) "pod/service CIDRs";
       tooSmall = failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
+        inherit instanceName;
         ciliumId = 1;
         settings = evalSettings {
           fabric.ipv4Block = "172.16.1.0/26";
@@ -3099,7 +2860,7 @@ in {
       }) "at least 128 addresses";
       fitsAt25 =
         !(failedAssertion (kube.assertions.mkPoolAssertions {
-          inherit instanceName members;
+          inherit instanceName;
           ciliumId = 1;
           settings = evalSettings {
             fabric.ipv4Block = "172.16.1.0/25";
@@ -3328,56 +3089,7 @@ in {
     };
   };
 
-  # --- Generic node_transport consumption (D58) ----------------------------
-
-  test_transportProfileDerivation = {
-    expr = {
-      nativeMtu = nativeProfile.mtu;
-      nativeDevices = nativeProfile.interfaces;
-    };
-    expected = {
-      nativeMtu = 1388; # 16 under the minimum interface MTU (1404), DP-F16
-      nativeDevices = [
-        "wg-fleet-1"
-        "wg-fleet-2"
-      ];
-    };
-  };
-
-  test_transportUnsupportedProfiles = {
-    expr = {
-      # H9 (round 73): only version 1 exists; any other is refused
-      badVersion = transportThrows {
-        schemaVersion = 2;
-        ipv4 = "10.0.0.1";
-        ipv6 = "fd00::1";
-        endpoint = null;
-        interfaces.wg0.mtu = 1400;
-        directRoutingDevice = "wg0";
-      };
-      badDirectDevice = transportThrows {
-        schemaVersion = 1;
-        ipv4 = "10.0.0.1";
-        ipv6 = "fd00::1";
-        endpoint = null;
-        interfaces.wg0.mtu = 1400;
-        directRoutingDevice = "wg-other";
-      };
-      emptyInterfaces = transportThrows {
-        schemaVersion = 1;
-        ipv4 = "10.0.0.1";
-        ipv6 = "fd00::1";
-        endpoint = null;
-        interfaces = {};
-        directRoutingDevice = "wg0";
-      };
-    };
-    expected = {
-      badVersion = true;
-      badDirectDevice = true;
-      emptyInterfaces = true;
-    };
-  };
+  # --- What an admin may set (D58) -----------------------------------------
 
   # Admin cilium.helmValues cannot contradict the transport-derived
   # profile. (A static key such as `routingMode` is no per-cluster key:
@@ -3407,14 +3119,9 @@ in {
         (builtins.tryEval (
           builtins.deepSeq (mkCilium {
             settings = evalSettings {
-              cilium.helmValues.devices = "wg-fleet-1 eth1";
+              cilium.helmValues.devices = "tailscale0 eth1";
             };
-            transportFacts = {
-              interfaces = ["wg-fleet-1"];
-              directRoutingDevice = "wg-fleet-1";
-              mtu = 1404;
-            };
-            inherit instanceName;
+            inherit instanceName transportFacts;
             k8sServiceHost = "kubeapi-test.example.org";
           })
           true
@@ -3457,7 +3164,7 @@ in {
           checks."kube-cluster-mesh-peers".message
         ];
       basePass = let
-        checks = kube.mkFleetChecks clanLib fleetExportsSeparateGroupsPass;
+        checks = kube.mkFleetChecks clanLib fleetExportsTwoClusters;
       in
         checks."kube-cluster-mesh-group-uniformity".assertion
         && checks."kube-cluster-mesh-peers".assertion
@@ -3553,49 +3260,6 @@ in {
     };
   };
 
-  # D8: node-bgp pools require an owner that is a cluster member.
-  test_nodeBgpOwnerAssertion = {
-    expr = {
-      missing = failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
-        ciliumId = 1;
-        settings = evalSettings {
-          pools."pub-v4" = {
-            blocks = ["198.51.100.0/28"];
-            delivery = "node-bgp";
-          };
-        };
-      }) "node-bgp pools need an owner";
-      outsider = failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
-        ciliumId = 1;
-        settings = evalSettings {
-          pools."pub-v4" = {
-            blocks = ["198.51.100.0/28"];
-            delivery = "node-bgp";
-            owner = "not-a-member";
-          };
-        };
-      }) "node-bgp pools need an owner";
-      memberOk = failedAssertion (kube.assertions.mkPoolAssertions {
-        inherit instanceName members;
-        ciliumId = 1;
-        settings = evalSettings {
-          pools."pub-v4" = {
-            blocks = ["198.51.100.0/28"];
-            delivery = "node-bgp";
-            owner = "node-1";
-          };
-        };
-      }) "node-bgp pools need an owner";
-    };
-    expected = {
-      missing = true;
-      outsider = true;
-      memberOk = false;
-    };
-  };
-
   # Fleet check: ASN collisions across clusters are eval errors.
   test_fleetCheckAsnCollision = {
     expr = let
@@ -3643,7 +3307,7 @@ in {
       };
     in
       failedAssertion (kube.assertions.mkClusterAssertions {
-        transportFacts = {};
+        memberFacts = {};
         inherit instanceName settings resolvedCidrs;
         roleMembers = oneServer;
       })
@@ -3667,7 +3331,7 @@ in {
         podCIDRv6 = "fd10:200::/72";
       } "smaller than the per-node /64";
       derivedClean = lib.all (item: item.assertion || !(lib.any (n: lib.hasInfix n item.message) ["together" "overlap" "per-node"])) (kube.assertions.mkClusterAssertions {
-        transportFacts = {};
+        memberFacts = {};
         inherit instanceName;
         settings = baseSettings;
         roleMembers = oneServer;
@@ -3700,7 +3364,7 @@ in {
       n;
     refused = n:
       failedAssertion (kube.assertions.mkClusterAssertions {
-        transportFacts = {};
+        memberFacts = {};
         inherit instanceName;
         settings = baseSettings;
         roleMembers = servers n;
@@ -3757,7 +3421,7 @@ in {
       map (
         name:
           failedAssertion (kube.assertions.mkClusterAssertions {
-            transportFacts = {};
+            memberFacts = {};
             instanceName = name;
             settings = baseSettings;
             roleMembers = oneServer;
@@ -3813,24 +3477,19 @@ in {
   # endpoints its pods may reach (TCP). A machine with no fabric role,
   # two endpoints on one port and two of one name are errors.
   test_hostServiceResolve = let
-    transport = index: {
-      schemaVersion = 1;
-      ipv4 = "192.168.77.${toString index}";
-      ipv6 = "fd00:77::${toString index}";
-    };
     resolved = kube.hostServices.resolve {
       inherit clanLib;
       clusterName = "k3s";
       members = ["alpha" "beta"];
       exports = {
-        "routed-fabric:mesh:leaf:mon".node_transport = transport 3;
-        "routed-fabric:mesh:spine:alpha".node_transport = transport 1;
         "app:apps:default:mon".host_service = {
           scrape = {
             clusters = ["k3s"];
             hostPorts = [9100];
+            tag = "tag:mon";
           };
           endpoints.remote-write = {
+            address = "192.0.2.3";
             port = 9090;
             fromClusters = ["k3s" "other"];
           };
@@ -3841,6 +3500,7 @@ in {
             hostPorts = [];
           };
           endpoints.remote-write = {
+            address = "192.0.2.1";
             port = 9191;
             fromClusters = ["k3s"];
           };
@@ -3867,13 +3527,13 @@ in {
           else "member"
         }")
         resolved.endpoints;
-      inherit (resolved) withoutFabric duplicates;
+      inherit (resolved) unknown duplicates;
     };
     expected = {
       # alpha reads no host port: it scrapes nothing
       scrapers = ["mon:9100"];
       endpoints = ["alpha:remote-write:9191:node" "lost:stray:7:member" "mon:remote-write:9090:member"];
-      withoutFabric = ["'lost' offers 'stray' to k3s and holds no routed-fabric role"];
+      unknown = ["'lost' offers 'stray' to k3s and declares no address"];
       duplicates = ["two host endpoints are named 'remote-write': the name is the namespace label clan.lol/to-remote-write"];
     };
   };
@@ -4132,14 +3792,17 @@ in {
           };
           coreutils = "/nix/store/fake-coreutils";
           bash = "/nix/store/fake-bash";
+          jq = {
+            type = "derivation";
+            name = "jq";
+            outPath = "/nix/store/fake-jq";
+            meta.mainProgram = "jq";
+          };
         };
         namePrefix = "k3s-test";
         beforeUnit = "k3s.service";
         etcdDir = "/var/lib/rancher/k3s/server/db/etcd";
-        peers = [
-          "10.0.0.2"
-          "fd00::3"
-        ];
+        peersFile = "/run/k3s-test/tailnet-peers.json";
         beaconPort = 9443;
         foundMark = "/var/lib/rancher/k3s/server/allow-new-cluster-test";
         rejoinMark = "/var/lib/rancher/k3s/server/rejoin-test";
@@ -4170,7 +3833,9 @@ in {
   in {
     expr = {
       inherit (unit) after requiredBy;
-      inherit (unit.environment) INIT_GUARD_PEERS INIT_GUARD_BEACON_PORT INIT_GUARD_WAIT;
+      inherit (unit.environment) INIT_GUARD_BEACON_PORT INIT_GUARD_WAIT;
+      # an unread list of members is no proof that nobody is there
+      unreadIsSilent = has ''|| silent=" /run/k3s-test/tailnet-peers.json"'';
       emptyIsFine = has "empty) ;;";
       remembered = has "data | joined) remembered=";
       silentIsUnknown = has ''*) silent="$silent $peer" ;;'';
@@ -4191,9 +3856,10 @@ in {
         "network-online.target"
         "ifstate.service"
         "frr.service"
+        "tailnet-peers.service"
       ];
       requiredBy = ["k3s.service"];
-      INIT_GUARD_PEERS = "10.0.0.2 fd00::3";
+      unreadIsSilent = true;
       INIT_GUARD_BEACON_PORT = "9443";
       INIT_GUARD_WAIT = "300";
       emptyIsFine = true;
@@ -4217,10 +3883,6 @@ in {
       pkgs.writeShellScript = name: text: {inherit name text;};
       namePrefix = "k3s-test";
       dataDir = "/var/lib/rancher/k3s";
-      addresses = [
-        "10.0.0.1"
-        "fd00::1"
-      ];
       port = 9443;
     };
     service = cfg.systemd.services."k3s-test-state@";
@@ -4231,10 +3893,7 @@ in {
       words = map (w: lib.hasInfix "echo ${w}" service.serviceConfig.ExecStart.text) ["data" "joined" "empty"];
     };
     expected = {
-      ListenStream = [
-        "10.0.0.1:9443"
-        "[fd00::1]:9443"
-      ];
+      ListenStream = "[::]:9443";
       FreeBind = true;
       Accept = true;
       PrivateNetwork = true;

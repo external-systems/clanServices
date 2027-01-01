@@ -151,13 +151,8 @@ in rec {
 
   # One entry per machine for the pod gate: [{ machine; name; cidrs;
   # labels; }]. A machine that serves several instances reaches the pods
-  # of each. `publicIPv6` (an `hcloud` site): there the machine's IPv6
-  # address arrives beside the internet, which can forge it. It reaches
-  # the pods on the private network by IPv4, so no label opens a pod to
-  # its IPv6 addresses (D232).
-  gateEntries = {
-    publicIPv6 ? false,
-  }: instances: let
+  # of each.
+  gateEntries = instances: let
     machines = lib.unique (lib.concatMap (i: i.machines) instances);
     cidr = address:
       if lib.hasInfix ":" address
@@ -168,28 +163,12 @@ in rec {
         on = builtins.filter (i: lib.elem machine i.machines) instances;
         cidrs = lib.unique (map cidr (builtins.head on).senders.${machine});
         labels = map (i: identity.label i.name) on;
-        byFamily = lib.partition (lib.hasInfix ":") cidrs;
-      in
-        if publicIPv6
-        then [
-          {
-            inherit machine labels;
-            name = machine;
-            cidrs = byFamily.wrong;
-          }
-          {
-            inherit machine;
-            name = "${machine}-public-ipv6";
-            cidrs = byFamily.right;
-            labels = null;
-          }
-        ]
-        else [
-          {
-            inherit machine cidrs labels;
-            name = machine;
-          }
-        ])
+      in [
+        {
+          inherit machine cidrs labels;
+          name = machine;
+        }
+      ])
       machines);
 
   # The pod gate (D193): a pod takes an entry machine when it, or its

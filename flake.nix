@@ -1,5 +1,5 @@
 {
-  description = "External Systems clan services: k3s, rke2, netif, modes, routed-fabric, remote-builder, router";
+  description = "External Systems clan services: k3s, rke2, headscale, netif, modes, edge, ingress, monitoring, router, remote-builder";
 
   inputs = {
     # Shared-input and artifact authority: nixpkgs, flake-parts and

@@ -175,7 +175,7 @@ in rec {
     peered = map (peerConfig: peers.${peerConfig.name}) peerConfigs;
     sourceRanges = lib.unique (
       map (a: "${a}/32") (
-        lib.concatMap (m: lib.optional (m.ipv4 != null) m.ipv4) members
+        lib.concatMap (m: lib.optional ((m.ipv4 or null) != null) m.ipv4) members
         ++ lib.concatMap (
           peer: lib.concatMap (m: lib.optional ((m.ipv4 or null) != null) m.ipv4) (builtins.attrValues (peer.members or {}))
         )

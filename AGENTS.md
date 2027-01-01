@@ -11,7 +11,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 ## Where things are
 - `SPEC.md` (repo root): the index. It says which file to read; start there.
 - `specs/data-plane-contract.md`: THE contract. Every promise about packets, guards and network changes is one clause (`DP-…`) with its owner, mechanism, status today (`planned`, `built`, `proven`, `broken`) and proof. It states the target and is ahead of the code. A change to a safety behaviour starts here.
-- `specs/<area>.md`: the current design of one area (model, options, one decisions table, invariants, suites, known gaps; no history). A service's spec has its name; the others: `kube.md` (`k3s`, `rke2`), `gateway.md` (`router`), `edge-ecmp.md` (`edge`), `host-services.md` (`monitoring`), `netif.md` (`netif`, `modes`), `guards.md`. `specs/gateway.md` §11 and the first table of `specs/kube.md` map the old section numbers code comments still cite.
+- `specs/<area>.md`: the current design of one area (model, options, one decisions table, invariants, suites, known gaps; no history). A service's spec has its name; the others: `kube.md` (`k3s`, `rke2`), `gateway.md` (`router`), `tailnet-services.md` (`edge`, and how each service uses the tailnet), `host-services.md` (`monitoring`), `netif.md` (`netif`, `modes`), `guards.md`. `specs/gateway.md` §11 and the first table of `specs/kube.md` map the old section numbers code comments still cite.
 - `specs/decisions.md`: one row per repo-wide decision (D.., H, K, R) with the current rule and its status. Read the row before changing a decision.
 - `specs/testing.md`: the testing contract (seams, rules, hostile suites and controls, what each suite proves). `specs/use-cases.md`: the owner's six use cases, the fleet shape and the shared words.
 - Not the contract: `specs/evidence/<date>/` (probe and review reports and raw results: facts only, kept as written). Old text lives in git; there is no history folder: finished plans, proposals and reviews are removed once their open items have a home (D161).
@@ -105,17 +105,15 @@ frozen (planned for the 0.1.x release).
    kubeconfigs, ClusterMesh material, gitops-hub identities) — never in
    the Nix store. Sealing keys and all in-cluster application credentials
    are day-2 GitOps-owned (D35).
-7. Read `specs/decisions.md` (D1 to D214) before implementing a
+7. Read `specs/decisions.md` (D1 to D300) before implementing a
    Planned/Reserved row. Standing decisions: IfState 2.5.x is the only
    static network renderer (no systemd-networkd, netdevs or scripted
-   network units; D61); one owner each for Cilium and FRR objects; FRR +
-   per-pair WireGuard + native routing is the only data plane (D72:
-   tunnel mode and `wireguard-mesh` were removed), beside a cluster on a
-   `site`, which routes pods on the site's own network without FRR
-   (`specs/site.md`; the kinds `lan` and `hcloud` are built, D176,
-   D177); Cilium is
-   networking-only (D1) and multi-pool; every LoadBalancer address comes from an
-   LB-IPAM pool, there is no Node IPAM (DP-K21, T14 replaces D41); `node-bgp` is owner-only, `shared-bgp` uses ECMP (D8);
+   network units; D61); one owner each for Cilium and FRR objects; the clan's tailnet
+   is the only transport between machines and pods are routed natively over
+   it (D72, D300: tunnel mode, `routed-fabric`, `site` and
+   `wireguard-mesh` were removed); Cilium is
+   networking-only (D1); every LoadBalancer address comes from an
+   LB-IPAM pool, there is no Node IPAM (DP-K21, T14 replaces D41); `shared-bgp` is the one delivery (D8, D300);
    servicelb stays disabled (D42); the control domain is GitOps-neutral
    (D43, planned).
 8. VM suites must NEVER enter `checks`; they live under
@@ -136,9 +134,9 @@ frozen (planned for the 0.1.x release).
     never add migration shims, deprecation aliases, or renamed-option
     warnings.
 11. Keep the deploy target (`clan.core.networking.targetHost`) on the
-    underlay address, never a fabric or tunnel address, so a fabric change
-    cannot lock out its own deployment. A tunnel may be offered as a clan
-    network above it (the tailnet, D147): the CLI tries it first and
+    underlay address, never a tailnet address, so a change of the tailnet
+    cannot lock out its own deployment. The tailnet may be offered as a clan
+    network above it (D147): the CLI tries it first and
     falls back to the underlay.
 12. A suite passes when its sandboxed build exits 0. Test scripts group
     their steps in `with subtest("...")` phases, so the summary names the

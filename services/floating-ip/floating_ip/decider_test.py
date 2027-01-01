@@ -19,8 +19,8 @@ FAILED = []
 CFG = {
     "instance": "web", "node": "me", "target": "102", "target_url": None,
     "addresses": ["203.0.113.10", "2001:db8:f00::1"],
-    "entry": "web", "entry_kind": "ecmp", "entry_prefixes": ["203.0.113.10/32"], "anchors": [],
-    "uplink": "up0", "gateways": ["203.0.113.1"],
+    "entry": "web", "entry_prefixes": ["203.0.113.10/32"],
+    "uplink": "up0",
     "provider": {"command": ["fake"], "timeout": 30, "reads_per_hour": 100000, "moves_per_hour": 100000},
     "hold": ["hold"], "stage": ["stage"], "release": ["release"], "yield": [["yield"]],
     "lease": {"namespace": "kube-system", "name": "floating-ip-web", "duration": 15, "renew_deadline": 10, "tick": 2},
@@ -544,8 +544,8 @@ def case_recheck_control():
 class Probes(decider.System):
     """The real health judgement over fake probes."""
 
-    def __init__(self, drained=False, gateway=("REACHABLE",), paths=2, kind="ecmp"):
-        super().__init__(dict(CFG, entry_kind=kind))
+    def __init__(self, drained=False, gateway=("REACHABLE",), paths=2):
+        super().__init__(dict(CFG))
         self.fake = {"drained": drained, "gateway": list(gateway), "paths": paths}
 
     def node_ready(self):
@@ -556,6 +556,9 @@ class Probes(decider.System):
 
     def gateway_state(self, gateway):
         return self.fake["gateway"]
+
+    def default_gateways(self):
+        return {4: "203.0.113.1"}
 
     def entry_paths(self):
         return self.fake["paths"]
@@ -580,18 +583,8 @@ def case_health_control():
     result("control-serving-border-is-healthy", good[0] and stale[0] and not nopath[0], f"{good}; stale {stale}; no path {nopath}")
 
 
-def case_health_local():
-    """D172: with the entry kind `local` no FRR runs for the entry. The
-    holder is healthy without a path and whatever FRR's drain says; a
-    dead gateway still makes it unhealthy (the control)."""
-    nopath = Probes(paths=0, drained=True, kind="local").healthy()
-    failed = Probes(gateway=["FAILED"], kind="local").healthy()
-    result("local-entry-asks-no-frr", nopath[0] and not failed[0], f"no path, drained {nopath}; dead gateway {failed}")
-
-
-def case_health_tailnet():
-    """An entry on the tailnet names no gateway: the one of the uplink's
-    default route is asked, for each family of the entry. Without a default
+def case_health_default_route():
+    """The gateway of the uplink's default route is asked, for each family of the entry. Without a default
     route it is unhealthy; so is one with a dead gateway."""
     def probe(routes, gateway="REACHABLE"):
         asked = []
@@ -602,8 +595,8 @@ def case_health_tailnet():
                 return 0, "{}", ""
             return 0, json.dumps(routes if "-4" in cmd else [{"nexthops": [{"gateway": "fe80::1"}]}]), ""
 
-        probes = Probes(gateway=[gateway], kind="tailnet")
-        probes.cfg["gateways"] = None
+        probes = Probes(gateway=[gateway])
+        probes.default_gateways = lambda: decider.System.default_gateways(probes)
         probes.prefixes = [decider.ipaddress.ip_network(item) for item in ("203.0.113.10/32", "2001:db8:f::10/128")]
         real, decider.run = decider.run, fake
         try:
@@ -616,21 +609,12 @@ def case_health_tailnet():
     dead = probe([{"gateway": "192.0.2.1"}], "FAILED")[0]
     tables = [cmd[-1] for cmd in asked if cmd[0] == "vtysh"]
     ok = good[0] and not none[0] and not dead[0] and found == {4: "192.0.2.1", 6: "fe80::1"} and tables == ["show ip route bgp json", "show ipv6 route bgp json"]
-    result("tailnet-entry-finds-its-gateway", ok, f"good {good} {found}; no route {none}; dead {dead}; {tables}")
-
-
-def case_health_gateway_only():
-    """specs/site.md §5: an instance that moves only a site's gateway has
-    no entry (`entry_kind` "none"): no FRR is asked, a Ready node is
-    healthy. The control: the same probes with an entry are unhealthy."""
-    none = Probes(paths=0, drained=True, kind="none").healthy()
-    ecmp = Probes(paths=0, drained=True, kind="ecmp").healthy()
-    result("gateway-only-instance-asks-no-frr", none[0] and not ecmp[0], f"none {none}; ecmp {ecmp}")
+    result("the-entry-finds-its-gateway", ok, f"good {good} {found}; no route {none}; dead {dead}; {tables}")
 
 
 def case_action_lists():
-    """An action is one command or a list of commands (the entry's anchor
-    and a site's links): each runs in order, and the first failure is
+    """An action is one command or a list of commands (more than
+    one thing may move): each runs in order, and the first failure is
     the answer. The control: one command, as before."""
     system = decider.System(dict(CFG, hold=[["true"], ["true"]], stage=[["true"], ["false"], ["true"]], release=["true"]))
     both = system.anchor("hold")
@@ -813,9 +797,7 @@ def main():
         case_recheck_control,
         case_health,
         case_health_control,
-        case_health_local,
-        case_health_gateway_only,
-        case_health_tailnet,
+        case_health_default_route,
         case_action_lists,
         case_fenced_backoff,
         case_fenced_backoff_control,

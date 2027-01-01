@@ -32,7 +32,7 @@ default), and IPv6 router advertisements (`ra`). Exactly one mode per
 address family. Gateways (`gateway.ipv4` / `gateway.ipv6`, optionally
 `gateway.onLink`), static `routes`, underlay `routingPolicy` (source and
 destination selectors into a non-200 table; netif owns underlay policy
-routing — routed-fabric owns fabric policy), per-link `mtu`, `nameservers`
+routing), per-link `mtu`, `nameservers`
 (segment defaults apply when empty).
 
 Segment defaults live on `roles.default.settings`: `mtu`, `nameservers`,
@@ -53,19 +53,17 @@ per address family (DHCP lease defaults count), a delegated prefix
 assigned to a missing link or to two links' worth of sources, and
 cross-instance policy-table or effective rule-priority collisions. DNS
 is per link, so instances cannot conflict over it. RA-enabled links use `accept_ra = 2` on
-forwarding machines. Literal deploy targets may not name fabric, transfer,
-or tunnel addresses.
+forwarding machines. Literal deploy targets may not name
+tunnel addresses.
 
 ## Exports
 
 - `peer` (standard): `peer.hosts` carries the machine endpoint first
   (explicit `endpoint`),
   then each `endpoint = true` link's static addresses (IPv4 then IPv6).
-  routed-fabric consumes these for WireGuard endpoint discovery.
 - `netif` (custom, versioned `schemaVersion = 1`): only what a consumer
   reads: per link the interface, static addresses, DHCPv4, the main
-  default and the zone; the smallest `mtu` and `pathMtu`, from which
-  routed-fabric derives WireGuard MTUs.
+  default and the zone; the smallest `mtu` and `pathMtu`.
 - `networking` (standard): instance priority 1100 (direct underlay,
   before VPN overlays).
 
@@ -97,8 +95,7 @@ Beside IfState, netif runs (`host.nix`):
 - `match.path` finds a physical NIC by its udev path (a `.link` file
   renames it before IfState runs); cloud-init's network configuration
   is rejected next to netif;
-- `pathMtu` is published per link and instance; routed-fabric
-  prefers it over the link MTU;
+- `pathMtu` is published per link and instance, beside the link MTU;
 - the operator tools (`tools.nix`): `netif-status [--json]`,
   `netif-preview [system]` and the hourly `netif-drift.timer`, all
   read-only;
@@ -167,7 +164,7 @@ inventory.instances = {
       interface = "enp1s0f0np0";
       static.ipv4 = [ "203.0.113.2/30" ];
       gateway.ipv4 = "203.0.113.1"; # the host's one default route
-      endpoint = true; # exported to routed-fabric
+      endpoint = true; # exported as the machine's address
     };
   };
 };

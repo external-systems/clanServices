@@ -8,7 +8,7 @@
   machineConfigs = lib.genAttrs ["mon" "alpha" "beta" "plain"] (_: {
     nixpkgs.hostPlatform = "x86_64-linux";
   });
-  # a stand-in for routed-fabric: it only exports the transport facts
+  # a stand-in for a LAN: it only exports the addresses
   transport = {
     _class = "clan.service";
     manifest = {
@@ -18,7 +18,7 @@
       exports.out = ["node_transport"];
     };
     roles.default = {
-      description = "A fabric member";
+      description = "A machine on the LAN";
       interface = {lib, ...}: {
         options.index = lib.mkOption {
           type = lib.types.int;
@@ -35,7 +35,6 @@
             schemaVersion = 1;
             ipv4 = "192.168.77.${toString settings.index}";
             ipv6 = "fd00:77::${toString settings.index}";
-            asn = 4200000000 + settings.index;
             interfaces.rf0 = {};
           };
         };

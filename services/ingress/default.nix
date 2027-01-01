@@ -118,7 +118,7 @@
       (value.ingress_backend.endpoints or {})) (clanLib.selectExports (_: true) exports));
 
   # The addresses a machine is dialled at from another one, and dials
-  # from: the site's or the fabric's.
+  # from, on a LAN they share.
   transportAddresses = exports: machineName:
     builtins.filter (address: address != null) (
       lib.concatMap (value: [(value.node_transport.ipv4 or null) (value.node_transport.ipv6 or null)])
@@ -865,7 +865,7 @@ in {
           found = met e;
           address = dial e;
         in
-          lib.optional (byNetwork e && found.problem == null && found.target.kind != "fabric" && found.own.interfaces != [] && ip.isLiteral address)
+          lib.optional (byNetwork e && found.problem == null && found.own.interfaces != [] && ip.isLiteral address)
           "ip${lib.optionalString (isV6 address) "6"} daddr ${address} ${networks.protocolOf e} dport ${toString e.port} oifname != ${set (map (i: "\"${i}\"") found.own.interfaces)} counter drop")
         mine);
       kubernetesName = value: lib.hasInfix "@kubernetes" (builtins.toJSON value);
@@ -901,7 +901,7 @@ in {
         ++ lib.optional (settings.crowdsec.ssh.enable && !settings.crowdsec.enable) "`crowdsec.ssh.enable` has no effect without `crowdsec.enable`"
         ++ lib.optional (settings.crowdsec.community.share && !settings.crowdsec.community.enable) "`crowdsec.community.share` has no effect without `crowdsec.community.enable`"
         ++ lib.optional (proxies != [] && settings.crowdsec.enable && !plugin) "`trustedProxies` with `crowdsec.remediation = \"firewall\"`: the firewall sees the proxy only, and no ban would act: use \"plugin\""
-        ++ lib.optional (plugin && lapiHost == null) "no address of '${lapi}', which runs CrowdSec's Local API, is known: put both machines in a `site`"
+        ++ lib.optional (plugin && lapiHost == null) "no address of '${lapi}', which runs CrowdSec's Local API, is known: put both machines in one tailnet"
         ++ lib.optional (mutual && !lib.hasInfix "-----BEGIN CERTIFICATE-----" clientCa) "`clientAuth.mode = \"require\"` needs `clientAuth.ca`, CA certificates as PEM text"
         ++ lib.optional (!mutual && settings.clientAuth.ca != null) "`clientAuth.ca` has no effect with `clientAuth.mode = \"off\"`"
         ++ lib.optionals mutual (
@@ -931,7 +931,7 @@ in {
           ++ lib.optional (clusterFacts != null && apiServers == []) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
           # Cilium answers an address of a pool ahead of nftables
           ++ map (a: "the address '${a}' is in a load balancer pool of the cluster '${settings.cluster}', which this machine is a node of: Cilium would answer it, not Traefik") (lib.optionals onNode (builtins.filter (a: lib.any (block: cidr.overlap (hostPrefix a) block) poolBlocks) (lib.concatMap canonicalOf (lib.unique written))))
-          ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of a `site` on the cluster's network"
+          ++ lib.optional (transportAddresses exports machine.name == []) "the cluster '${settings.cluster}' knows no address of this machine: a cluster on the tailnet has no Traefik in front of it from outside (`edge` is its entry)"
           ++ lib.optional (settings.scope.namespaces == []) "`scope.namespaces` is empty: the instance would read ${
             if wholeCluster
             then "no certificate"
@@ -1631,7 +1631,7 @@ in {
         type = types.listOf types.str;
         default = [];
         example = ["100.64.0.3"];
-        description = "Addresses the entry machines come from beside those of the `site` or the fabric, as on a tailnet.";
+        description = "Addresses the entry machines come from beside those of a LAN they share, as on a tailnet.";
       };
     };
     perInstance = {
@@ -1667,7 +1667,7 @@ in {
         assertions = [
           {
             assertion = firewall.closed == [];
-            message = "ingress/${instanceName}: machine '${machine.name}': no address of the entry machines ${quoted others} is known for ${quoted (map (e: e.name) firewall.closed)}: put them in a `site` with this machine, or set the role's `sources`";
+            message = "ingress/${instanceName}: machine '${machine.name}': no address of the entry machines ${quoted others} is known for ${quoted (map (e: e.name) firewall.closed)}: put them in one tailnet with this machine, or set the role's `sources`";
           }
           {
             assertion = others == [] || mine == [] || config.networking.nftables.enable;
@@ -1800,7 +1800,7 @@ in {
             ++ lib.optional (cluster.facts == null) "no kube service instance is named '${settings.cluster}' (`cluster`)"
             ++ lib.optional (cluster.facts != null && cluster.apiServers == [] && !byTag) "no server of the cluster '${settings.cluster}' has a known IPv4 address"
             ++ lib.optional (cluster.facts != null && cluster.ca == "") "the CA of the cluster '${settings.cluster}' is not generated yet: run `clan vars generate` for its servers first"
-            ++ lib.optional (transportAddresses exports machine.name == [] && !byTag) "the cluster '${settings.cluster}' knows no address of this machine: make it a `host` of the cluster's `site`");
+            ++ lib.optional (transportAddresses exports machine.name == [] && !byTag) "the cluster '${settings.cluster}' knows no address of this machine: it has to be a machine of the cluster's tailnet (`headscale`)");
         clan.core.vars.generators = lib.recursiveUpdate (identity.logsGenerator {
           inherit pkgs;
           instance = instanceName;

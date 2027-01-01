@@ -106,12 +106,8 @@
   #   keeps its address: Cilium sees `world`, and its clusterwide policy
   #   lets it reach only pods labelled `clan.lol/outside=allow` (SPEC.md
   #   H21). The answer leaves past netfilter, as above.
-  # - Towards every other unzoned link (a fabric's WireGuard links: pods
-  #   and members on other machines) the host keeps its address too:
-  #   the router service publishes the fabric zones' networks as this
-  #   member's fabric origin (SPEC.md D77), routed-fabric carries them
-  #   as this machine's own sources and routes them back here. A pod on
-  #   another node sees `world` as well (H21). Nothing is translated.
+  # - Towards every other unzoned link the host keeps its address too:
+  #   nothing is translated.
   fabricZones = builtins.attrNames (lib.filterAttrs (_: zone: zone.fabric) lanZones);
   fabricLinks = quoted (zonesOf fabricZones);
   fabricNames = lib.concatStringsSep ", " fabricZones;
@@ -459,15 +455,15 @@ in {
 
     clan._networkFacts = {
       forwarding = true;
-      # D73 (specs/gateway.md H3): a zone reaches a fabric's addresses
-      # through this machine only when the owner says so; routed-fabric's
+      # D73 (specs/gateway.md H3): a zone reaches the cluster's addresses
+      # through this machine only when the owner says so; the kube
       # guard reads the fact
       fabricInside = zonesOf fabricZones;
     };
     # The shared guards (lib/guards). The forward table (DP-H1): the
     # router forwards between its zones and its WAN, and between a
     # `fabric = true` zone and the links that are not the router's (a
-    # fabric's, a cluster's pods); `inet router` judges each flow. The
+    # cluster's pods); `inet router` judges each flow. The
     # router's table is verified (DP-H3).
     clanServices.guards = {
       enable = true;

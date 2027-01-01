@@ -62,7 +62,7 @@ or with NetworkManager in a NetworkManager mode, and applies changes live.
 | `nameservers` | segment | DNS servers for this link. |
 | `zone` | null | A free label (`wan`, `lan`) other services read. |
 | `guardRole` | `watched` | How the lockout guard judges the link: `required` (must work after every change), `watched` (what answered before must answer after), `exempt` (not checked, and "online" does not wait for it). The deploy link is always checked and cannot be exempt. |
-| `endpoint` | false | Publish the link's static addresses as peer hosts for the fabric. |
+| `endpoint` | false | Publish the link's static addresses as the machine's peer hosts. |
 | `extraSettings` | `{}` | Extra IfState settings for the link. A key netif already renders fails the build. |
 
 ## Machine options
@@ -112,10 +112,9 @@ The build fails when:
 - two instances set `targetHost`;
 - a delegated prefix goes to a link that does not exist, to the
   delegating link itself, or to one link from two sides;
-- the deploy target is a fabric or tunnel address.
+- the deploy target is a tunnel address.
 
-DNS is per link, so instances cannot conflict over it. `routed-fabric`
-owns fabric policy routing; netif never renders fabric rules.
+DNS is per link, so instances cannot conflict over it.
 
 ## Exports and consumers
 
@@ -125,8 +124,6 @@ owns fabric policy routing; netif never renders fabric rules.
 | `netif` (schema version 1) | Per machine: the smallest `mtu` and `pathMtu`. Per link: `interface`, `addresses`, `dhcp4`, `gatewayInMain`, `zone`. Only what a consumer reads. |
 | `networking` | Priority 1100: the direct underlay is tried before VPN overlays. |
 
-- `routed-fabric` dials the peer hosts and sizes its tunnels from
-  `pathMtu`, then `mtu`.
 - `k3s` and `rke2` read the `netif` export.
 - Other modules on the machine read
   `clanServices.netif.zones.<zone>` and
@@ -135,7 +132,7 @@ owns fabric policy routing; netif never renders fabric rules.
   `/run/netif/pd/<interface>` on the running machine.
 
 A link with `ra = true` uses `accept_ra = 2` on a machine that forwards
-(spines, routers, k3s and rke2 nodes), so its advertised default route
+(routers, k3s and rke2 nodes), so its advertised default route
 survives forwarding. Every WireGuard listen port and
 `clanServices.networking.reservedPorts` are kept out of the ephemeral port
 range.
@@ -169,7 +166,7 @@ inventory.instances = {
         interface = "enp1s0f0np0";
         static.ipv4 = [ "203.0.113.2/30" ];
         gateway.ipv4 = "203.0.113.1";        # the machine's one default route
-        endpoint = true;                     # exported to routed-fabric
+        endpoint = true;                     # exported as the machine's address
       };
     };
   };

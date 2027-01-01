@@ -1,10 +1,5 @@
-{
-  lib,
-  inputs,
-  ...
-}:
-import ../../../../lib/kube-cluster/tests/vm/ha.nix {
-  inherit lib inputs;
+{lib}:
+import ../../../../lib/kube-cluster/tests/vm/decider.nix {
+  inherit lib;
   distro = "rke2";
-  part = "decider";
 }

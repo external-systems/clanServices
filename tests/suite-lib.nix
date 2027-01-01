@@ -119,7 +119,7 @@
 
   def drops(machine, table, comment):
       """Packets counted by every rule of the nft table `table` (for
-      example "inet routed-fabric-fleet") whose line has `comment`. Find a
+      example "inet kube-prod") whose line has `comment`. Find a
       rule by its comment, never by a set or chain name. Counters reset
       when the table reloads: read before and after an attack with no
       deploy between."""

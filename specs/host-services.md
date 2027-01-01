@@ -7,39 +7,35 @@ rules, a Docker coexistence check and a built monitoring service. Every
 mechanism below held in a VM before the build, on k3s and rke2, unless
 a line says NOT-RUN. Evidence: `specs/evidence/2026-12-02/run-p.md`,
 `run-q.md`, `run-s.md`, `run-k.md`. The proofs on the service code are
-the host-service phases of `<distro>-hostile` and the `monitoring`
-suite.
+the suite `monitoring-tailnet` and, before D300, the host-service phases
+of the fabric's hostile suites. Since D300 the tailnet is the way between
+the machines; the probes ran on the fabric.
 
 First use case: a monitoring stack on a host (Prometheus, Alertmanager,
 Grafana, node exporters) that scrapes nodes and takes pushes from pods.
 
 Words: a **host service** is a systemd service or a container on a clan
 machine. A **node** is a machine in the cluster. A **member** is a
-machine of the cluster's fabric that is no node (`mon`).
+machine of the cluster's tailnet that is no node (`mon`).
 
 ## 1. The rules
 
-1. **A machine that runs a host service for a cluster is in that
-   cluster's fabric** (a `routed-fabric` role: FRR, the per-pair
-   WireGuard links, a loopback). The fabric is the only inside
-   transport (D72), so there is no other way for a pod to reach it or
-   for it to reach a node. An export from a machine without a fabric
-   role is an evaluation error. `access = "member"` is enough.
-   A cluster on the clan's tailnet has no fabric: there the machine is
-   a client of the same tailnet, a scraper is known by its tag, and an
-   endpoint declares the address the machine announces (D284).
+1. **A machine that runs a host service for a cluster is a client of the
+   cluster's tailnet.** It is the only inside way (D300). A scraper is
+   known by its tag, and an endpoint declares the address the machine
+   announces (D284).
 2. Closed by default, in both directions. Today: a pod reaches no host
    port (P1), a member reaches no pod (Q1, S1).
 3. An opening names a machine, a port and a direction. Never a link,
-   never a level like `admin`.
+   never a level.
 4. Two gates per opening where two exist: one at the sender's side
    (Cilium), one at the receiver's side (the host firewall or Cilium).
 5. Deny rules only in Cilium. An allow rule switches default deny on
    for the pods it selects and breaks them (run M probe 23).
 6. The app service exports what it needs. The kube service renders the
-   cluster side, the fabric and the host render theirs. An app service
-   writes no policy and no firewall row (as `edge-ecmp.md` §9.1).
-7. A host service listens on the machine's fabric loopback or on every
+   cluster side, Headscale's policy and the host render theirs. An app
+   service writes no policy and no firewall row.
+7. A host service listens on an address of the tailnet or on every
    address; the host firewall is what opens it. Never on the underlay
    by a rule of its own.
 
@@ -96,7 +92,7 @@ in the cluster     clan-host-service-remote-write
   not pass (S5): anyone who may create a pod could set it.
 - A namespace label takes about 20 s to take effect (S5).
 - The egress deny is a file on every node too (S7).
-- On a node the row names the node's fabric loopback as destination.
+- On a node the row names the node's own inside address as destination.
   Cilium judges a pod's destination by identity, and an underlay
   address that is no Cilium device is `world`, not `host`: without the
   destination a pod of any namespace reached the service there (full
@@ -114,11 +110,10 @@ link address that it cannot route back to and that names no pod (P2,
 S3).
 
 - Fix (Q5, S4): BPF ip-masq-agent with `nonMasqueradeCIDRs` = the
-  native ranges and the fabric loopback pools, IPv4 and IPv6. DP-K8's
+  native ranges and the tailnet's ranges, IPv4 and IPv6. DP-K8's
   fix (ClusterMesh) needs the same agent: one mechanism for both.
-- The member needs routes back to the pod blocks: routed-fabric gives
-  every member that pods push to the pod routes of those clusters, and
-  no other member.
+- The member needs routes back to the pod blocks: every node announces its
+  own block on the tailnet, and the member accepts routes.
 - Pod traffic to the outside is still masqueraded (S4: the outside
   sees the node's address before and after).
 
@@ -158,7 +153,7 @@ address, so any LoadBalancer port can hit a host port.
 | Any `hostPort` outside exempt namespaces | Pod Security `baseline` | refused already | C5, P6 |
 | A host endpoint on a port the cluster itself uses on that node (kubelet, API, etcd, Cilium, HAProxy) | evaluation | error against the firewall matrix's port list | paper |
 | Two host endpoints, one machine, one port and protocol | evaluation | error | paper |
-| An edge entry address and port with two declared owners | evaluation | error (`edge-ecmp.md` §9.1) | paper |
+| An edge entry address and port with two declared owners | evaluation | not built | paper |
 
 - The two admission policies take their port and address lists from
   the `host_service` exports. A port is refused in both protocols,
@@ -171,25 +166,25 @@ address, so any LoadBalancer port can hit a host port.
 - Evaluation sees what Nix declares; admission sees what GitOps makes
   later. Both exist for that reason.
 
-### 7.2 Docker on a fabric machine or a node
+### 7.2 Docker on a node or a host-service machine
 
-Docker at boot on a spine that is a server and on a leaf, k3s and rke2:
+Docker at boot on a server and on an agent, k3s and rke2:
 the node stays healthy across boot, a Docker restart, a kube-agent
 restart and a reboot (C0, C6). Docker's `FORWARD` policy stays `accept`
 because forwarding is already on when it starts.
 
 | Fact | Rule |
 |---|---|
-| A **bridge** container reaches no pod, no Service, no fabric address and not even the node's own host service: the cluster's and the fabric's guards treat a bridge as outside (C2). Nobody inside reaches its published port either (C1) | `kind = container` means **host network**. Then it is a host socket and every gate above applies (C1: nobody without a row; pods only with the row). A bridge container is for workloads that need neither the cluster nor the fabric |
-| A **published port** is reachable from the outside through the underlay address, past `nixos-fw`, with no row (C1) | On a fabric machine with Docker, render the daemon default `ip = "127.0.0.1"`: a published port then binds loopback (C1). And refuse, at evaluation, a declared container (`virtualisation.oci-containers`) whose port is published on another address |
+| A **bridge** container reaches no pod, no Service and not even the node's own host service: the cluster's guards treat a bridge as outside (C2). Nobody inside reaches its published port either (C1) | `kind = container` means **host network**. Then it is a host socket and every gate above applies (C1: nobody without a row; pods only with the row). A bridge container is for workloads that do not need the cluster |
+| A **published port** is reachable from the outside through the underlay address, past `nixos-fw`, with no row (C1) | On a node with Docker, render the daemon default `ip = "127.0.0.1"`: a published port then binds loopback (C1). And refuse, at evaluation, a declared container (`virtualisation.oci-containers`) whose port is published on another address |
 | The daemon default does not stop `-p 0.0.0.0:…` typed by hand | An nft table of ours in the forward hook, ahead of Docker's chains: no new connection into a container network from another link (C7: the outside is dropped, the node's own loopback still answers) |
-| Docker accepts a network on a pod block or on the fabric loopback pool; the node then loses those routes and still reports Ready (C3) | Evaluation error when a declared Docker range (`bip`, `fixed-cidr`, `default-address-pools`, a declared network) overlaps the pod CIDRs, the Service CIDR, the native ranges, the fabric pools and link ranges, the LoadBalancer pools or the underlay. `default-address-pools` must be set on such a machine: Docker's own pools walk `172.17.0.0/16` to `172.31.0.0/16` and then pieces of `192.168.0.0/16` |
+| Docker accepts a network on a pod block; the node then loses those routes and still reports Ready (C3) | Evaluation error when a declared Docker range (`bip`, `fixed-cidr`, `default-address-pools`, a declared network) overlaps the pod CIDRs, the Service CIDR, the native ranges, the tailnet's ranges, the LoadBalancer pools or the underlay. `default-address-pools` must be set on such a machine: Docker's own pools walk `172.17.0.0/16` to `172.31.0.0/16` and then pieces of `192.168.0.0/16` |
 | A network made by hand (`docker network create --subnet`) is invisible to evaluation | A guard unit that compares Docker's networks with the same ranges and fails loudly. NOT-RUN |
 
-### 7.3 Podman on a fabric machine or a node (owner's question, 2026-12-03)
+### 7.3 Podman on a node or a host-service machine (owner's question, 2026-12-03)
 
 Run V (`specs/evidence/2026-12-03/run-v.md`): Podman 6.1.4 at boot on a
-spine that is a server, and beside Docker on a leaf, k3s. The node
+server, and beside Docker on an agent, k3s. The node
 stays healthy across boot, a firewall restart, a Docker restart, a
 kube-agent restart and a reboot. **The same checks can be built.**
 
@@ -197,7 +192,7 @@ kube-agent restart and a reboot. **The same checks can be built.**
 |---|---|
 | A rootful **bridge** container reaches nothing inside (V3), as with Docker | The same rule: `kind = container` means **host network**. A declared container (`virtualisation.oci-containers`, `--network=host`) is a host socket and every gate applies (V1) |
 | A rootful **published port** is open to the outside past `nixos-fw` (V1) | Podman has no machine-wide default bind address. So: our own forward table (`oifname "podman*" ct state new drop`; V1: held) and an evaluation error for a declared container that publishes on a non-loopback address |
-| Podman's default network is `10.88.0.0/16` and new networks get `10.89.x.0/24` (V4): inside `10.0.0.0/8`, the cluster's native-routing range | The range check of §7.2 reads Podman's ranges too (`default_subnet`, `default_subnet_pools`, declared networks). On a kube or fabric machine with Podman they must be set, outside every cluster and fabric range |
+| Podman's default network is `10.88.0.0/16` and new networks get `10.89.x.0/24` (V4): inside `10.0.0.0/8`, the cluster's native-routing range | The range check of §7.2 reads Podman's ranges too (`default_subnet`, `default_subnet_pools`, declared networks). On a node with Podman they must be set, outside every cluster's ranges |
 | Podman refuses a network on a range the host holds an address in. It accepts one on another node's pod block; the node then loses those pods and stays Ready (V4) | The same evaluation check, and the same runtime guard for hand-made networks (NOT-RUN) |
 | A **rootless** published port is a host socket of the user (pasta); `nixos-fw` gates it (V2) | No extra rule on the way in |
 | A **rootless** container sends from the host's own stack: it reached a pod and a host service as the node (V2) | Document it: a rootless user on a kube node has the node's network reach. Nothing to render |
@@ -228,11 +223,11 @@ host_service = {
 
 | Consumer | Renders |
 |---|---|
-| kube (every node) | Matrix rows: `hostPorts` (TCP) from the scraper's loopbacks, plus with `kubeMetrics` the kubelet and (on a server) the API port; endpoint ports, in the endpoint's protocol, from the pod CIDRs to the node's fabric loopback when the machine is a node |
+| kube (every node) | Matrix rows: `hostPorts` (TCP) from the scraper, by tag, plus with `kubeMetrics` the kubelet and (on a server) the API port; endpoint ports, in the endpoint's protocol, from the pod CIDRs to the node's own address when the machine is a node |
 | kube (files on every node) | §4's egress deny per endpoint, in the endpoint's protocol |
 | kube (bundle) | The ip-masq-agent ranges (§5); the two admission policies with the exported ports and addresses (§7.1); with `kubeMetrics`, the ClusterRole `clan-metrics-reader` for the user `clan-monitoring` (§9.5) |
-| routed-fabric | Pod-block routes, allowed-ips and contracts for every member that pods push to |
-| the app service's machine, when a member | Its own firewall row for each endpoint, in its protocol (pod CIDRs from the `kube_cluster` export; routed-fabric renders it) |
+| `headscale` | The policy by tag: who may open a flow to whom |
+| the app service's machine, when a member | Its own firewall row for each endpoint, in its protocol (pod CIDRs from the `kube_cluster` export) |
 | a machine with Docker | §7.2's daemon default, range check and table |
 
 ## 9. The monitoring service (first consumer)
@@ -243,22 +238,20 @@ A clan service `monitoring`. Built after §8 exists.
 
 | Role | Machines | Runs | Exports |
 |---|---|---|---|
-| `server` | one fabric member (recommended), or a node | Prometheus (its remote-write receiver takes the push front's writes only), Alertmanager, Grafana, the push front (§9.6), the alert rules (§9.7) | `host_service.scrape` (node ports), `endpoints.remote-write` (the push front's port, 9201) |
-| `target` | every machine to watch (a tag), each a fabric member or a node | the node, FRR, WireGuard and systemd exporters; the clan state probe (§9.7); on a router, CoreDNS and CoreRAD metrics on the fabric loopback | ports 9100, 9342, 9586, 9558 (and 9153, 9430 on a router), fixed; opened to the server only |
+| `server` | a machine that is no node (recommended), or a node | Prometheus (its remote-write receiver takes the push front's writes only), Alertmanager, Grafana, the push front (§9.6), the alert rules (§9.7) | `host_service.scrape` (node ports), `endpoints.remote-write` (the push front's port, 9201) |
+| `target` | every machine to watch (a tag) | the node, FRR and systemd exporters; the clan state probe (§9.7) | ports 9100, 9342, 9558, fixed; opened to the server only |
 
-- **Fabric:** the server and every target hold a fabric role (rule 1).
-  Scrapes and pushes travel over the fabric loopbacks only. A machine
-  outside the fabric is not a target.
+- **Tailnet:** the server and every target are clients of the clan's
+  `headscale` (rule 1). Another machine is not a target.
 - **Listeners:** Prometheus, Alertmanager, Grafana and the push front
-  bind the server's fabric loopback, both families (Grafana and the
-  WireGuard exporter bind one address; a socket proxy serves the IPv6
-  one). The server scrapes over IPv4. `nixos-fw` stays closed for all
+  bind the server's `tailnetAddress`, both families (Grafana binds one
+  address; a socket proxy serves the IPv6 one). The server scrapes over IPv4. `nixos-fw` stays closed for all
   of them from members and from the outside (M2). Each opening is a
   row:
   - the push front's port: the pod CIDRs of the named clusters (§4).
     Never Prometheus's port: a pod reads nothing (§9.6);
-  - Grafana for people: a row for named fabric clients, or the `edge`
-    export to the outside (`edge-ecmp.md` §9.1). Never the underlay.
+  - Grafana for people: Headscale's policy says who reaches it. Never the
+    underlay.
 - **Several clusters:** one endpoint, one firewall row per cluster's
   pod CIDRs. The fleet's pod CIDRs do not overlap (§5 invariant), so a
   source address names its cluster: the push front sets the `cluster`
@@ -285,8 +278,8 @@ A clan service `monitoring`. Built after §8 exists.
 | Guards to render | one firewall row, one egress deny, ip-masq ranges | the guard's exception and two deny rules, pod routes, an API row, a token as a clan var |
 | CPU and memory in the cluster | the agent: about 200 MiB and 0.06 cores for 3 nodes and 49,000 series at 5 s (M3). It grows with series, per cluster | none |
 | CPU and memory on the host | ingest only | discovery and every scrape, for every cluster |
-| Traffic over the fabric | one compressed stream per cluster | one connection per target per interval |
-| An outage of the host or the fabric | nothing lost: the agent replays (M4: 24 of 24 samples) | a gap (M4: 14 of 24) |
+| Traffic between the machines | one compressed stream per cluster | one connection per target per interval |
+| An outage of the host or the network | nothing lost: the agent replays (M4: 24 of 24 samples) | a gap (M4: 14 of 24) |
 | Kubelet and container metrics | the agent reads them with its own token, inside the cluster (M3). Needs `firewall.kubeletFromPods = true` | the host needs a kubelet token (Q7: 401 without) |
 | Scale | per cluster; shard the agent when one is not enough | one server walks every cluster |
 | `up` for a target | measured by the agent | measured by the server itself |
@@ -350,11 +343,11 @@ What each path deploys in the cluster:
   pushes (remote-write stays the day-2 path).
 - Tier A, no credential, one firewall row per port for the server:
   - on every target: the node (9100), FRR (9342, no OSPF collector),
-    WireGuard (9586) and systemd (9558, services and timers) exporters,
-    on the fabric loopback;
+    and systemd (9558, services and timers) exporters, on the machine's
+    tailnet address;
   - on every node of a watched cluster: Cilium's agent (9962),
     operator (9963), Envoy (9964), Hubble (9965); on a server, etcd
-    (2381, bound to loopback and the node's fabric addresses).
+    (2381, bound to loopback and the node's tailnet addresses).
 - Tier B (`kubeMetrics`, default on): the kubelet's `/metrics`,
   `/metrics/cadvisor`, `/metrics/resource`, `/metrics/probes` on every
   node and the API server's `/metrics` on every server, TLS verified
@@ -374,7 +367,7 @@ namespace could read every series of the fleet, write series with any
 label (a forged `cluster`, a forged `up`) and push without bound. The
 endpoint is now a write-only front on its own port.
 
-- nginx on `push.port` (9201), on the fabric loopback, both families.
+- nginx on `push.port` (9201), on its `tailnetAddress`, both families.
   It takes `POST /api/v1/write` only; every other path and method gets
   403. It knows the cluster by the pod's source address: the
   `kube_cluster` export's pod CIDRs (a pod keeps its address towards
@@ -416,11 +409,9 @@ endpoint is now a write-only front on its own port.
   them, R23), `clan_probe_timestamp_seconds`, and on a candidate of
   `floating-ip` `clan_floating_ip_healthy` and `clan_floating_ip_holder`
   (from the decider's own file; a decider that does not run counts as 0).
-- On a router the target role moves CoreDNS (9153) and CoreRAD (9430)
-  metrics to the fabric loopback
-  (`clanServices.gateway.router.metricsAddress`); the server scrapes
-  the targets that export `router` (`specs/gateway.md` G18).
-- Proof: `monitoring` M24 (the rules are loaded, every target's probe
+- A router's CoreDNS and CoreRAD metrics are not scraped over the tailnet
+  (not built).
+- Proof: `monitoring-tailnet`, and before D300 `monitoring` M24 (the rules are loaded, every target's probe
   arrives), M25 (Grafana and the WireGuard exporter answer on IPv6);
   nix-unit `test_alerts`, `test_bothFamilies`.
 
@@ -431,52 +422,33 @@ endpoint is now a write-only front on its own port.
 | Direct pod scrape from a member (the guard's exception for the scraper and two deny rules, run S2) | Built once, removed (owner, 2026-12-05): an exception in the pod guard and a cluster token on the monitoring host, where push needs neither (§3, §9.2) |
 | Label the metrics pods `clan.lol/outside=allow` | Opens them to every outside sender, not to the scraper |
 | An allow policy for the scraper | Switches default deny on for the selected pods (run M) |
-| Routes and fabric contracts only (run M's verdict) | The pod guard drops the scraper on 1.20.5 (Q1, S1) |
-| A port filter in the spine's netfilter chain | Not needed (S2). Cilium delivers at the link, before netfilter, for pods on the spine itself |
-| `access = "admin"` for the monitoring host | A level, not an opening: every pod block and Service route, and still no pod answers (Q1) |
+| Routes only (run M's verdict) | The pod guard drops the scraper on 1.20.5 (Q1, S1) |
 | Cilium's host firewall for the node rows | It would see pod identities at the host. But it is a second firewall beside the matrix (D76), it does not exist on members, and a wrong rule locks a node out. NOT-RUN |
-| Announce an inside service address from a host | Refused by the fabric's per-peer filters, by design (P4) |
 | Narrow nodes to declared pod ports | §6 |
-| A bridge container as a host service, with rules that let it through the guards | It needs an exemption in the reverse-path filter, in the cluster's guard and in the fabric's guard. The host network needs none |
+| A bridge container as a host service, with rules that let it through the guards | It needs an exemption in the reverse-path filter, and in the cluster's guard. The host network needs none |
 | A rule in Docker's `DOCKER-USER` chain as the gate | It works (C1), but the chain is Docker's: it is empty until Docker starts and Docker owns its table |
-
-## 11. Build order (proposal for the part 2 plan)
-
-1. ip-masq-agent ranges (§5, with DP-K8).
-2. The `host_service` export; the matrix rows; the evaluation errors
-   (§1 rule 1, §7.1, §7.2): static, nix-unit.
-3. The admission policies (§7.1), delivered like the others.
-4. The egress deny as files on every node (§4).
-5. routed-fabric: pod routes and contracts for a named member.
-6. Docker and Podman on a fabric machine: the daemon default
-   (Docker), the range check over both, the table (§7.2, §7.3).
-7. The host-service phases of `<distro>-hostile`: run S's matrices
-   as assertions, both distros, both families.
-8. The `monitoring` service and its suite: node exporters and
-   Cilium's metrics direct, push for pods (owner, 2026-12-05: push
-   only).
 
 ## 12. As built (part 2, slices 10 and 11)
 
 | Piece | Where | Proof |
 |---|---|---|
 | The `host_service` export (§8) | `lib/host-service-interface.nix`: `scrape.{clusters,hostPorts,kubeMetrics}`, `endpoints.<name>.{port,protocol,fromClusters}` | nix-unit |
-| What one cluster reads from the fleet's exports | `lib/kube-cluster/host-services.nix` (`resolve`): scrapers, endpoints, the eval errors (a machine with no fabric role, two endpoints on one port, two of one name) | nix-unit |
-| Node firewall rows (directions A, C) | The kube matrix: a row per scraper for its node ports, from its fabric addresses only; a row per endpoint of THIS node for the pod CIDRs | `<distro>-hostile` H04, H05, H12 |
+| What one cluster reads from the fleet's exports | `lib/kube-cluster/host-services.nix` (`resolve`): scrapers, endpoints, the eval errors (a machine outside the tailnet, two endpoints on one port, two of one name) | nix-unit |
+| Node firewall rows (directions A, C) | The kube matrix: a row per scraper for its node ports, from the addresses its tag resolves to only; a row per endpoint of THIS node for the pod CIDRs | `monitoring-tailnet`; before D300 H04, H05, H12 |
 | No scraper reaches a pod (§3) | Guard policy `clan-outside-to-pods` with no exception | H01 to H03; nix-unit `test_hostServiceGuards` |
-| The egress deny per endpoint (§4) | Guard policy `clan-host-service-<name>`: by the namespace label `clan.lol/to-<name>=allow`; `host` and `remote-node` for a service on a node, the member's loopback for one on a member | H10, H12, H14 |
+| The egress deny per endpoint (§4) | Guard policy `clan-host-service-<name>`: by the namespace label `clan.lol/to-<name>=allow`; `host` and `remote-node` for a service on a node, the member's announced address for one on a member | H10, H12, H14 |
 | Pods keep their address toward a member (§5) | The ip-masq-agent ranges (slice 7) and the member's pod routes | H11 |
-| A member's side (§3, §4) | routed-fabric: the pod routes of the clusters a member's export names (its WireGuard allowed-ips and contracts follow), and the member's own firewall row per endpoint, for those clusters' pod CIDRs, on the fabric links | H10, H13 |
+| A member's side (§3, §4) | The pod routes the nodes announce on the tailnet, and the member's own firewall row per endpoint, for those clusters' pod CIDRs, on the tailnet's link | H10, H13 |
 | Admission (§7.1) | `clan-host-ports-services` (no nodePort and no LoadBalancer port on a port a host service owns on the nodes) and `clan-host-ports-pods` (no `hostPort` there, in every namespace) | H20, H21 |
-| Docker and Podman (§7.2, §7.3) | `lib/guards`: a container network may start connections, no forward pair leads into one; Docker publishes on loopback by default; a declared container that publishes wider is an eval error. `lib/ownership.nix`: on a machine of a cluster or a fabric the runtimes' own next pools count in the range check; the unit `clan-container-networks` (a timer) fails when a network made by hand sits on a protected range | nix-unit `test_containers`; not booted on a fabric machine |
+| Docker and Podman (§7.2, §7.3) | `lib/guards`: a container network may start connections, no forward pair leads into one; Docker publishes on loopback by default; a declared container that publishes wider is an eval error. `lib/ownership.nix`: on a machine of a cluster the runtimes' own next pools count in the range check; the unit `clan-container-networks` (a timer) fails when a network made by hand sits on a protected range | nix-unit `test_containers`; not booted on a node |
 | The `monitoring` service (§9) | `services/monitoring`: roles `server` and `target`; the server exports `host_service` and writes no policy; tiers A and B (§9.5); the push front (§9.6); alerts and the probe (§9.7) | `monitoring` M01 to M16, M20 to M25 |
 
 Left open:
 
 | Item | State |
 |---|---|
-| An LB-IPAM address that names a host service's entry address (§7.1 row 3) | with host backends of edge ECMP (`edge-ecmp.md` §9), not in part 2 |
+| An LB-IPAM address that names a host service's entry address (§7.1 row 3) | not built |
 | A host endpoint on a port the cluster itself uses on that node (§7.1) | not an eval error yet |
-| Docker and Podman on a fabric machine in a suite; the runtime guard unit | built, not booted |
+| Docker and Podman on a node in a suite; the runtime guard unit | built, not booted |
 | Two monitoring servers | refused at eval: one server per instance and per machine (§9.5) |
 

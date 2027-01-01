@@ -1,9 +1,9 @@
 # headscale
 
 Self-hosted Tailscale for a clan (D102): Headscale serving its own TLS
-(or behind the machine's nginx, D128, or an `ingress` instance, D212), Tailscale clients, and subnet routers that let an admin reach
-fabric-only services (Grafana, the kube API) from anywhere without SSH
-tunnels. Another clan joins with a client-only instance. The contract is
+(or behind the machine's nginx, D128, or an `ingress` instance, D212), Tailscale clients, and relays. It is the one network between the clan's machines (D300),
+and lets an admin reach private services (Grafana, the kube API) from
+anywhere without SSH tunnels. Another clan joins with a client-only instance. The contract is
 `specs/headscale.md`; the code, eval tests and VM suite are in
 `services/headscale/`.
 
@@ -19,10 +19,7 @@ inventory.instances.tailnet = {
       baseDomain = "tail.infra.example.org";        # MagicDNS
       users = ["home"];                             # another clan's clients
     };
-    client.machines.s0.settings = {
-      advertiseRoutes = ["fd00:100::/56"];          # the fabric's addresses
-      forwardTo = ["fabric"];                       # routed-fabric's guard group
-    };
+    client.tags.all = {};
   };
 };
 ```
@@ -47,7 +44,7 @@ inventory.instances.tailnet = {
   approves them for the instance's own user, and the guards forward
   from `tailscale0` only into the `forwardTo` groups.
 - **DNS:** MagicDNS names every node `<machine>.<baseDomain>`;
-  `extraRecords` name fabric-only services. By default clients send
+  `extraRecords` name private services. By default clients send
   every query to `nameservers`; `overrideLocalDns = false` is split DNS:
   only `baseDomain` goes to MagicDNS and a PC keeps its LAN's DNS (D123).
 - **Limits (D124):** the firewall drops, per IPv4 address or IPv6 /64,

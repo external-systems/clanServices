@@ -9,7 +9,7 @@
 # /etc/hosts) and every joining server/agent all talk to the LOCAL
 # haproxy, which balances across the servers' node addresses with TLS
 # /readyz healthchecks. No other host and no pod reaches a front, and
-# loopback always exists, so haproxy starts before the fabric is up.
+# loopback always exists, so haproxy starts before the tailnet is up.
 # Every server line pins its source to this node's address: the servers
 # accept members only, whatever route the kernel would pick.
 #
@@ -36,21 +36,10 @@
 {lib}: {
   mkHaproxyConfig = {
     instanceName,
-    # This node's own addresses: the source of every connection to a
-    # server (health checks and data). The fronts bind loopback.
-    nodeIPv4,
-    nodeIPv6,
-    # One entry per server-role member:
-    #   { name, ipv4, ipv6, backup = bool }; ipv6 null: IPv4 only
-    # (a server lists ITSELF normally and the remote servers as backups;
-    # agents list every server plain).
-    backends,
-    # The servers are found at run time (./tailnet-node.py): a marker
-    # `@SERVERS_<name>@` stands for the lines of `backends`.
-    runtimeServers ? false,
-    # The real apiserver / supervisor ports (backend targets).
+    # The apiserver's own port. The servers are found at run time
+    # (./tailnet-node.py): a marker `@SERVERS_<name>@` stands for the
+    # server lines of a backend.
     kubeapiPort ? 6443,
-    supervisorPort ? 9345,
     # The LB frontend ports this node's haproxy binds.
     lbKubeapiPort,
     lbSupervisorPort ? lbKubeapiPort + 1000,
@@ -65,18 +54,6 @@
     healthCheckSni,
   }: let
     safeName = lib.replaceStrings ["-"] ["_"] instanceName;
-    serverLines = marker: port:
-      if runtimeServers
-      then "@SERVERS_${marker}@"
-      else
-        lib.concatMapStringsSep "\n" (
-          b: let
-            backup = lib.optionalString b.backup " backup";
-          in
-            "    server ${b.name}-4 ${b.ipv4}:${toString port} source ${nodeIPv4}${backup}"
-            + lib.optionalString (b.ipv6 != null) "\n    server ${b.name}-6 [${b.ipv6}]:${toString port} source [${nodeIPv6}]${backup}"
-        )
-        backends;
     checkArgs = "check check-ssl verify required verifyhost ${healthCheckSni} ca-file ${caCrtPath} crt ${clientPemPath} sni str(${healthCheckSni}) inter 5s fall 3 rise 2 fastinter 1s downinter 10s on-marked-down shutdown-sessions";
     supervisorConfig = lib.optionalString enableSupervisor ''
       # HAProxy 3.3 forbids a frontend and backend sharing a name — the
@@ -105,7 +82,7 @@
           option httpchk GET /readyz
           http-check expect status 200
           default-server check check-ssl port ${toString kubeapiPort} verify required verifyhost ${healthCheckSni} ca-file ${caCrtPath} crt ${clientPemPath} sni str(${healthCheckSni}) inter 5s fall 3 rise 2 fastinter 1s downinter 10s on-marked-down shutdown-sessions
-      ${serverLines "supervisor" supervisorPort}
+      @SERVERS_supervisor@
     '';
   in ''
     global
@@ -148,7 +125,7 @@
         option httpchk GET /readyz
         http-check expect status 200
         default-server ${checkArgs}
-    ${serverLines "api" kubeapiPort}
+    @SERVERS_api@
 
     ${supervisorConfig}
   '';

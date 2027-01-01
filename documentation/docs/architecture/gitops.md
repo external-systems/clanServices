@@ -3,7 +3,7 @@
 Clan renders and keeps the day-1 in-cluster surface: Cilium, its BGP and
 LB-IPAM objects, the clan CoreDNS and the guards. **These stay Nix-owned
 for the cluster's whole life** (D43, owner decision 2026-12-08): many of
-their values come from Nix (CIDRs, ASNs, devices, MTU, fabric ranges,
+their values come from Nix (CIDRs, ASNs, devices, MTU, the tailnet's ranges,
 pools, the static policy path), so no GitOps tool takes them over and no
 option hands them away. **Clan never installs a GitOps controller**:
 which tool you run (Flux, Argo CD, anything else) for the day-2 products

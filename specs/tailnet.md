@@ -1,10 +1,10 @@
 # The tailnet as the base network
 
-- Status: **plan, decided by the owner in its first round** (2026-12-28).
-  Nothing here is built. No clause of `specs/data-plane-contract.md`
-  changes until a suite proves the part it needs.
-- It replaces the direction of `specs/production-target.md` and
-  `specs/native-sites.md` where they differ. Those files go with the code
+- Status: **the plan of 2026-12-28, built since** as
+  `specs/tailnet-services.md` says (D264 to D300). Kept for its reasons and
+  the options not built yet (option B).
+- It replaced the direction of `specs/production-target.md` and
+  `specs/native-sites.md` where they differ. Those files went with the code
   they describe (Q7).
 - "To prove" marks a claim that no probe of ours has shown. Results land
   in `specs/evidence/<date>/tailnet-*.md`.

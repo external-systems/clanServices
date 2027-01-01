@@ -1,4 +1,4 @@
-# The role `entry` of `edge`: a cluster on the tailnet.
+# The role `entry` of `edge`.
 {
   clanLib,
   lib,
@@ -56,10 +56,6 @@ in {
       {
         assertion = kubeCluster == null || pools != [];
         message = "edge/${instanceName}: the cluster '${cluster}' has no pool with 'public = true', so there is no address to serve";
-      }
-      {
-        assertion = (roles.border.machines or {}) == {} && (roles.backend.machines or {}) == {};
-        message = "edge/${instanceName}: the role 'entry' is for a cluster on the tailnet, 'border' and 'backend' for one on a fabric or a site. An instance has one kind";
       }
     ];
     clanServices.publicEntry = {

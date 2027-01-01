@@ -19,7 +19,6 @@
 
   cidrLib = import ./cidr.nix {inherit lib;};
   bgp = import ./bgp.nix {inherit lib;};
-  transport = import ./transport.nix {inherit lib;};
   tailnet = import ./tailnet.nix {inherit lib;};
   devices = import ./devices.nix {inherit lib;};
   hostServices = import ./host-services.nix {inherit lib;};
@@ -31,7 +30,6 @@
   haproxy = import ./haproxy.nix {inherit lib;};
   firewall = import ./firewall.nix {inherit lib;};
   nixos = import ./nixos.nix {inherit lib;};
-  podBlocks = import ./pod-blocks.nix {inherit lib;};
   topolvm = import ./topolvm.nix {inherit lib;};
   vars = import ./vars.nix {inherit lib;};
   ingress = import ./ingress.nix {inherit lib;};
@@ -66,28 +64,20 @@
       serviceSelector."clan.lol/pool" = name;
     }) (settings.pools // extraPools);
 
-  # The data plane in one resolution seam (D9/D10/D19/D49/D55): shared by
-  # both distro services and the eval tests so the bundle, the assertions,
-  # and the export all see the same facts. The host routing stack is owned
-  # by routed-fabric (D19) — this seam renders ONLY the Cilium-side BGP v2
-  # resources and publishes the facts routed-fabric consumes.
-  #
-  # members: [ { machineName, ... } ] (the cluster's member machines with
-  # known addresses). Returns:
+  # The data plane in one resolution seam (D9, D10): shared by the service
+  # and the eval tests, so the bundle, the assertions and the export all see
+  # the same facts. Returns:
   #   asns              — { cilium } (deterministic private 32-bit, or
-  #                       pinned); the node side is the fabric's ASN
-  #   fabricPool        — the fabric pool attrset (D10, always rendered)
+  #                       pinned)
+  #   fabricPool        — the cluster's own pool (D10, always rendered)
   #   privatePool       — the pool of the tailnet's people (D302), or null
-  #   effectivePools    — settings.pools + the fabric pool + privatePool
+  #   effectivePools    — settings.pools + those two
   #   sharedBgpPoolNames
-  #   bgpBundle         — mkBundle's bgp param (the plane is always on)
   #   exportFacts       — the kube_cluster export's bgp/fabric subtrees
   resolveDataPlane = {
     instanceName,
     settings,
     ciliumId,
-    members,
-    hostAsns ? {},
   }: let
     asns = bgp.resolveBgpAsns {inherit instanceName settings;};
     fabricPool = bgp.mkFabricPool {inherit instanceName ciliumId settings;};
@@ -97,10 +87,7 @@
       else null;
     derivedPools = lib.listToAttrs (map (pool: lib.nameValuePair pool.name pool) ([fabricPool] ++ lib.optional (privatePool != null) privatePool));
     effectivePools = settings.pools // derivedPools;
-    sharedBgpPools = lib.filterAttrs (_: p: p.delivery == "shared-bgp") effectivePools;
-    nodeBgpPools = lib.filterAttrs (_: p: p.delivery == "node-bgp") effectivePools;
-    sharedBgpPoolNames = builtins.attrNames sharedBgpPools;
-    nodeBgpPoolOwners = lib.mapAttrs (_: pool: pool.owner) nodeBgpPools;
+    sharedBgpPoolNames = builtins.attrNames (lib.filterAttrs (_: pool: pool.delivery == "shared-bgp") effectivePools);
   in {
     inherit
       asns
@@ -110,16 +97,6 @@
       effectivePools
       sharedBgpPoolNames
       ;
-
-    bgpBundle = {
-      inherit
-        asns
-        hostAsns
-        sharedBgpPoolNames
-        nodeBgpPoolOwners
-        ;
-      members = map (m: m.machineName) members;
-    };
 
     exportFacts = {
       bgp.ciliumAsn = asns.cilium;
@@ -139,19 +116,15 @@ in {
   # BGP v2 / local-router derivation helpers (D9/D10).
   inherit bgp;
 
-  # The generic node_transport consumer (D58) and the ClusterMesh
-  # placement/exposure resolution (D60).
-  inherit transport tailnet mesh;
-  # specs/site.md §4.2: the pod blocks a node of an `hcloud` site writes
-  # itself (D148).
-  inherit podBlocks;
+  # A member on the tailnet and the ClusterMesh placement (D60).
+  inherit tailnet mesh;
   # specs/ingress.md §10.2: what an `ingress` instance on this cluster needs.
   inherit ingress;
   # D301: people who work on the apps, and not on the cluster.
   inherit developers;
   # specs/topolvm.md: TopoLVM's options, lvmd config, checks and objects.
   inherit topolvm;
-  # SPEC.md D71: the Cilium devices beyond the transport, rendered from facts.
+  # SPEC.md D71: the Cilium devices beyond the tailnet's link, rendered from facts.
   inherit devices;
   # specs/host-services.md: the `host_service` exports of one cluster.
   inherit hostServices;
@@ -182,7 +155,7 @@ in {
   };
 
   assertions = {
-    inherit (assertFns) mkClusterAssertions mkClusterWarnings mkPoolAssertions mkBgpAsnAssertions;
+    inherit (assertFns) mkClusterAssertions mkClusterWarnings mkPoolAssertions;
   };
 
   # The distro flags an operator may set (DP-K12).

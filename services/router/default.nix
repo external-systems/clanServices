@@ -14,8 +14,7 @@
   c = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
   i = import ../../lib/ip.nix {inherit lib;};
   # The network of an address with its length, IPv6 printed short
-  # (specs/gateway.md §5.2: the WAN's spoofed-source rule; G32: the
-  # fabric origin).
+  # (specs/gateway.md §5.2: the WAN's spoofed-source rule; G32).
   network = address: let
     p = c.parse address;
     length = lib.last (lib.splitString "/" address);
@@ -52,13 +51,9 @@ in {
     readme = builtins.readFile ./README.md;
     categories = ["Network"];
     exports = {
-      # the machine's own netif links: the fabric zones' networks
+      # the machine's own netif links: its zones' networks
       inputs = ["netif"];
-      # G32, SPEC.md D77: the fabric zones' networks, for routed-fabric
-      out = [
-        "router"
-        "fabric_origin"
-      ];
+      out = ["router"];
     };
   };
 
@@ -99,25 +94,24 @@ in {
               hostPorts = lib.mkOption {
                 type = lib.types.bool;
                 default = false;
-                description = "The zone may reach the ports this machine opens to everyone (`networking.firewall.allowedTCPPorts` and the like), such as a fabric's WireGuard ports. For a zone that holds other cluster nodes (G25).";
+                description = "The zone may reach the ports this machine opens to everyone (`networking.firewall.allowedTCPPorts` and the like), such as Tailscale's port. For a zone that holds other cluster nodes (G25).";
               };
               fabric = lib.mkOption {
                 type = lib.types.bool;
                 default = false;
                 description = ''
-                  The zone and the machine's unzoned links (a fabric's
-                  WireGuard links, Cilium's links) exchange flows, in both
-                  directions, and the zone's links are declared inside the
-                  fabric (`clan.networkFacts.fabricInside`, SPEC.md D73), so
-                  its hosts may reach fabric addresses and pods through this
-                  machine. Both directions: Cilium sends a pod's packets
+                  The zone and the machine's unzoned links (the tailnet's,
+                  Cilium's) exchange flows, in both directions, and the
+                  zone's links are declared inside
+                  (`clan.networkFacts.fabricInside`, SPEC.md D73), so its
+                  hosts may reach pods through this machine. Both directions: Cilium sends a pod's packets
                   straight out of the zone's link, past the router's table,
                   so the router cannot tell who opened a flow. For Cilium a
                   host of the zone is `world`: it reaches only pods labelled
                   `clan.lol/outside=allow`, or in a namespace with that
                   label (SPEC.md H21, specs/gateway.md G32). Off: the router
                   drops what the zone sends to an unzoned link, and
-                  routed-fabric's guard drops it too.
+                  the cluster's guard drops it too.
                 '';
               };
             };
@@ -148,7 +142,7 @@ in {
           udp = lib.mkOption {
             type = lib.types.listOf lib.types.port;
             default = [];
-            description = "UDP ports of the router itself that the WAN may reach, such as a fabric's WireGuard port towards a remote site.";
+            description = "UDP ports of the router itself that the WAN may reach, such as Tailscale's port.";
           };
         };
         domain = lib.mkOption {
@@ -227,17 +221,6 @@ in {
       ...
     }: let
       fabricZones = builtins.attrNames (lib.filterAttrs (_: zone: zone.fabric) settings.zones);
-      fabricOrigin = lib.unique (lib.concatMap (
-          value:
-            lib.concatMap (
-              link:
-                lib.optionals (lib.elem (link.zone or null) fabricZones) (
-                  map network (builtins.filter (lib.hasInfix "/") (link.addresses or []))
-                )
-            ) (builtins.attrValues (value.netif.links or {}))
-        ) (builtins.attrValues (
-          clanLib.selectExports (scope: scope.serviceName == "netif" && scope.machineName == machine.name) exports
-        )));
       # the static networks of the zones that are no fabric zone
       offLimits = lib.unique (lib.concatMap (
           value:
@@ -253,25 +236,15 @@ in {
     in {
       # SPEC.md D71: a router that is a kube node gets its WAN into
       # Cilium's `devices`, so its pods are masqueraded there
-      # G32, SPEC.md D77: the static networks of the zones with
-      # `fabric = true` become this member's fabric origin. routed-fabric
-      # originates them from this machine only and every member routes
-      # them here, so a zone's host keeps its own address on every path
-      # and the router translates nothing towards the fabric (H21).
-      exports = mkExports (
-        {
-          router = {
-            inherit (settings) wanZone;
-            zones = builtins.attrNames settings.zones;
-            # DP-K7: pods reach a router's zones only where the zone is
-            # part of the fabric
-            inherit fabricZones offLimits;
-          };
-        }
-        // lib.optionalAttrs (fabricOrigin != []) {
-          fabric_origin.prefixes = fabricOrigin;
-        }
-      );
+      exports = mkExports {
+        router = {
+          inherit (settings) wanZone;
+          zones = builtins.attrNames settings.zones;
+          # DP-K7: pods reach a router's zones only where the zone is
+          # opened to them (`fabric = true`)
+          inherit fabricZones offLimits;
+        };
+      };
       nixosModule = {
         config,
         lib,

@@ -366,7 +366,7 @@ in {
     tables = mkOption {
       type = types.listOf (types.strMatching "(inet|ip|ip6) [A-Za-z0-9_-]+");
       default = [];
-      example = ["inet routed-fabric-fleet"];
+      example = ["inet kube-prod"];
       description = ''
         The guard tables of this machine, as `<family> <name>`. Each
         service adds its own. While one is missing the verifier closes

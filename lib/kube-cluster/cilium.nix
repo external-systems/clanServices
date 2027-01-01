@@ -6,8 +6,8 @@
 # translates them into typed-tree patches (cilium-config ConfigMap data,
 # KPR env, operator replicas); the chart is never re-run (D26: zero IFD).
 #
-# D58: devices, directRoutingDevice and MTU derive from the generic
-# node_transport export (via transport.nix) and admin overrides cannot
+# D58: devices, directRoutingDevice and MTU derive from the
+# tailnet's link (tailnet.nix) and admin overrides cannot
 # contradict them — post-merge violations throw here.
 {
   lib,
@@ -110,33 +110,23 @@ in {
 
   mkCiliumValues = {
     settings,
-    # transport facts from transport.nix resolve (D58):
-    # { interfaces = [ <linux names> ]; mtu = <derived>;
-    # directRoutingDevice; } — devices covers EVERY exported datapath
-    # interface (one per adjacency on the fabric) and the MTU is the
-    # minimum interface MTU.
+    # { interfaces = [ <linux names> ]; mtu; directRoutingDevice; }, from
+    # the tailnet's link (tailnet.nix facts)
     transportFacts,
     instanceName,
     # the resolved Cilium cluster id (kube.resolveCiliumId)
     ciliumId,
     k8sServiceHost,
     k8sServicePort ? 6443,
-    # D69: every member's node addresses. NodePorts answer on these and
-    # on no other address of a `devices` link. Empty: Cilium's default
-    # (the first address of every device).
-    nodeAddresses ? [],
-    # On the tailnet no node address is known: its ranges instead, so a
-    # NodePort never answers on an uplink's address.
+    # D69: where a NodePort answers: on the tailnet's ranges, never on an
+    # uplink's address. Empty: Cilium's default (the first address of
+    # every device).
     nodePortRanges ? [],
     # The operator hands out pod CIDRs and LoadBalancer addresses: two
     # replicas (leader election) once the cluster has two nodes, so one
     # node down does not stop it (specs/gateway.md §16.3).
     memberCount ? 1,
   }: let
-    hostCidr = address:
-      if lib.hasInfix ":" address
-      then "${address}/128"
-      else "${address}/32";
     merged =
       lib.recursiveUpdate {
         cluster = {
@@ -152,7 +142,7 @@ in {
         # on every `devices` link. Limit it to the node addresses.
         nodePort = {
           inherit (transportFacts) directRoutingDevice;
-          addresses = map hostCidr nodeAddresses ++ nodePortRanges;
+          addresses = nodePortRanges;
         };
         MTU = transportFacts.mtu;
         operator.replicas =
@@ -168,7 +158,7 @@ in {
       inherit merged transportFacts;
       inherit (settings.network) nativeRoutingCIDRv4 nativeRoutingCIDRv6;
       maxConnectedClusters = settings.mesh.maxConnectedClusters;
-      nodePortAddresses = map hostCidr nodeAddresses ++ nodePortRanges;
+      nodePortAddresses = nodePortRanges;
     };
   in
     if bad != ""

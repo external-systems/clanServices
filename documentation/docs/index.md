@@ -24,15 +24,11 @@ never something clan renders.
   the RKE2 CIS profile is opt-in. A read-only kubeconfig for AI agents
   is planned (D38).
 - **Data-plane contract — packets flow correctly.** Cilium-only networking
-  (kube-proxy replacement, multi-pool pod IPAM, native routing only,
-  D72), LB-IPAM pools for every LoadBalancer address (no Node IPAM), pools
-  with BGP v2 and per-node FRR/Zebra, and a private routed fabric on by
-  default (`routed-fabric` with `leaf`/`spine` topology and generic
-  `node_transport` exports). IfState reconciles the static host network
-  live. ClusterMesh supports selective peers and explicit exposure
-  profiles, with one host WireGuard interface per fabric adjacency,
-  in-cluster CoreDNS (`cluster.local` only; member DNS is day-2), and
-  routed fleet access for Kubernetes and ordinary machines.
+  (kube-proxy replacement, native routing only, D72) over the clan's own
+  tailnet (`headscale`), LB-IPAM pools for every LoadBalancer address (no Node IPAM), pools
+  with BGP and an FRR per node, and public addresses spread over the nodes
+  by entry machines (`edge`). IfState reconciles the host network live.
+  In-cluster CoreDNS serves `cluster.local` only; other DNS is day-2.
 
 ## Day 2 is yours
 
@@ -49,7 +45,7 @@ is keyed by the messages the services print.
 
 ## What you also get
 
-- **Secure by default.** Dual-stack everywhere, host WireGuard transport,
+- **Secure by default.** Dual-stack everywhere, one encrypted network between machines,
   secrets only through clan vars on the bootstrap plane — never in the Nix
   store.
 - **Airgap-capable.** An artifact flake pins the distro runtimes (last three
@@ -59,8 +55,8 @@ is keyed by the messages the services print.
 ## For engineers
 
 The engineering version — thin distro services over a shared library, the
-bootstrap bundle and its one writer, the transport profiles and the
-FRR/native fabric, and the artifact flake — is in
+bootstrap bundle and its one writer, the tailnet under it,
+and the artifact flake — is in
 [Architecture → Overview](architecture/overview.md). The decisions a
 human must know are on the [Decisions](decisions/index.md) page. The
 agent-facing contract is

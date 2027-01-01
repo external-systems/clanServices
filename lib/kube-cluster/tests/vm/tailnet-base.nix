@@ -15,6 +15,9 @@
   ownUplink ? [],
   # workers of the role `elastic`: the test starts each when it wants it
   elastic ? [],
+  # more settings of the cluster, and of single machines of it
+  settings ? {},
+  machineSettings ? {},
 }: let
   kubeconfig = "/etc/rancher/${distro}/${distro}.yaml";
   certs = pkgs:
@@ -53,11 +56,14 @@
       };
     };
   };
-  clusterSettings = {
-    network.tailnet = "tailnet";
-    cilium.id = 1;
-  };
+  clusterSettings =
+    lib.recursiveUpdate {
+      network.tailnet = "tailnet";
+      cilium.id = 1;
+    }
+    settings;
   machines = names: lib.genAttrs names (_: {});
+  members = names: lib.genAttrs names (name: lib.optionalAttrs (machineSettings ? ${name}) {settings = machineSettings.${name};});
   everyone = lib.sort builtins.lessThan (["head"] ++ servers ++ workers ++ elastic ++ guests ++ outsiders);
   # the test driver's own addresses: by the order of the names
   number = name: toString (1 + lib.lists.findFirstIndex (other: other == name) null everyone);
@@ -150,11 +156,11 @@ in {
           roles = {
             server = {
               settings = clusterSettings;
-              machines = lib.recursiveUpdate (machines servers) {${lib.head servers}.settings.clusterInit = true;};
+              machines = lib.recursiveUpdate (members servers) {${lib.head servers}.settings.clusterInit = true;};
             };
             agent = {
               settings = clusterSettings;
-              machines = machines workers;
+              machines = members workers;
             };
             elastic = {
               settings = clusterSettings;

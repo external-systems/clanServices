@@ -70,22 +70,18 @@ outbound pair (§3).
   established,related`); one rule per declared pair whose two groups
   hold a link; a counted drop, comment `forward: no declared pair`.
 - Every rule has a counter and a stable comment (`pair <from>-<to>`).
-- Fact (probe C6): on a Cilium node with BPF host routing, pod and
-  fabric-to-pod traffic never passes the forward hook. The table judges
+- Fact (probe C6): on a Cilium node with BPF host routing, pod
+  traffic never passes the forward hook. The table judges
   host-routed traffic there: zones, a transit link.
 
 Who declares what:
 
 | Service | Groups | Pairs |
 | --- | --- | --- |
-| k3s, rke2 | `pods` (`cilium*`, `lxc*`), `fabric`, `outside` (the Cilium devices that are no fabric link) | pods to pods, pods to fabric, fabric to pods, pods to outside |
-| routed-fabric | `fabric` | fabric to fabric on a spine only. A leaf declares none: it gives no transit (DP-F2) |
-| site, on a gateway (`specs/site.md` §5) | `site-node` (the node link), `site-links` (the links to other sites) | the node link to the links and back. Its own table `inet site-<instance>` then admits only this site's machines and pods toward the linked sites', and the reverse |
+| k3s, rke2 | `pods` (`cilium*`, `lxc*`), `fabric`, `outside` (the other Cilium devices) | pods to pods, pods to fabric, fabric to pods, pods to outside. The group `fabric` holds the tailnet's link; the name is older than it |
 | router | `zones`, `wan`, `fabricZones` | zones to zones, zones to wan, wan to zones; a `fabric = true` zone to and from any link |
 
-So a kube node never routes between two outside links, and a spine that
-is also a router forwards a zone to the WAN and the fabric to the
-fabric, but not the WAN to the fabric.
+So a kube node never routes between two outside links.
 
 ## 4. The source filter
 
@@ -101,7 +97,7 @@ fabric, but not the WAN to the fabric.
   set; then the host's own addresses; then the rest of the allow set
   (by link index); then the deny set. A hit in the allow set passes. A
   hit in the deny set is dropped and counted per entry. A host entry
-  comes first because an edge border's self link (a veth pair inside
+  comes first because an entry's own link to its pods (a veth pair inside
   one host) carries the host's own address of its other end: edge
   allows exactly those two addresses there (VM run 2026-12-08). A
   wider range never beats the own-address rule: a router's zone holds
@@ -149,18 +145,11 @@ fabric, but not the WAN to the fabric.
   one in place (or, when none is in place, the old one is put back). A
   crash never blocks a later replacement, and no link is left without a
   filter on the way.
-- A kube node filters every Cilium device that is no fabric link of any
-  member: underlay and uplink links, an edge tunnel. Its
-  deny set: the transport's `insideRanges` (the fabric's address pools,
-  a new field of `node_transport`), every member's node address, the pod
-  CIDRs, the fabric origins.
-- A kube node of a site (`specs/site.md` §6.1, D178) has no fabric
-  link and filters the link where a forged sender arrives. `hcloud`:
-  the public link; deny as above plus every node's /64 (D232: a node's IPv6
-  arrives on the nodes' WireGuard link, D260). `lan`: the node link, with
-  the other members' addresses and the pod ranges in its allow set, so
-  what is left there is the own-address rule: no link of a LAN has
-  true senders.
+- A kube node filters the links where a forged sender arrives: its
+  underlay and uplink links and the entry tunnels. Its deny set: the
+  tailnet's ranges, the pod CIDRs, the cluster's private blocks. So a
+  packet with a tailnet source that did not come over the tailnet is
+  dropped (DP-S1, `specs/tailnet-services.md` §8).
 - Limit: a link that appears is filtered within about a second (a
   round sees its missing pin, the background `apply` makes its link).
 
@@ -173,8 +162,8 @@ fabric, but not the WAN to the fabric.
   in the shell) and a stat of each filter link's pin (no fork). Every
   tenth round (3 s), and every round while the filter fails: one filter
   check, a Python start plus ONE `bpftool net show` for all links,
-  however many links (on a kube node `guard.links` adds every fabric
-  link and the loopback dummy). Every tenth round, offset: the content
+  however many links (on a kube node `guard.links` adds the links of
+  the cluster). Every tenth round, offset: the content
   digest of each guard table (one `nft -j list table`, `jq` and
   `sha256sum` per table). Before R18 the loop started Python and one
   `bpftool` per link every 0.9 s; the idle CPU is in DP-F17's proof.
@@ -237,6 +226,6 @@ fabric, but not the WAN to the fabric.
 | --- | --- |
 | `guards` | The module alone on one forwarding machine: declared pairs only, every peer listening (G01 to G04), no own address of gate as an outside source, counted (G07), no forged inside source on an outside link, both families (G10 to G13), a link's own sources on that link only (G15, G16), a detached filter back after the verifier starts (G14), a plain detach refused (G29), a removed pin back within 2 s and a forced-off link within 5 s with the verifier running (G19, G26), a filter that cannot be attached keeps the lockdown, sampled for 10 s, and the lockdown lifts once it attaches (G17), two `apply` runs at once (G18), stop, flush and delete with the port closed, SSH open and sshd never restarted (G20 to G24), a table flushed or changed in place locked down and refilled, a table left alone never reloaded (G25, G27) |
 
-The services: `<distro>-hostile`, `hostile-fabric`, `router` (hostile phases),
-`k3s-native-hostile-lan` and `k3s-native-hostile-hcloud` (a cluster on a site)
+The services: `<distro>-guards`, `<distro>-tailnet-hostile`,
+`<distro>-tailnet-entry-node-hostile`, `router` (hostile phases)
 (`specs/testing.md` §3).

@@ -4,13 +4,13 @@ The upstream facts behind the spec. Re-check these when versions move.
 
 - **Cilium 1.20:** [native routing](https://docs.cilium.io/en/v1.20/network/concepts/routing/)
   delegates non-local pod traffic to the kernel; off-L2 nodes need a
-  routing daemon. Multi-pool uses `CiliumPodIPPool` advertisements. BGP v2
-  advertises pod pools and Service VIPs but is not the packet datapath.
+  routing daemon. BGP v2
+  advertises pod blocks and Service VIPs but is not the packet datapath.
 - **Cilium ClusterMesh:** the
   [setup guide](https://docs.cilium.io/en/v1.20/network/clustermesh/setup/)
   is the primary source: clusters peer pairwise and symmetrically through
-  per-remote clustermesh-apiserver connections, so selective peering and
-  leaf isolation (unpeered clusters share no state and no pod routes) are
+  per-remote clustermesh-apiserver connections, so selective peering
+  and isolation (unpeered clusters share no state and no pod routes) are
   upstream-supported behavior, not a custom deviation. Requirements stay:
   same datapath mode across the mesh (here always native, D72),
   non-overlapping pod CIDRs, node connectivity, and native-routing CIDRs
@@ -45,11 +45,6 @@ The upstream facts behind the spec. Re-check these when versions move.
   activation, prefix-lists/route-maps, maximum-prefix, `maximum-paths`,
   multipath-relax, BFD, and Zebra RIB-to-kernel installation. See the
   [FRR 10.7 documentation](https://docs.frrouting.org/en/frr-10.7/).
-- **FRR topology facts:** route reflection is an iBGP mechanism only
-  (RFC 4456; FRR's `route-reflector` config); eBGP has no route
-  reflectors, so a routed spine is plain eBGP transit with `next-hop-self`
-  toward leaves — which is why the round-15+ fabric forbids iBGP/RR
-  outright and makes leaves non-transit by policy, not by omission.
 - **FRR with Cilium:** `allow-reserved-ranges` and martian-next-hop
   handling are needed for loopback peering; rewrite Cilium's `::1` next hop
   to the stable node address. Cilium has no BFD, so local sessions use

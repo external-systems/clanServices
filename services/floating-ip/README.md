@@ -1,27 +1,29 @@
 # floating-ip
 
-Moves a provider's floating address to a healthy border, so a public
-Service keeps one address when a node dies. Contract:
+Moves a provider's floating address to a healthy entry, so a public
+Service keeps one address when a machine dies. Contract:
 `specs/floating-ip.md`, clause DP-K22.
 
-A floating address is an `edge` entry of kind `floating`
-(`services/edge`). A candidate is a border of that edge instance and a
-node of a cluster: the lock lives in the cluster.
+The candidates are the `entry` machines of the cluster's `edge` instance
+that are nodes too: the lock lives in the cluster. `entry` is the
+cluster's name (D279).
 
 ```nix
 inventory.instances.web-ip = {
   module.name = "floating-ip";
   roles.candidate = {
     settings = {
-      entry = "web";
-      # `addresses` defaults to the entry's: one declaration
+      entry = "k3s";
       provider.kind = "hcloud";
     };
-    machines.b1 = {};
-    machines.b2 = {};
+    machines = { alpha = {}; beta = {}; };
   };
 };
 ```
+
+- The addresses are the cluster's public pools. One lock moves them all.
+- The gateway to watch is the one of the uplink's default route, for
+  each family. A machine without such a route is not healthy.
 
 `target` is the provider's name for a machine. On Hetzner Cloud leave it
 unset: the decider reads the server's own id from the metadata service
@@ -37,15 +39,15 @@ account data, take it from the fleet's private values.
 | Rule | Meaning |
 |---|---|
 | Lock | Only the holder of the lock `floating-ip-<instance>` moves the address. Two holders cannot exist. The lock is a ConfigMap with a Lease's fields: a node's own identity may not write a Lease |
-| Health | The node is Ready, it is not drained, the provider's gateway on the uplink answers, and a backend announces the entry to this border. A drain moves the address before the maintenance. On borders with the entry kind `local` (`edge`) no FRR runs for the entry: health is the node being Ready and the gateway answering, a drain (`bgp graceful-shutdown`) does not exist there, and whether the holder has a ready pod of the Service is not checked |
+| Health | The node is Ready, it is not drained, the gateway of the uplink's default route answers, and a node of the cluster announces the address to this entry. A drain (`bgp graceful-shutdown`) moves the address before the maintenance |
 | Debounce | A holder gives up after `releaseAfter` (10 s) of bad health; a candidate takes over after `healthyFor` (4 s) of good health |
 | Planned shutdown | The holder gives the address up at once and the shutdown waits until the next one has it, 45 s at most |
 | Nobody is fit | The address stays, and `monitoring` alerts (`FloatingIpNoHolder`). No server is preferred: nothing moves back by itself |
 | Fail static | The provider or the cluster does not answer: the address stays |
 | The provider is the truth | The holder reads where the address points and moves it only when that differs |
-| The entry follows | The border holds the entry (`edge-entry hold`, again every tick) while the provider points at it, and releases it when the lock says it points elsewhere. Before its own move it stages the entry (`edge-entry stage`: a longer AS path), so the old holder keeps the replies until the provider confirms. A failed move of one address keeps the entry while another address points here |
+| The entry follows | The machine holds the address (`edge-entry hold`, again every tick) while the provider points at it, and releases it when the lock says it points elsewhere. Before its own move it stages it (`edge-entry stage`), so the old entry keeps the answers until the provider confirms. A failed move of one address keeps it while another address points here |
 | Recheck | One more read of the provider a timeout after each move: an older move that lands late is undone within a minute |
-| Rate limit | Every provider call counts against the instance's hourly budget, split over the candidates; a fenced border asks less and less often (up to every 15 minutes) |
+| Rate limit | Every provider call counts against the instance's hourly budget, split over the candidates; a fenced entry asks less and less often (up to every 15 minutes) |
 | Clocks | Every interval is measured on the machine's monotonic clock. A lock is expired when the candidate has seen no change of it for `lease.duration`: clock skew between machines moves nothing |
 
 The decider needs no secret for the cluster: the node's own kubelet
@@ -70,43 +72,7 @@ budget; hcloud 1200 and 120, hrobot 60 and 20). A Hetzner Cloud token
 is project-wide: keep the floating IP and its candidates in a project
 of their own.
 
-`addresses` must lie in the entry (eval error), and the fleet check
-`edge-entry-public-pool` keeps the entry and the cluster's public pool
-equal.
-
-## The gateway of a cloud site
-
-An instance may also move the gateway of a `site` of kind `hcloud`
-(`gateway = "<site instance>"`), with an entry or alone. Its candidates
-are the site's gateways. The holder of the Lease holds the site's links
-to other sites, and the provider's routes for those sites' ranges point
-at it:
-
-```nix
-gw = {
-  module = { name = "floating-ip"; input = "clanServices"; };
-  roles.candidate = {
-    settings = {
-      gateway = "cloud";
-      provider.command = ["/run/current-system/sw/bin/my-provider"];
-    };
-    machines = {
-      alpha.settings.target = "alpha";
-      beta.settings.target = "beta";
-    };
-  };
-};
-```
-
-- The ranges are moved like addresses: the provider program is asked
-  `holder <range>` and `move <range> <target>`, where a range is a
-  CIDR and the move is a route of the site's private network to that
-  server. The service reads the ranges from the site; none is written
-  here.
-- Only a `provider.command` knows routes today. With `hcloud` or
-  `hrobot` and a `gateway` the evaluation stops with a message.
-- Without an `entry` the holder's health is its node being Ready.
-- The design is `specs/site.md` §5.
+`addresses` must lie in the cluster's public pools (eval error).
 
 ## Not provable in VMs
 

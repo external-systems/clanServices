@@ -16,7 +16,7 @@ Roles: `server`. The service's own page: [mdmesh](../../services/mdmesh.md).
 | `hostname` | `string matching the pattern [a-z0-9.-]+` | **required** | The console's and the device API's name. Enrolled devices keep it: a change breaks them. |
 | `images` | attribute set of string | `{ postgres = "docker.io/library/postgres:18.7-trixie@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"; server = "ghcr.io/mdmesh-app/mdmesh-server:0.6.5@sha256:e70960411dcb7f375da3215dbeef7d5ebf5cbc4e2153c94c35e014d6c3aa1d43"; supervisor = "ghcr.io/mdmesh-app/mdmesh-supervisor:0.6.5@sha256:aeaccd448c04336223b20241dba8fa52a14aeb37699048bd1174196f2436223c"; web = "ghcr.io/mdmesh-app/mdmesh-web:0.6.5@sha256:db7b71dcaab0d6dcc99fae604af6f6ce4d32094f849ffaebc497c573f267a7f2"; }` | The image of each part, by digest. |
 | `ingress.instance` | null or string | `null` | The `ingress` instance that fronts it. Exactly one of `instance` and `tag`. |
-| `ingress.network` | null or string | `null` | The network an entry machine on another machine comes over, by the name of its instance: a `site`, a fabric, a VPN. Null: the one both are in. |
+| `ingress.network` | null or string | `null` | The network an entry machine on another machine comes over, by the name of its instance: a LAN or a VPN. Null: the one both are in. |
 | `ingress.tag` | null or string | `null` | A tag an `ingress` instance carries, instead of its name. |
 | `javaOptions` | string | `""` | Extra JVM options of the server. |
 | `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `8090` | The published port of MDMesh's edge: on loopback, or on every address when the entry is another machine (open for that machine only). |

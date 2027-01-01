@@ -13,7 +13,7 @@ comes from the private library.
   is opt-in (`null` or `"cis"`, cluster-level); it maps to the nixpkgs
   `cisHardening`: protect-kernel-defaults, etcd user/group, CIS sysctls,
   the profile's default NetworkPolicies. Pod Security stays the clan
-  file (`baseline`). The suite `rke2-join` runs it.
+  file (`baseline`). No suite runs it today (`specs/testing.md`).
 - **Distro-layer exception to the CNCF posture (D24).** rke2 is
   SUSE/Rancher-owned; k3s and the upstream `kubernetes` distro are the
   fully-CNCF paths.
@@ -38,12 +38,10 @@ comes from the private library.
 
 ## What is shared
 
-Transport, the Cilium base, LB-IPAM pools/BGP/FRR,
-ClusterMesh, the bootstrap bundle and its one writer (Cilium and the
-guards stay Nix-owned, D43), secrets planes, assertions — all from the
-shared library. Transport facts arrive **only** through the generic
-`node_transport` export (schemaVersion 1); the service never branches on
-fabric service names (D58). See [Architecture](../architecture/overview.md).
+The tailnet's part, the Cilium base, LB-IPAM pools/BGP/FRR,
+the bootstrap bundle and its one writer (Cilium and the guards stay
+Nix-owned, D43), secrets planes, assertions: all from the shared library.
+See [Architecture](../architecture/overview.md).
 
 The entire day-1 in-cluster surface is delivered as one kubenix-rendered
 bootstrap bundle, applied at boot, on each deploy that changes it and every 5 minutes (drift repair) via server-side apply on the `clusterInit`
@@ -51,16 +49,13 @@ machine (D40) — nothing is written to RKE2's watched manifests dir.
 
 ## Status
 
-Proven by the suites `rke2-single`, `-join`, `-ha`, `-decider`,
-`-data-plane`, `-hostile`, `-edge`, `-cilium-upgrade` and
-`-clustermesh-selective`, with the CIS profile in `rke2-join`: bootstrap, `leaf`/`spine`
-transport, the generic `node_transport` profile, full and selective
-ClusterMesh, placement and the internal VIP. `vm-test --list` prints
-every suite. Built: read-only `clan.networkFacts` (schemaVersion 1).
-Planned: mirror Services (D30) and the read-only credential (D38). The
-control domain is out of scope (D43). Every suite runs on
-`routed-fabric` with native routing (D72). CIS hardening, the bootstrap bundle, and distro-specific bootstrap
-behavior remain unchanged.
+Proven by the suites `rke2-single`, `-decider`, `-guards`,
+`-cilium-upgrade`, `-tailnet-ha`, `-tailnet-join`, `-tailnet-hostile` and
+`-tailnet-entry-node`. `vm-test --list` prints every suite, and
+`specs/testing.md` says what each proves. Built: read-only
+`clan.networkFacts` (schemaVersion 1), and ClusterMesh, which links no
+two clusters today (D300). Planned: mirror Services (D30) and the
+read-only credential (D38). The control domain is out of scope (D43).
 
 ## Hardening
 
@@ -71,31 +66,27 @@ behavior remain unchanged.
   answers the members and the cluster's pods; the supervisor and Cilium's health port answer the members; the kubelet answers the
   servers (pods only with `firewall.kubeletFromPods`); etcd answers the
   servers. A pod reaches the API on a server and nothing else of a node.
-  No link is trusted: not a fabric link, not Cilium's host links.
+  No link is trusted: not the tailnet's, not Cilium's host links.
 - **HAProxy on loopback (D76).** The fronts listen on `127.0.0.1` and
   `::1`; the kubeapi name resolves there. No other host and no pod
-  reaches them. Every backend connection leaves from the node's fabric
+  reaches them. Every backend connection leaves from the node's tailnet
   address.
   An agent's supervisor front has port 9345, the supervisor's own:
   the agent's tunnel (`kubectl logs`, `exec`) dials the servers on the
   port of its join URL.
-- **A fabric, a site or a tailnet, exactly one (D76, D162, D272).** `network.fabric`
-  names the routed fabric this page describes; `network.site` names a
-  [site](site.md) instead (pods routed natively on its network, no
-  FRR on a node; the kinds `lan` and `hcloud` are built, proven with
-  k3s only); `network.tailnet` names the clan's tailnet instead, as on
-  [k3s](k3s.md#on-the-tailnet). There are no
-  manual addresses. The README quick start is a one-machine fabric, and
-  a test evaluates it.
-- **Pods and Services only over the fabric (D74).** The table
+- **The tailnet is the one network (D272, D300).** `network.tailnet` names
+  the `headscale` instance whose clients the nodes are. There are no
+  manual addresses: a node finds its own and its peers' when it runs. The
+  README quick start is one machine, and a test evaluates it.
+- **Pods and Services only over the tailnet (D74).** The table
   `inet kube-<instance>` drops and counts a packet for the cluster's
-  pod or Service CIDRs that arrives on any link but a fabric link, a
+  pod or Service CIDRs that arrives on any link but the tailnet's, a
   pod link, loopback or a link its owner declared inside. A host on the
   node LAN that routes a pod address to a node gets nothing. Cilium
   hands a packet for a local pod past netfilter on its own devices;
   the clusterwide policy `clan-outside-to-pods` guards that path (D78).
-- **Hostile suite.** `rke2-hostile` attacks the cluster as an outsider
-  on the node LAN, as a fabric leaf outside the cluster, as a pod and
+- **Hostile suite.** `rke2-tailnet-hostile` attacks the cluster as an outsider
+  on the node LAN, as a tailnet machine outside the cluster, as a pod and
   as a local user. Every verdict has a positive control.
 - **The init decider fails closed (D78).** Every member answers on a
   state beacon whether it remembers the cluster (`data`, `joined`,
