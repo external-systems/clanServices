@@ -63,6 +63,10 @@
       "D273" = ["KH01" "KH02" "KH03" "KH04" "KH05" "KH06" "KH07" "KH08"];
       "D272" = ["KH09"];
     };
+    "lib/kube-cluster/tests/vm/tailnet-l7.nix" = {
+      "DP-K27" = ["KL01" "KL02" "KL03" "KL04" "KL05" "KL07" "KL08"];
+      "D303" = ["KL09" "KL10" "KL11"];
+    };
     "lib/kube-cluster/tests/vm/tailnet-entry-hostile.nix" = {
       "D275" = ["EH00" "EH01" "EH02" "EH03" "EH04" "EH05" "EH06" "EH07"];
     };
