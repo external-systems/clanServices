@@ -26,5 +26,10 @@ in {
       python3 ${./tests/test_tailnet_node.py} -v
       touch $out
     '';
+    checks.kube-private-routes = pkgs.runCommand "kube-private-routes-check" {nativeBuildInputs = [pkgs.python3];} ''
+      export PRIVATE_ROUTES=${./private-routes.py}
+      python3 ${./tests/test_private_routes.py} -v
+      touch $out
+    '';
   };
 }

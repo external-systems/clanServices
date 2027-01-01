@@ -169,6 +169,7 @@ in {
               type = t.enum [
                 "node-bgp"
                 "shared-bgp"
+                "tailnet"
               ];
               default = "shared-bgp";
               description = "Delivery mode: how traffic reaches pool addresses + failure semantics (D8).";

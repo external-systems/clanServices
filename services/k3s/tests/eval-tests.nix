@@ -3225,7 +3225,17 @@ in {
   # D301: the groups `network.people` names are a row of the tailnet's
   # policy and a class of the server's own table, by the same setting.
   test_tailnetPeople = let
-    evaled = people:
+    evaled = {
+      extra ? {},
+      # of the headscale server; null: no groups
+      groups ? {
+        developer = {
+          users = ["dan"];
+          reach = ["machines:22"];
+        };
+        guest.users = ["sam"];
+      },
+    }: people:
       mkEvaled {
         instances = {
           net = {
@@ -3235,13 +3245,7 @@ in {
               server.machines.gamma.settings = {
                 serverUrl = "https://hs.test";
                 baseDomain = "tail.test";
-                people = {
-                  developer = {
-                    users = ["dan"];
-                    reach = ["machines:22"];
-                  };
-                  guest.users = ["sam"];
-                };
+                people = groups;
               };
               client.machines = {
                 alpha = {};
@@ -3265,24 +3269,51 @@ in {
             module.input = "self";
             roles = {
               server = {
-                settings.network = {
-                  tailnet = "net";
-                  inherit people;
-                };
+                settings =
+                  lib.recursiveUpdate {
+                    network = {
+                      tailnet = "net";
+                      inherit people;
+                    };
+                  }
+                  extra;
                 machines.alpha.settings.clusterInit = true;
               };
               agent = {
-                settings.network = {
-                  tailnet = "net";
-                  inherit people;
-                };
+                settings =
+                  lib.recursiveUpdate {
+                    network = {
+                      tailnet = "net";
+                      inherit people;
+                    };
+                  }
+                  extra;
                 machines.beta = {};
               };
             };
           };
         };
       };
-    machines = people: (evaled people).config.nixosConfigurations;
+    machines = people: (evaled {} people).config.nixosConfigurations;
+    # D302: who reaches the private pool
+    poolSources = groups: extra: let
+      fleet =
+        (evaled {
+          extra = lib.recursiveUpdate {privatePool.enable = true;} extra;
+          inherit groups;
+        } [])
+        .config.nixosConfigurations;
+      served = builtins.fromJSON fleet.gamma.config.environment.etc."headscale/net-policy.json".text;
+    in
+      map (grant: grant.src) (lib.filter (grant: lib.elem "fd12:1::/112" grant.dst) served.grants);
+    groupsOf = {
+      super-admin = {
+        users = ["ann"];
+        reach = ["*"];
+      };
+      developer.users = ["dan"];
+      later = {};
+    };
     table = config: config.networking.nftables.tables.kube-k3s-tailnet.content;
     some = machines ["developer"];
     none = machines [];
@@ -3296,6 +3327,8 @@ in {
       row = lib.hasInfix "ip saddr @people4 return" (table some.alpha.config);
       without = lib.hasInfix "people" (table none.alpha.config);
       grant = lib.filter (grant: grant.src == ["group:developer"]) policy.grants;
+      pool = poolSources groupsOf {cilium.id = 1;};
+      poolWithoutGroups = poolSources {} {cilium.id = 1;};
       unknown = failedAssertion (machines ["nope"]).alpha.config "network.people names nope";
     };
     expected = {
@@ -3311,6 +3344,8 @@ in {
           ip = ["tcp:6443"];
         }
       ];
+      pool = [["group:developer" "group:super-admin"]];
+      poolWithoutGroups = [["autogroup:member"]];
       unknown = true;
     };
   };

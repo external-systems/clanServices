@@ -238,6 +238,18 @@ in rec {
         ) (pairs groupClusters)
     ) (lib.attrValues byGroup);
 
+    # D302: one tailnet carries every cluster's private pool, pods and
+    # Services, so a private block is nobody else's.
+    privateOf = c: (c.cluster.pools.private or {delivery = null;});
+    privateBlocks = c: lib.optionals ((privateOf c).delivery or null == "tailnet") (privateOf c).blocks;
+    allBlocks = c: let
+      n = c.cluster.network;
+    in
+      builtins.filter (block: block != null) [n.podCIDRv4 n.podCIDRv6 n.serviceCIDRv4 n.serviceCIDRv6]
+      ++ lib.concatMap (pool: pool.blocks or []) (lib.attrValues (c.cluster.pools or {}));
+    meets = xs: ys: lib.any (x: lib.any (cidr.overlap x) ys) xs;
+    privateOverlaps = lib.filter (p: meets (privateBlocks p.fst) (allBlocks p.snd) || meets (privateBlocks p.snd) (allBlocks p.fst)) (pairs clusters);
+
     # 4. Node-in-two-clusters (D16), INCLUDING across distro services:
     # a machine exporting kube_cluster under two cluster keys.
     machineClusters =
@@ -420,6 +432,13 @@ in rec {
           p: "${p.fst.serviceName}/${p.fst.instanceName} ~ ${p.snd.serviceName}/${p.snd.instanceName}"
         )
         cidrOverlaps
+      }";
+    };
+
+    kube-cluster-private-pool-overlap = {
+      assertion = privateOverlaps == [];
+      message = "kube-cluster fleet check: a private pool overlaps a range of another cluster (D302; set privatePool.ipv4Block and ipv6Block, or pin cilium.id): ${
+        lib.concatMapStringsSep "; " (p: "${p.fst.serviceName}/${p.fst.instanceName} ~ ${p.snd.serviceName}/${p.snd.instanceName}") privateOverlaps
       }";
     };
 

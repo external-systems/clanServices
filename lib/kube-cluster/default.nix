@@ -77,7 +77,8 @@
   #   asns              — { cilium } (deterministic private 32-bit, or
   #                       pinned); the node side is the fabric's ASN
   #   fabricPool        — the fabric pool attrset (D10, always rendered)
-  #   effectivePools    — settings.pools + the fabric pool
+  #   privatePool       — the pool of the tailnet's people (D302), or null
+  #   effectivePools    — settings.pools + the fabric pool + privatePool
   #   sharedBgpPoolNames
   #   bgpBundle         — mkBundle's bgp param (the plane is always on)
   #   exportFacts       — the kube_cluster export's bgp/fabric subtrees
@@ -90,7 +91,12 @@
   }: let
     asns = bgp.resolveBgpAsns {inherit instanceName settings;};
     fabricPool = bgp.mkFabricPool {inherit instanceName ciliumId settings;};
-    effectivePools = settings.pools // {${fabricPool.name} = fabricPool;};
+    privatePool =
+      if settings.privatePool.enable
+      then bgp.mkPrivatePool {inherit ciliumId settings;}
+      else null;
+    derivedPools = lib.listToAttrs (map (pool: lib.nameValuePair pool.name pool) ([fabricPool] ++ lib.optional (privatePool != null) privatePool));
+    effectivePools = settings.pools // derivedPools;
     sharedBgpPools = lib.filterAttrs (_: p: p.delivery == "shared-bgp") effectivePools;
     nodeBgpPools = lib.filterAttrs (_: p: p.delivery == "node-bgp") effectivePools;
     sharedBgpPoolNames = builtins.attrNames sharedBgpPools;
@@ -99,6 +105,8 @@
     inherit
       asns
       fabricPool
+      privatePool
+      derivedPools
       effectivePools
       sharedBgpPoolNames
       ;

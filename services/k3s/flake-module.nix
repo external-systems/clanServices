@@ -120,6 +120,16 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
+    # The pool of the tailnet's people (D302).
+    k3s-tailnet-private = {
+      imports = [(import ./tests/vm/tailnet-private.nix {inherit lib;})];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
     # Workers made from an image come and go, and nobody is told (§9).
     k3s-tailnet-elastic = {
       imports = [(import ./tests/vm/tailnet-elastic.nix {inherit lib;})];

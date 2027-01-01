@@ -849,6 +849,218 @@ in {
     };
   };
 
+  # D302: the pool of the tailnet's people
+  test_privatePool = let
+    poolsOf = id: extra:
+      (kube.resolveDataPlane {
+        inherit instanceName members;
+        ciliumId = id;
+        settings = evalSettings (lib.recursiveUpdate {privatePool.enable = true;} extra);
+      })
+      .effectivePools;
+    failedOf = id: extra:
+      map (a: a.message) (lib.filter (a: !a.assertion) (kube.assertions.mkPoolAssertions {
+        inherit instanceName members;
+        ciliumId = id;
+        settings = evalSettings (lib.recursiveUpdate {privatePool.enable = true;} extra);
+        reservedCidrs = ["10.${toString (2 * id - 1)}.0.0/16" "10.${toString (2 * id)}.0.0/16"];
+      }));
+    fails = id: extra: part: lib.any (lib.hasInfix part) (failedOf id extra);
+    off = kube.resolveDataPlane {
+      inherit instanceName members;
+      ciliumId = 1;
+      settings = baseSettings;
+    };
+  in {
+    expr = {
+      off = off.effectivePools ? private;
+      first = (poolsOf 1 {}).private.blocks;
+      last = (poolsOf 63 {}).private.blocks;
+      own = (poolsOf 90 {privatePool.ipv4Block = "10.200.0.0/16";}).private.blocks;
+      # no BGP session carries it, so its size has no limit there
+      onBgp =
+        lib.elem "private"
+        (kube.resolveDataPlane {
+          inherit instanceName members;
+          ciliumId = 1;
+          settings = evalSettings {privatePool.enable = true;};
+        })
+        .sharedBgpPoolNames;
+      clean = map (id: failedOf id {}) [1 63];
+      highId = fails 64 {} "no range of its own";
+      highIdWithBlock = failedOf 90 {privatePool.ipv4Block = "10.200.0.0/16";};
+      overlap = fails 1 {privatePool.ipv4Block = "10.2.0.0/17";} "overlap the cluster's pod/service CIDRs";
+      name = fails 1 {
+        pools.private = {
+          blocks = ["192.0.2.0/24"];
+          delivery = "shared-bgp";
+        };
+      } "give the declared pool another name";
+    };
+    expected = {
+      off = false;
+      first = ["10.129.0.0/16" "fd12:1::/112"];
+      last = ["10.191.0.0/16" "fd12:63::/112"];
+      own = ["10.200.0.0/16" "fd12:90::/112"];
+      onBgp = false;
+      clean = [[] []];
+      highId = true;
+      highIdWithBlock = [];
+      overlap = true;
+      name = true;
+    };
+  };
+
+  # D302: a Service of the private pool answers the tailnet, every other
+  # Service keeps its rules
+  test_privatePoolAdmission = let
+    bundle =
+      mkTestBundleWith {
+        serviceSources = {
+          defaults = ["10.1.0.0/16"];
+          allowed = ["10.1.0.0/16"];
+          private = {
+            pool = "private";
+            ranges = ["100.64.0.0/10"];
+          };
+        };
+      }
+      baseSettings;
+    objs = builtins.fromJSON bundle.json;
+    named = kind: lib.findFirst (o: o.kind == kind && o.metadata.name == "clan-service-sources") null objs;
+    pool = "(has(object.metadata.labels) && 'clan.lol/pool' in object.metadata.labels ? object.metadata.labels['clan.lol/pool'] : '')";
+  in {
+    expr = {
+      default = (builtins.head (named "MutatingAdmissionPolicy").spec.mutations).jsonPatch.expression;
+      allowed = (lib.findFirst (v: v.name == "allowed") null (named "ValidatingAdmissionPolicy").spec.variables).expression;
+    };
+    expected = {
+      default = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: (${pool} == 'private' ? ['100.64.0.0/10'] : ['10.1.0.0/16'])}]";
+      allowed = "['10.1.0.0/16'] + (${pool} == 'private' ? ['100.64.0.0/10'] : [])";
+    };
+  };
+
+  # D302: the label `tailnet` exists with the pool only
+  test_outsideTailnet = let
+    policies = tailnetRanges:
+      kube.render.mkGuardPolicies {
+        inherit manifestLabels tailnetRanges;
+        adminSources = ["192.0.2.7/32"];
+      };
+    with' = policies ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
+    names = map (p: p.name);
+    of = name: (lib.findFirst (p: p.name == name) null with').spec;
+  in {
+    expr = {
+      without = lib.filter (lib.hasPrefix "clan-outside") (names (policies null));
+      with' = lib.filter (lib.hasPrefix "clan-outside") (names with');
+      closed = map (e: e.values) (of "clan-outside-to-pods").endpointSelector.matchExpressions;
+      deny = (of "clan-outside-tailnet").ingressDeny;
+      same = (of "clan-outside-tailnet").ingressDeny == (of "clan-outside-tailnet-namespace").ingressDeny;
+    };
+    expected = {
+      without = ["clan-outside-to-pods"];
+      with' = ["clan-outside-to-pods" "clan-outside-tailnet" "clan-outside-tailnet-namespace"];
+      closed = [["allow" "tailnet"] ["allow" "tailnet"]];
+      deny = [
+        {
+          fromCIDRSet = [
+            {
+              cidr = "0.0.0.0/0";
+              except = ["100.64.0.0/10" "192.0.2.7/32"];
+            }
+            {
+              cidr = "::/0";
+              except = ["fd7a:115c:a1e0::/48"];
+            }
+          ];
+        }
+      ];
+      same = true;
+    };
+  };
+
+  # D302: people reach the pool, and no tagged machine gets anything new
+  test_privatePoolGrant = let
+    of = privateBlocks:
+      kube.tailnet.export {
+        inherit privateBlocks;
+        tags = kube.tailnet.tags "test";
+        isServer = true;
+        kubeapiPort = 6443;
+        supervisorPort = null;
+        beaconPort = 9000;
+        resolvedCidrs = {
+          podCIDRv4 = "10.1.0.0/16";
+          podCIDRv6 = "fd10:1::/56";
+        };
+      };
+    blocks = ["10.129.0.0/16" "fd12:1::/112"];
+  in {
+    expr = {
+      new = lib.subtractLists (of null).grants (of blocks).grants;
+      routes = removeAttrs (of blocks).routes (builtins.attrNames (of null).routes);
+    };
+    expected = {
+      new = [
+        {
+          src = ["autogroup:member"];
+          dst = blocks;
+          ip = ["*"];
+        }
+      ];
+      routes = lib.genAttrs blocks (_: ["tag:test-server" "tag:test-worker"]);
+    };
+  };
+
+  # D302: a private block is nobody else's in the clan
+  test_privatePoolFleet = let
+    cluster = id: privateBlocks: {
+      kube_cluster = {
+        name = "c${toString id}";
+        ciliumId = id;
+        network = {
+          podCIDRv4 = "10.${toString (2 * id - 1)}.0.0/16";
+          podCIDRv6 = "fd10:${toString (2 * id - 1)}::/56";
+          serviceCIDRv4 = "10.${toString (2 * id)}.0.0/16";
+          serviceCIDRv6 = "fd10:${toString (2 * id)}::/112";
+        };
+        pools.private = {
+          delivery = "tailnet";
+          blocks = privateBlocks;
+        };
+      };
+    };
+    ok = other:
+      (kube.mkFleetChecks clanLib {
+        "k3s:c1::alpha" = cluster 1 ["10.129.0.0/16"];
+        "k3s:c65::beta" = cluster 65 other;
+      })
+      .kube-cluster-private-pool-overlap.assertion;
+  in {
+    expr = {
+      # the pods of id 65 are 10.129.0.0/16
+      pods = ok ["10.200.0.0/16"];
+      name =
+        (kube.mkFleetChecks clanLib {
+          "k3s:c1::alpha" = cluster 1 ["10.129.0.0/16"];
+          "k3s:c2::beta" = cluster 2 ["10.130.0.0/16"];
+        })
+        .kube-cluster-private-pool-overlap.assertion;
+      same =
+        (kube.mkFleetChecks clanLib {
+          "k3s:c1::alpha" = cluster 1 ["10.129.0.0/16"];
+          "k3s:c2::beta" = cluster 2 ["10.129.0.0/17"];
+        })
+        .kube-cluster-private-pool-overlap.assertion;
+    };
+    expected = {
+      pods = false;
+      name = true;
+      same = false;
+    };
+  };
+
   # KUBE GUARDS (review 2026-12-05, items 5, 8, 21): the hostPort
   # refusal, the helm finalizer exception and the status writes.
   test_admissionHostPortsStatusHelm = let
@@ -2359,6 +2571,7 @@ in {
       kube-cluster-mesh-vip-collisions = true;
       kube-cluster-node-in-two-clusters = true;
       kube-cluster-one-cluster-per-site = true;
+      kube-cluster-private-pool-overlap = true;
       kube-cluster-unique-bgp-asns = true;
       kube-cluster-unique-cilium-ids = true;
       kube-cluster-unique-names = true;

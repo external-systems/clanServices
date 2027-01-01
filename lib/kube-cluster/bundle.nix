@@ -645,6 +645,8 @@ in rec {
   outsideLabel = {
     key = "clan.lol/outside";
     value = "allow";
+    # the tailnet's people and machines only (D302)
+    tailnet = "tailnet";
   };
 
   # SPEC.md D78, specs/kube.md: no pod takes a new connection
@@ -660,7 +662,11 @@ in rec {
     # DP-K1, DP-F21: the `admin` leaves' exact addresses ("admin reaches
     # all"); every other sender outside the cluster stays refused
     adminSources ? [],
+    # D302: `tailnet` opens a pod too, and ./bundle.nix's
+    # mkTailnetPolicies says to whom
+    tailnetLabel ? false,
   }: let
+    values = [outsideLabel.value] ++ lib.optional tailnetLabel outsideLabel.tailnet;
     family = v6: builtins.filter (cidr: lib.hasInfix ":" cidr == v6) adminSources;
   in {
     metadata.labels = manifestLabels;
@@ -670,12 +676,12 @@ in rec {
         {
           inherit (outsideLabel) key;
           operator = "NotIn";
-          values = [outsideLabel.value];
+          inherit values;
         }
         {
           key = "io.cilium.k8s.namespace.labels.${outsideLabel.key}";
           operator = "NotIn";
-          values = [outsideLabel.value];
+          inherit values;
         }
       ];
       enableDefaultDeny = {
@@ -708,6 +714,58 @@ in rec {
     };
   };
 
+  # D302: `clan.lol/outside=tailnet`. Every sender outside the cluster but
+  # the tailnet's addresses is refused; the source filter keeps those true
+  # (DP-S1). The pod's own label wins over its namespace's. `except` also
+  # holds the entry machines: their own policies judge them.
+  mkTailnetPolicies = {
+    manifestLabels,
+    ranges,
+    except ? [],
+  }: let
+    open = ranges ++ except;
+    cidrSet = v6: {
+      cidr =
+        if v6
+        then "::/0"
+        else "0.0.0.0/0";
+      except = builtins.filter (cidr: lib.hasInfix ":" cidr == v6) open;
+    };
+    policy = name: who: matchExpressions: {
+      inherit name;
+      metadata.labels = manifestLabels;
+      spec = {
+        description = "From outside the cluster only the tailnet reaches a pod ${who} ${outsideLabel.key}=${outsideLabel.tailnet}.";
+        endpointSelector = {inherit matchExpressions;};
+        enableDefaultDeny = {
+          ingress = false;
+          egress = false;
+        };
+        ingressDeny = [{fromCIDRSet = map cidrSet [false true];}];
+      };
+    };
+  in [
+    (policy "clan-outside-tailnet" "labelled" [
+      {
+        inherit (outsideLabel) key;
+        operator = "In";
+        values = [outsideLabel.tailnet];
+      }
+    ])
+    (policy "clan-outside-tailnet-namespace" "of a namespace labelled" [
+      {
+        key = "io.cilium.k8s.namespace.labels.${outsideLabel.key}";
+        operator = "In";
+        values = [outsideLabel.tailnet];
+      }
+      {
+        inherit (outsideLabel) key;
+        operator = "NotIn";
+        values = [outsideLabel.value];
+      }
+    ])
+  ];
+
   # DP-K17: a cloud's metadata service answers every sender on the
   # link. A pod with the host's network reaches it (a cloud driver
   # needs it); no other pod does.
@@ -737,7 +795,11 @@ in rec {
     # D193: the entry machines of the `ingress` instances on this
     # cluster, [{ machine; name; cidrs; labels; }] (gateEntries)
     ingressEntries ? [],
+    # D302: the tailnet's ranges, with the private pool; null: no label
+    # `tailnet`
+    tailnetRanges ? null,
   }: let
+    exceptions = adminSources ++ lib.concatMap (entry: entry.cidrs) ingressEntries;
     noDeny = {
       ingress = false;
       egress = false;
@@ -747,9 +809,15 @@ in rec {
       ({name = "clan-outside-to-pods";}
         // mkOutsidePolicyResource {
           inherit manifestLabels;
-          adminSources = adminSources ++ lib.concatMap (entry: entry.cidrs) ingressEntries;
+          adminSources = exceptions;
+          tailnetLabel = tailnetRanges != null;
         })
     ]
+    ++ lib.optionals (tailnetRanges != null) (mkTailnetPolicies {
+      inherit manifestLabels;
+      ranges = tailnetRanges;
+      except = exceptions;
+    })
     ++ (import ./ingress.nix {inherit lib;}).gatePolicies {
       inherit manifestLabels outsideLabel;
       entries = ingressEntries;
@@ -1003,7 +1071,8 @@ in rec {
   ];
   mkAdmissionResources = {
     manifestLabels,
-    # CIDRs, both families: { defaults; allowed; }
+    # CIDRs, both families: { defaults; allowed; }, and with a private
+    # pool (D302) { private = { pool; ranges; }; }
     sources,
     # the LB-IPAM pools: name -> { blocks; public; }
     pools ? {},
@@ -1095,6 +1164,17 @@ in rec {
       };
     };
     publicPools = builtins.attrNames (lib.filterAttrs (_: pool: pool.public or false) pools);
+    # D302: in the private pool a Service answers the tailnet
+    private = sources.private or null;
+    inPrivate = pool: "${pool} == '${private.pool}'";
+    defaultRanges =
+      if private == null
+      then celOf sources.defaults
+      else "(${inPrivate (labelsOf "object")} ? ${celOf private.ranges} : ${celOf sources.defaults})";
+    allowedRanges =
+      if private == null
+      then celOf sources.allowed
+      else "${celOf sources.allowed} + (${inPrivate (labelsOf "object")} ? ${celOf private.ranges} : [])";
     poolMap = "{${lib.concatStringsSep ", " (lib.mapAttrsToList (name: pool: "'${name}': ${celOf pool.blocks}") pools)}}";
   in {
     ${v1}."v1" = lib.foldl' lib.recursiveUpdate {} (
@@ -1103,7 +1183,7 @@ in rec {
             name = "load-balancer-without-ranges";
             expression = "${isLb} && (!has(object.spec.loadBalancerSourceRanges) || size(object.spec.loadBalancerSourceRanges) == 0)";
           }
-          "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${celOf sources.defaults}}]")
+          "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ${defaultRanges}}]")
         (mutating serviceLocalName {
             name = "load-balancer-not-local";
             expression = "${isLb} && (!has(object.spec.externalTrafficPolicy) || object.spec.externalTrafficPolicy != 'Local')";
@@ -1112,7 +1192,7 @@ in rec {
         (validating serviceSourcesName services [
             {
               name = "allowed";
-              expression = celOf sources.allowed;
+              expression = allowedRanges;
             }
             {
               name = "ranges";
@@ -1631,6 +1711,8 @@ in rec {
     hostPorts ? [],
     # D97: render the metrics-only role for the user `clan-monitoring`
     metricsReader ? false,
+    # D302: the nodes learn which private Services have a pod on them
+    privateRoutes ? false,
     # DP-K25, DP-K8: the destinations toward which a pod keeps its own
     # address (the BPF ip-masq-agent's `nonMasqueradeCIDRs`): the native
     # ranges and the fabric's ranges, both families. Toward everything
@@ -1890,6 +1972,40 @@ in rec {
           # (`CN=clan-monitoring`, from the cluster's client CA) reads
           # metrics only: the kubelet's `/metrics*` (nodes/metrics) and the
           # API server's `/metrics`. No pod, Secret or node object.
+          ++ lib.optional privateRoutes {
+            "rbac.authorization.k8s.io"."v1" = {
+              ClusterRole."clan-private-routes" = {
+                metadata.labels = manifestLabels;
+                rules = [
+                  {
+                    apiGroups = [""];
+                    resources = ["services"];
+                    verbs = ["list"];
+                  }
+                  {
+                    apiGroups = ["discovery.k8s.io"];
+                    resources = ["endpointslices"];
+                    verbs = ["list"];
+                  }
+                ];
+              };
+              ClusterRoleBinding."clan-private-routes" = {
+                metadata.labels = manifestLabels;
+                roleRef = {
+                  apiGroup = "rbac.authorization.k8s.io";
+                  kind = "ClusterRole";
+                  name = "clan-private-routes";
+                };
+                subjects = [
+                  {
+                    apiGroup = "rbac.authorization.k8s.io";
+                    kind = "Group";
+                    name = "system:nodes";
+                  }
+                ];
+              };
+            };
+          }
           ++ lib.optional metricsReader {
             "rbac.authorization.k8s.io"."v1".ClusterRole."clan-metrics-reader" = {
               metadata.labels = manifestLabels;

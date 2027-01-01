@@ -815,12 +815,13 @@ Multus, provider CCMs, member-facing DNS
 | Upstream `kubernetes` distro | D23 | Nothing |
 | PKI rotation proof | none | No suite |
 | ClusterMesh between rke2 clusters under CIS | D79 | Rendered, never booted |
+| No compile after a restart of tailscaled: Cilium builds its program anew for the new `tailscale0`, and a Service address on the tailnet waits for it | D302 | The gap is measured (`specs/tailnet-services.md` §6a). Whether the compile can be avoided is unknown |
 
 ## 15. Invariants (status in brackets)
 
 1. Dual-stack inside, always: nodes, pods, Services. [proven: every boot suite]
 2. Cilium is the only CNI: one profile, native routing, multi-pool, networking only. [proven: `<distro>-data-plane`]
-3. Every LoadBalancer address comes from an LB-IPAM pool; a Service that names no pool gets none; only `node-bgp` and `shared-bgp` pools are announced. [proven: `<distro>-data-plane`]
+3. Every LoadBalancer address comes from an LB-IPAM pool; a Service that names no pool gets none; `node-bgp` and `shared-bgp` pools are announced by BGP, the pool `private` to the tailnet (D302). [proven: `<distro>-data-plane`]
 4. ETP Local on every clan-rendered external-facing Service. [proven: `<distro>-clustermesh-selective`]
 5. Topology labels are never empty. [built]
 6. One cluster per node; no Node IPAM; servicelb never. [built]

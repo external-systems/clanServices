@@ -129,6 +129,7 @@ in {
         "pools"
         "bgp"
         "fabric"
+        "privatePool"
         "mesh"
         "domain"
         "coredns"
@@ -279,7 +280,7 @@ in {
         assertion = roleDrift == [];
         message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
           lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/firewall/serviceSources/podSecurity/audit/network.fabric/network.site/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+        } (set cilium/pools/bgp/fabric/privatePool/mesh/domain/coredns/firewall/serviceSources/podSecurity/audit/network.fabric/network.site/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
       }
     ];
 
@@ -312,7 +313,8 @@ in {
     memberNames = map (m: m.machineName) members;
 
     fabricPool = bgpLib.mkFabricPool {inherit instanceName ciliumId settings;};
-    effectivePools = settings.pools // {${fabricPool.name} = fabricPool;};
+    privatePool = bgpLib.mkPrivatePool {inherit ciliumId settings;};
+    effectivePools = settings.pools // {${fabricPool.name} = fabricPool;} // lib.optionalAttrs settings.privatePool.enable {${privatePool.name} = privatePool;};
 
     declaredPools =
       lib.mapAttrsToList (name: p: {
@@ -379,6 +381,14 @@ in {
         [false true]
     ) ["fabric" "public"];
   in [
+    {
+      assertion = !settings.privatePool.enable || ciliumId <= bgpLib.privatePoolMaxId || settings.privatePool.ipv4Block != null;
+      message = "kube-cluster/${instanceName}: cilium.id ${toString ciliumId} is above ${toString bgpLib.privatePoolMaxId} and has no range of its own for the private pool (D302): set privatePool.ipv4Block, or pin cilium.id";
+    }
+    {
+      assertion = !settings.privatePool.enable || !(settings.pools ? ${bgpLib.privatePoolName});
+      message = "kube-cluster/${instanceName}: pools.${bgpLib.privatePoolName} is the name of the pool `privatePool` makes (D302): give the declared pool another name";
+    }
     {
       assertion = overBudget == [];
       message = "kube-cluster/${instanceName}: ${lib.concatStringsSep "; " overBudget}; the fabric carries at most ${toString budget} LoadBalancer routes per cluster and family (DP-F5): every address of these pools can become one route on every fabric session, and past the limit FRR tears the sessions down. Use smaller blocks (an IPv6 /118 holds ${toString budget})";

@@ -262,6 +262,34 @@ in {
       };
     };
 
+    # The Services of the tailnet's people (D302).
+    privatePool = {
+      enable =
+        lib.mkEnableOption ""
+        // {
+          description = ''
+            The pool `private`: LoadBalancer addresses every user of the
+            tailnet reaches, and nobody else (D302). A Service asks for one
+            with the label `clan.lol/pool: private`; without
+            `loadBalancerSourceRanges` of its own it answers the tailnet.
+            Its pods need the label `clan.lol/outside`, `tailnet` or
+            `allow`. Every node with a ready pod of the Service announces
+            the address to the tailnet; a Linux client takes it with
+            `--accept-routes`.
+          '';
+        };
+      ipv4Block = lib.mkOption {
+        type = lib.types.nullOr ip.types.ipv4Cidr;
+        default = null;
+        description = "Its IPv4 block. null derives 10.<128+ciliumId>.0.0/16, for ids up to 63; a higher id needs a block of its own.";
+      };
+      ipv6Block = lib.mkOption {
+        type = lib.types.nullOr ip.types.ipv6Cidr;
+        default = null;
+        description = "Its IPv6 block. null derives fd12:<ciliumId>::/112, as many addresses as the IPv4 /16.";
+      };
+    };
+
     # D60 normalized ClusterMesh settings (replaces the old flat meshPeers
     # knob — breaking, no migration shims).
     mesh = {
