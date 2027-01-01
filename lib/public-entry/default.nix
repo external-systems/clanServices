@@ -119,6 +119,9 @@ in {
   # A packet to a public address travels in one IPv6 header more. The pods
   # stay 16 bytes below it, as on every link (`podMtu`, lib/kube-cluster).
   innerMtu = tailnetMtu: tailnetMtu - 40;
+  # From the cluster's name, which every entry knows. Never 0: that is a
+  # random one per machine.
+  hashSeed = name: 1 + lib.fromHexString (lib.substring 0 7 (builtins.hashString "sha256" name));
   frrHeader = ''
     frr defaults datacenter
     log syslog

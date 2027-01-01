@@ -1,10 +1,11 @@
 """The devices, rules and FRR configuration of a public entry or of a node
 that serves one, or of a machine that is both (specs/tailnet-services.md §6).
 
-    public-entry <settings.json> [apply | status | hold | yield | stage | release]
+    public-entry <settings.json> [apply | status | hold | yield | stage | release | drain]
 
 `floating-ip` says with the last four where the provider sends the public
-addresses. The nodes answer by the entry with the lowest metric.
+addresses. The nodes answer by the entry with the lowest metric. `drain`
+is for a shutdown: the entries send a node's pods nothing new.
 
 Headscale assigns the addresses, so this runs when `tailnet-peers` has an
 answer. It changes only what differs: a device that is made again cuts
@@ -23,6 +24,9 @@ ACTIONS = {"hold": "held", "yield": "yielding", "stage": "staged", "release": "r
 # In these states an entry's own pods answer by its own uplink, else by the
 # entry that holds the addresses
 OWN_UPLINK = ("held", "yielding", "unset")
+# What a drain adds to a route-map: to the routes the machine sends, and to
+# those of its own pods
+DRAIN = {"TO-ENTRY": " set community graceful-shutdown additive", "OWN": " set local-preference 0"}
 VETH_MACS = ("02:00:00:00:77:01", "02:00:00:00:77:02")
 
 
@@ -202,7 +206,16 @@ def as_number(settings, own4):
     return settings["entryAsnBase"] + (int(ipaddress.ip_address(own4)) & 0x3FFFFF)
 
 
-def frr_config(template, settings, own4, entries, state):
+def drain_lines(config):
+    """[(entry of a route-map, what a drain adds)]. Not the routes of the
+    other nodes: `bgp graceful-shutdown` marks those too, peer after peer,
+    and for half a second an entry saw one node and gave it the connections
+    of all (D298)."""
+    entries = [line for line in config.splitlines() if line.startswith("route-map ")]
+    return [(entry, DRAIN[entry.split()[1]]) for entry in entries if entry.split()[1] in DRAIN]
+
+
+def frr_config(template, settings, own4, entries, state, drained=False):
     lines = "".join(f" neighbor {entry} peer-group ENTRIES\n" for entry in entries)
     values = {"@ROUTER_ID@": own4}
     if settings["entry"]:
@@ -213,6 +226,9 @@ def frr_config(template, settings, own4, entries, state):
         if marker not in template:
             raise ValueError(f"the FRR template lacks {marker.strip()}")
         template = template.replace(marker, value)
+    if drained:
+        for entry, line in drain_lines(template):
+            template = template.replace(f"{entry}\n", f"{entry}\n{line}\n")
     return template
 
 
@@ -312,7 +328,7 @@ def apply(settings):
         print(f"public-entry: ip {' '.join(command)}")
 
     with open(settings["frrTemplate"]) as file:
-        config = frr_config(file.read(), settings, own4, entries, state)
+        config = frr_config(file.read(), settings, own4, entries, state, os.path.exists(settings["drained"]))
     if write(settings["frrConfig"], config):
         print(f"public-entry: {len(peers)} peers, {len(entries)} entries, {state}")
         # not FRR itself: systemd drops a reload while a unit still starts
@@ -320,12 +336,26 @@ def apply(settings):
     write(settings["applied"], state + "\n")
 
 
-def say(settings, state):
-    """Tell the nodes at once; the reload that follows changes nothing.
-    FRR looks at a changed route-map only every few seconds, `clear ... soft
+def tell(settings, lines, more=()):
+    """FRR looks at a changed route-map only every few seconds, `clear ... soft
     out` makes it speak now (0.2 s, up to 4 s without) and ends no session."""
-    lines = ["configure terminal", "route-map HOLDER permit 10", f"set metric {METRICS[state]}", "end", *(f"clear bgp {family} unicast * soft out" for family in ("ipv4", "ipv6"))]
-    subprocess.run([settings["vtysh"], *(word for line in lines for word in ("-c", line))], stdout=subprocess.DEVNULL, check=False)
+    lines = ["configure terminal", *lines, "end", *(f"clear bgp {family} unicast * soft out" for family in ("ipv4", "ipv6")), *more]
+    return subprocess.run([settings["vtysh"], *(word for line in lines for word in ("-c", line))], stdout=subprocess.DEVNULL, check=False).returncode == 0
+
+
+def say(settings, state):
+    """Tell the nodes at once; the reload that follows changes nothing."""
+    tell(settings, ["route-map HOLDER permit 10", f"set metric {METRICS[state]}"])
+
+
+def drain(settings):
+    """Until the next boot: a reload of FRR on the way down keeps it."""
+    write(settings["drained"], "")
+    with open(settings["frrConfig"]) as file:
+        lines = drain_lines(file.read())
+    own = any(entry.startswith("route-map OWN ") for entry, _ in lines)
+    again = [f"clear bgp {family} unicast ::1 soft in" for family in ("ipv4", "ipv6") if own]
+    return tell(settings, [line for pair in lines for line in pair], again)
 
 
 def main():
@@ -335,8 +365,8 @@ def main():
     if action == "status":
         print(f"{settings['name']} {held_state(settings)}")
         return
-    if action not in ("apply", *ACTIONS):
-        sys.exit("usage: edge-entry status|hold|yield|stage|release [entry]")
+    if action not in ("apply", "drain", *ACTIONS):
+        sys.exit("usage: edge-entry status|hold|yield|stage|release|drain [entry]")
     if len(sys.argv) > 3 and sys.argv[3] != settings["name"]:
         sys.exit(f"edge-entry: '{sys.argv[3]}' is not served here, '{settings['name']}' is")
     root = os.geteuid() == 0
@@ -344,6 +374,8 @@ def main():
         os.makedirs(os.path.dirname(settings["lock"]), exist_ok=True)
     with open(settings["lock"], "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if action == "drain":
+            sys.exit(0 if drain(settings) else "edge-entry: FRR took no drain")
         if action != "apply" and put_state(settings, ACTIONS[action]):
             say(settings, ACTIONS[action])
         if root:

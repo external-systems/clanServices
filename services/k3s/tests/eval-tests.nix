@@ -2346,6 +2346,9 @@ in {
             floating = "other";
           }).alpha.config "is no 'floating' entry";
       };
+      # D298: a connection finds its node through any entry; a node that is
+      # none needs nothing
+      spreads = map (config: lib.filterAttrs (name: value: lib.hasInfix "fib_multipath_hash" name && value != null) config.boot.kernel.sysctl) [good.gamma.config combined good.alpha.config];
       frrBefore = map (name: good.${name}.config.systemd.services.frr.before) ["alpha" "gamma"];
       # D288: a node moves its traffic away as a shutdown begins; an entry
       # that is no node has none
@@ -2393,6 +2396,15 @@ in {
         named = false;
         refused = true;
       };
+      spreads = let
+        same = {
+          "net.ipv4.fib_multipath_hash_seed" = 141284159;
+          "net.ipv4.fib_multipath_hash_policy" = 3;
+          "net.ipv6.fib_multipath_hash_policy" = 3;
+          "net.ipv4.fib_multipath_hash_fields" = 55;
+          "net.ipv6.fib_multipath_hash_fields" = 55;
+        };
+      in [same same {}];
       frrBefore = [[] []];
       drains = [true true false];
       refusedCluster = true;

@@ -39,6 +39,7 @@
     entryQuery = "/run/tailnet-peers/${table}-entries.json";
     inherit stateFile;
     applied = "/run/public-entry/applied";
+    drained = "/run/public-entry/drained";
     lock = "/run/public-entry/lock";
     vtysh = "${config.services.frr.package or pkgs.frr}/bin/vtysh";
     nft = lib.getExe pkgs.nftables;
@@ -65,14 +66,13 @@
   # D288: the kubelet stops the pods at a shutdown without a word to the
   # API, so Cilium announces them to the end, and graceful restart keeps
   # its routes after that. A preference and no withdrawal (D234): the last
-  # node left still gets the traffic. The next start of FRR serves again.
+  # node left still gets the traffic. The next boot serves again.
   drainWatch = pkgs.writeShellApplication {
     name = "public-entry-drain-watch";
-    runtimeInputs = [pkgs.systemd pkgs.coreutils pkgs.gnused config.services.frr.package or pkgs.frr];
+    runtimeInputs = [pkgs.systemd pkgs.coreutils];
     text = ''
       drain() {
-        asn=$(sed -n 's/^router bgp //p' ${frrConfig})
-        vtysh -c 'configure terminal' -c "router bgp $asn" -c 'bgp graceful-shutdown'
+        ${lib.getExe entryTool} drain || return
         echo drained
         # for the entries to move
         sleep 3
@@ -94,8 +94,9 @@
     uplinks = [cfg.uplink];
     table = c.keeperTable;
     pref = c.keeperPref;
-    buckets = 1024;
     idleSeconds = 20;
+    inherit (c) selfHop;
+    inherit tailnetLink;
   });
   keeper = "${python "flow-keeper" ../../services/edge/flow-keeper.py} ${keeperSettings}";
 in {
@@ -240,9 +241,16 @@ in {
     };
 
     boot.kernel.sysctl = lib.mkIf cfg.entry {
-      # one connection stays on one node
-      "net.ipv4.fib_multipath_hash_policy" = 1;
-      "net.ipv6.fib_multipath_hash_policy" = 1;
+      # One connection stays on one node, through whichever entry it comes
+      # (D298): the same seed on all of them, for both families, and
+      # policy 3. Policy 1 takes a hash the network card or receive
+      # steering made, with a key of that machine.
+      "net.ipv4.fib_multipath_hash_seed" = entry.hashSeed cfg.name;
+      "net.ipv4.fib_multipath_hash_policy" = 3;
+      "net.ipv6.fib_multipath_hash_policy" = 3;
+      # addresses, protocol and ports
+      "net.ipv4.fib_multipath_hash_fields" = 55;
+      "net.ipv6.fib_multipath_hash_fields" = 55;
     };
 
     networking = {
