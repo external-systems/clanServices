@@ -170,7 +170,7 @@ in {
                 m.execute(f"systemctl cat {apply_unit}.service >/dev/null 2>&1")[0] == 0,
                 m.execute(f"systemctl cat {keeper}.service >/dev/null 2>&1")[0] == 0,
             )
-            for m in machines
+            for m in [alpha, beta, gamma]
         }
         fact(
             "K88 only the init server holds the bundle and its apply unit; every server runs the guards keeper",
@@ -178,7 +178,7 @@ in {
             f"(bundle, apply unit, keeper): {holders}",
         )
         alpha.wait_until_succeeds(f"systemctl show -p Result --value {apply_unit} | grep '^success$' >/dev/null", timeout=600)
-        for m in machines:
+        for m in [alpha, beta, gamma]:
             ok = False
             try:
                 m.wait_until_succeeds(f"systemctl start {keeper}.service", timeout=120)
