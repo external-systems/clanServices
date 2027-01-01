@@ -53,7 +53,7 @@ kube = import ../../lib/kube-cluster { inherit lib; };
 | `render.resolvePools` | The declared pools plus `extraPools` (the fabric pool). No per-machine pools (DP-K21). |
 | `assertions.mkClusterAssertions` | Cluster shape: one `clusterInit`, never exactly two servers, the instance name as Cilium cluster name, one resolved id, id > 127 needs explicit v4 CIDRs, CIDR pairs, pod CIDRs at least /24 and /64, every member has a fabric export, non-empty topology, settings uniform across members. |
 | `assertions.mkClusterWarnings` | An even server count above two. |
-| `assertions.mkPoolAssertions` | Pool block overlap (also with pod and Service CIDRs), `node-bgp` owner, a fabric IPv4 block of /25 or shorter (it holds the VIP). |
+| `assertions.mkPoolAssertions` | Pool block overlap (also with pod and Service CIDRs), a fabric IPv4 block of /25 or shorter (it holds the VIP). |
 | `assertions.mkBgpAsnAssertions` | A member's fabric node ASN must differ from the Cilium ASN (eBGP, D9). |
 | `flags` | The allowlisted distro flags (DP-K12). |
 | `mkFleetChecks` / `fleetChecksModule` / `clustersOf` | Fleet-wide checks from the `kube_cluster` exports (`clan.checks`): duplicate names, ids and Cilium ASNs, CIDR overlap on one fabric, a node in two clusters (D16), selective peers, `maxConnectedClusters`, mesh VIP collisions. Wire in with `clan.imports = [ kube.fleetChecksModule ]`. |

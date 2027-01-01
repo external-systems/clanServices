@@ -8,6 +8,7 @@
 # the second. Its sets are empty until the first answer, and an empty set
 # lets nobody in.
 {lib}: let
+  limits = import ./limits.nix {inherit lib;};
   setOf = xs: "{ ${lib.concatStringsSep ", " xs} }";
   link = "tailscale0";
   # Tailscale's own ranges: true on its link only
@@ -71,6 +72,20 @@
   tableName = instanceName: "kube-${instanceName}-tailnet";
 in {
   inherit link ranges tableName;
+
+  # What a member's Cilium is told of the link: there is one, and no
+  # address at evaluation.
+  facts = {
+    link,
+    mtu,
+  }: {
+    directRoutingDevice = link;
+    interfaces = [link];
+    linkMtu = mtu;
+    mtu = limits.podMtu mtu;
+    # DP-S1: sources that are true on this link only
+    insideRanges = lib.attrValues ranges;
+  };
 
   tags = instanceName: {
     server = "tag:${instanceName}-server";

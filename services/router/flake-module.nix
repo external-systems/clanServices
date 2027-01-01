@@ -10,7 +10,6 @@ in {
     modules.router = module;
     exportInterfaces = {
       router = ./router-interface.nix;
-      fabric_origin = ../../lib/fabric-origin-interface.nix;
     };
   };
 
@@ -22,7 +21,6 @@ in {
       exportInterfaces = {
         netif = ../netif/netif-interface.nix;
         router = ./router-interface.nix;
-        fabric_origin = ../../lib/fabric-origin-interface.nix;
       };
     };
   };
@@ -40,7 +38,6 @@ in {
       exportInterfaces = {
         netif = ../netif/netif-interface.nix;
         router = ./router-interface.nix;
-        fabric_origin = ../../lib/fabric-origin-interface.nix;
       };
     };
   };

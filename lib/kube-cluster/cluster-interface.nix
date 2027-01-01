@@ -15,43 +15,15 @@ in {
     };
 
     network = {
-      fabric = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "fabric";
-        description = ''
-          The routed-fabric instance this cluster's nodes are members of:
-          every member's node addresses, links, MTU and ASN come from
-          that instance's node_transport export (D58). A cluster names
-          a fabric or a site (`network.site`), never both and never
-          neither. The clusters of one fabric form one mesh group (D54).
-        '';
-      };
-      site = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "home";
-        description = ''
-          The site instance this cluster's nodes are nodes of
-          (specs/site.md): every member's node addresses, link and MTU
-          come from that instance's node_transport export, and pods are
-          routed between the nodes without a tunnel and without a fabric
-          (Cilium's `native` profile, Kubernetes IPAM). A cluster names
-          a site or a fabric (`network.fabric`), never both and never
-          neither. A site holds one cluster.
-        '';
-      };
       tailnet = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
+        type = lib.types.str;
         example = "tailnet";
         description = ''
           The headscale instance whose clients this cluster's nodes are
           (specs/tailnet-services.md §5). Headscale assigns the node
           addresses, and every node finds the others by tag at run time:
           a new server or worker needs no deploy on the others. Pods are
-          routed over the tailnet without a second tunnel. Instead of a
-          fabric or a site, never beside one.
+          routed over the tailnet without a second tunnel.
         '';
       };
       people = lib.mkOption {
@@ -113,7 +85,7 @@ in {
           when an underlay or a provider network uses 10.0.0.0/8 (pods
           would reach it unmasqueraded and lose the replies); then set
           `podCIDRv4` and `serviceCIDRv4` inside the new range. Every
-          cluster of one mesh group uses the same value (fleet-asserted).
+          cluster of the clan uses the same value (fleet-asserted).
         '';
       };
       nativeRoutingCIDRv6 = lib.mkOption {
@@ -123,7 +95,7 @@ in {
           Cilium's IPv6 native-routing CIDR (`ipv6-native-routing-cidr`).
           The pod and Service CIDRs must lie inside it (the derived
           fd10:<2id-1>::/56 and fd10:<2id>::/112 do inside the default).
-          Every cluster of one mesh group uses the same value
+          Every cluster of the clan uses the same value
           (fleet-asserted).
         '';
       };
@@ -172,7 +144,8 @@ in {
               type = lib.types.bool;
               default = false;
               description = ''
-                The pool's addresses are reached from outside the fabric
+                The pool's addresses are reached from outside the tailnet
+                through the cluster's entries (`edge`)
                 (the internet, a provider's network). A Service that
                 names a public pool may take any source range; every
                 other Service stays inside the cluster's allowed sources
@@ -181,34 +154,15 @@ in {
               '';
             };
             delivery = lib.mkOption {
-              type = lib.types.enum [
-                "node-bgp"
-                "shared-bgp"
-              ];
+              type = lib.types.enum ["shared-bgp"];
+              default = "shared-bgp";
               description = ''
-                How traffic reaches pool addresses + failure semantics
-                (D8). An address that moves between machines is a
-                `floating` edge entry, moved by the `floating-ip`
-                service (DP-K22), not a pool kind. node-bgp is the
-                owner-only BGP delivery: exactly one `owner` machine
-                advertises the pool's exact /32+/128 VIPs (no cross-node
-                ECMP), on the BGP plane (always rendered) and
-                loadBalancerClass: io.cilium/bgp-control-plane on drawing
-                Services (Cilium announces only that class or unset).
-                shared-bgp likewise requires the BGP plane and the
-                bgp-control-plane class; every healthy eligible node
-                advertises (FRR/upstream ECMP, ETP-Local withdrawal).
-                These pools are reached over the fabric; a public
-                address is an `edge` entry (specs/edge-ecmp.md).
-              '';
-            };
-            owner = lib.mkOption {
-              type = lib.types.nullOr lib.types.str;
-              default = null;
-              description = ''
-                The machine that owns a node-bgp pool: only that node's
-                Cilium advertises the pool's VIPs (D8 owner-only delivery).
-                Required for node-bgp pools; null otherwise.
+                How traffic reaches the pool's addresses (D8): every node
+                with a ready pod of the Service announces the address, and
+                an entry (`edge`) spreads the connections over them. The
+                one way there is. An address that moves between machines
+                is the `floating-ip` service's work (DP-K22), not a pool
+                kind.
               '';
             };
           };
@@ -223,10 +177,8 @@ in {
       '';
     };
 
-    # BGP v2 control plane (D9 revised): always rendered (D83). It
-    # delivers the BGP pool VIPs, the fabric pool's among them (D10,
-    # always rendered), and the pod-pool advertisements native routing
-    # requires (D49).
+    # BGP v2 control plane (D9 revised): Cilium announces the public pools
+    # to the FRR of its own node.
     bgp = {
       ciliumASN = lib.mkOption {
         type = lib.types.nullOr (lib.types.ints.between 1 4294967295);
@@ -239,16 +191,14 @@ in {
       };
     };
 
-    # The private fleet fabric (D10, round 17): one private shared-bgp
-    # pool derived from the cluster's CIDR space, carrying the pinned
-    # internal ClusterMesh apiserver IPv4 VIP at host offset 79 (D60).
-    # Member-facing private DNS is wholly day-2 (D22 amended).
+    # The cluster's private pool, `<cluster>-fabric` (D10): it carries the
+    # pinned internal ClusterMesh apiserver IPv4 VIP at host offset 79 (D60).
     fabric = {
       ipv4Block = lib.mkOption {
         type = lib.types.nullOr ip.types.ipv4Cidr;
         default = null;
         description = ''
-          Fabric pool IPv4 block. null derives 172.16.<ciliumId>.0/24.
+          Block of the private pool `<cluster>-fabric`, IPv4. null derives 172.16.<ciliumId>.0/24.
           The prefix must be /25 or shorter (at least 128 addresses: the
           ClusterMesh apiserver VIP lives at offset 79, D10 round 17).
         '';
@@ -257,7 +207,7 @@ in {
         type = lib.types.nullOr ip.types.ipv6Cidr;
         default = null;
         description = ''
-          Fabric pool IPv6 block. null derives fd11:<ciliumId>::/120 (256 addresses, like the IPv4 /24; the fabric carries at most 1024 LoadBalancer routes per cluster and family, DP-F5).
+          Block of the private pool `<cluster>-fabric`, IPv6. null derives fd11:<ciliumId>::/120 (256 addresses, like the IPv4 /24; a cluster's private pools hold at most 1024 addresses per family, DP-F5).
         '';
       };
     };
@@ -293,36 +243,17 @@ in {
     # D60 normalized ClusterMesh settings (replaces the old flat meshPeers
     # knob — breaking, no migration shims).
     mesh = {
-      # D166: a cluster on a site names its mesh group itself.
-      group = lib.mkOption {
-        type = lib.types.nullOr (lib.types.strMatching "[a-z0-9]([-a-z0-9]*[a-z0-9])?");
-        default = null;
-        example = "prod";
-        description = ''
-          The mesh group of a cluster on a site (`network.site`, D166):
-          the sites whose clusters name the same group are linked by
-          their gateways, IPv4 only (specs/site.md §5). Each such site
-          needs a machine with the site's role `gateway`. The pods of
-          the group's other clusters reach this cluster's pods as its
-          own do, and its machines and pods keep their own addresses
-          toward them. null: the cluster is linked to no other site.
-          On a fabric the group is the fabric (`network.fabric`, D54):
-          setting this there is an evaluation error. Cilium ClusterMesh
-          between the clusters of a group on sites is not built.
-        '';
-      };
-      # D54: full peering within one fabric instance is the default (null);
-      # an explicit list names selective peers (symmetric, non-transitive;
-      # fleet-asserted).
+      # D54: null is full peering among the clusters of the clan; an explicit
+      # list names selective peers (symmetric, non-transitive, fleet-asserted).
+      # Peering over the tailnet is not built yet (specs/tailnet-services.md §7).
       peers = lib.mkOption {
         type = lib.types.nullOr (lib.types.listOf lib.types.str);
         default = null;
         description = ''
-          Explicit ClusterMesh peers (cluster instance names) for selective
-          peering (D54). null (default) = full peering among the clusters
-          of the mesh group. Peering bounds the automatic cross-cluster
-          pod/Service route policy rendered into fabric filters; selective
-          peers must be symmetric and same-group (fleet-asserted).
+          Explicit ClusterMesh peers (cluster instance names), symmetric
+          (D54). null (default) = every cluster of the clan. **No peering
+          is built over the tailnet yet** (specs/tailnet-services.md §7):
+          the list is checked and connects nothing.
         '';
       };
 
@@ -394,9 +325,7 @@ in {
           Prefixes outside the cluster that a LoadBalancer Service may name
           in `loadBalancerSourceRanges`, beside what the cluster allows
           already: the members' node addresses, the pod CIDRs, the
-          fabric's `client` and `admin` leaves, its origins (the networks
-          of a router's zones with `fabric = true` on the cluster's
-          fabric, derived, SPEC.md D79) and the ClusterMesh peers. The
+          tailnet's ranges and the ClusterMesh peers. The
           admission policy `clan-service-sources` refuses any other range,
           in every namespace, `kube-system` included; a Service in a
           public pool may name any range. A LoadBalancer Service without
@@ -475,11 +404,8 @@ in {
         type = lib.types.enum ["off" "audit" "enforce"];
         default = "audit";
         description = ''
-          Cilium's host policy on a cluster that names a site
-          (`network.site`): the second gate of a node, rendered from the
-          same matrix as the nftables input rules (D151). It does
-          nothing on a cluster that names a fabric: Cilium's host
-          firewall is off there.
+          Cilium's host policy: the second gate of a node, rendered from
+          the same matrix as the nftables input rules (D151).
 
           `off`: no host policy. `audit` (the default): every node
           loads the policy, and a unit keeps its host endpoint in audit

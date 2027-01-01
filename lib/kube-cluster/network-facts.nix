@@ -19,72 +19,12 @@
     nullableStr = fact (t.nullOr t.str) null;
     nullableInt = fact (t.nullOr t.int) null;
     bool = fact t.bool false;
-    edge = t.submodule {
-      options = {
-        from = str "Source node or cluster name.";
-        to = str "Destination node or cluster name.";
-        kind = str "Declared relationship kind.";
-      };
-    };
-    graph = fact (t.listOf edge) [];
-    allocationPool = t.submodule {
-      options = {
-        name = str "Allocation pool purpose.";
-        cidr = str "Allocation pool CIDR.";
-      };
-    };
-    adjacency = t.submodule {
-      options = {
-        interface = str "Point-to-point WireGuard interface name.";
-        remote = str "Remote machine name.";
-        generator = strList "Shared public adjacency port, transfer4, and transfer6 allocation generators.";
-        keyGenerator = str "The adjacency's key-pair generator (same name on both ends, each machine's own store; SPEC.md D77).";
-        pskGenerator = str "The adjacency's preshared-key generator, shared by its two ends only (SPEC.md D77).";
-        ipv4 = nullableStr "Local transfer IPv4 address.";
-        ipv6 = nullableStr "Local transfer IPv6 address.";
-        prefix4 = str "Transfer IPv4 prefix.";
-        prefix6 = str "Transfer IPv6 prefix.";
-        port = nullableInt "Local UDP listen port.";
-        mtu = nullableInt "Derived WireGuard MTU.";
-        timerProfile = str "Symmetric FRR stability profile for this adjacency.";
-        endpoint = nullableStr "Remote public endpoint when declared; null means outbound-only or unknown.";
-        allowedIPs = strList "WireGuard crypto ACL derived from the route policy.";
-        sources = strList "The link contract's sources: what the peer may announce, and its transfer address.";
-        destinations = strList "The link contract's destinations: what the peer is sent routes for, and this end's transfer address.";
-      };
-    };
   in {
     schemaVersion = fact t.ints.positive 1 "Network facts schema version.";
     forwarding = bool "Whether any declared service enables host packet forwarding.";
-    fabricInside = strList "Links, beside a fabric's own, whose hosts may reach the fabric's addresses and a cluster's pod and Service addresses through this machine (SPEC.md D73; routed-fabric's guard and the kube guard `inet kube-<instance>` read it). Set by the service that owns the link: a router zone only with `fabric = true`.";
+    fabricInside = strList "Links, beside the tailnet's, whose hosts may reach a cluster's pod and Service addresses through this machine (the kube guard `inet kube-<instance>` reads it). Set by the service that owns the link: a router zone only with `fabric = true`.";
     node = {
       name = str "Clan machine identity.";
-    };
-    allocationPools = fact (t.attrsOf (t.listOf allocationPool)) {} "Allocation pools keyed by service/instance.";
-    fabric = lib.mkOption {
-      type = t.attrsOf (
-        t.submodule {
-          options = {
-            topology = str "Leaf or spine topology role.";
-            access = str "Member, client, or admin route-consumption access.";
-            drained = bool "Whether settings keep this member drained (DP-F22: graceful-shutdown and BFD admin down in frr.conf).";
-            forwarding = bool "Whether this node enables fabric or external packet forwarding.";
-            asn = nullableInt "Deterministic private node ASN.";
-            ipv4 = nullableStr "Stable fabric IPv4 address.";
-            ipv6 = nullableStr "Stable fabric IPv6 address.";
-            loopback = str "Stable-address dummy interface.";
-            adjacencies = lib.mkOption {
-              type = t.attrsOf adjacency;
-              default = {};
-              inherit readOnly;
-              description = "Declared routed adjacencies keyed by remote machine.";
-            };
-          };
-        }
-      );
-      default = {};
-      inherit readOnly;
-      description = "Declared routed-fabric memberships and adjacencies.";
     };
     clusters = lib.mkOption {
       type = t.attrsOf (
@@ -102,9 +42,6 @@
       default = {};
       inherit readOnly;
       description = "Declared Kubernetes cluster and native datapath facts.";
-    };
-    graphs = {
-      fabric = graph "Declared routed-fabric adjacency edges.";
     };
   };
 in {

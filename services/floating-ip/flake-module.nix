@@ -6,15 +6,6 @@
 }: let
   module = lib.modules.importApply ./default.nix {clanLib = inputs.clan-core.lib;};
   clanLib = inputs.clan-core.lib;
-  exportInterfaces = {
-    floating_ip = ./floating-ip-interface.nix;
-    edge = ../edge/edge-interface.nix;
-    netif = ../netif/netif-interface.nix;
-    node_transport = ../../lib/node-transport-interface.nix;
-    kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
-    tailnet = ../../lib/tailnet-interface.nix;
-    fabric_origin = ../../lib/fabric-origin-interface.nix;
-  };
 in {
   clan = {
     modules.floating-ip = module;
@@ -23,7 +14,9 @@ in {
 
   perSystem = {pkgs, ...}: {
     nix-unit.tests.floating-ip = import ./tests/eval-tests.nix {
-      inherit clanLib lib module exportInterfaces;
+      inherit clanLib lib module;
+      exportInterfaces = import ../../lib/export-interfaces.nix;
+      headscaleModule = self.clan.modules.headscale;
       edgeModule = self.clan.modules.edge;
     };
     # The provider contract (specs/floating-ip.md §5): every command and

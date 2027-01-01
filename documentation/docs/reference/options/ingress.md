@@ -17,7 +17,7 @@ Roles: `backend`, `bouncer`, `entry`, `reader`.
 | `endpoints.<name>.hostnames` | list of string | `[ ]` | The names routed to this backend. Empty with protocol `tcp` or `udp` only. |
 | `endpoints.<name>.instance` | null or string | `null` | The `ingress` instance that fronts it. Exactly one of `instance` and `tag`. |
 | `endpoints.<name>.middlewares` | list of string | `[ ]` | Middlewares of the instance (`middlewares.<name>`) a request passes, in this order. Never a Kubernetes object (D213). |
-| `endpoints.<name>.network` | null or string | `null` | The network the entry machines reach it over, by the name of its instance: a `site`, a fabric, a VPN. Null: the `site` both are in, else the fabric, else the one VPN; several of a kind are an evaluation error. |
+| `endpoints.<name>.network` | null or string | `null` | The network the entry machines reach it over, by the name of its instance: a LAN or a VPN. Null: the LAN both are in, else the one VPN; several of a kind are an evaluation error. |
 | `endpoints.<name>.path` | `string matching the pattern /.*` | `"/"` | A path prefix of the site. Endpoints share a hostname when their paths differ; the longest wins. |
 | `endpoints.<name>.port` | integer between 0 and 65535 (both inclusive) | `0` | Where the service listens. 0 is unset: an evaluation error of the instance. |
 | `endpoints.<name>.protocol` | one of "http", "https", "h2c", "tcp", "udp" | `"http"` | How Traefik speaks to the service. |
@@ -25,7 +25,7 @@ Roles: `backend`, `bouncer`, `entry`, `reader`.
 | `endpoints.<name>.readTimeout` | `null or (positive integer, meaning >0)` | `null` | Seconds a whole request may take to arrive (a large upload). Longer than the instance's `limits.timeouts.read` is an evaluation error: Traefik has this limit per entry point, not per site. |
 | `endpoints.<name>.tag` | null or string | `null` | A tag an `ingress` instance carries, instead of its name. |
 | `endpoints.<name>.tls` | one of "terminate", "passthrough" | `"terminate"` | `passthrough`: the service holds its own certificate and is found by its hostname in the TLS handshake. |
-| `sources` | list of string | `[ ]` | Addresses the entry machines come from beside those of the `site` or the fabric, as on a tailnet. |
+| `sources` | list of string | `[ ]` | Addresses the entry machines come from beside those of a LAN they share, as on a tailnet. |
 
 ## Role `bouncer` { #role-bouncer }
 

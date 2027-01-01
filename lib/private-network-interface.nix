@@ -1,6 +1,6 @@
 # Export interface `private_network`: a VPN a machine is in, for who
-# reaches a service over it (specs/ingress.md §7.2; D223). A site and a
-# fabric are in `node_transport`; this is for the others. One export is
+# reaches a service over it (specs/ingress.md §7.2; D223). A LAN is
+# in `node_transport`. One export is
 # one network, named by the exporting instance. Every leaf has a
 # default: the clan CLI deep-evaluates exports.
 {lib, ...}: let

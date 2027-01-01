@@ -259,8 +259,8 @@
       description = ''
         The smallest MTU on the path to the machine's peers through
         this link, when it is below the link MTU (GCP 1460, PPPoE
-        1492). netif does not set it on the link; it publishes it, and
-        routed-fabric sizes its tunnels from it (specs/netif.md N17).
+        1492). netif does not set it on the link; it publishes it
+        (specs/netif.md N17).
       '';
       example = 1460;
     };
@@ -600,7 +600,7 @@
         default = null;
         description = ''
           Underlay policy-routing table for this link (netif owns underlay
-          policy routing; routed-fabric owns fabric policy, D53). Null =
+          policy routing, D53). Null =
           no policy routing; gateways land in the main table. Kernel and
           Cilium tables {0,200,201,250,253,254,255,2004,2005} are reserved
           (250: the edge table floor, DP-G8).
@@ -638,8 +638,8 @@
       type = types.bool;
       default = false;
       description = ''
-        Export this link's static addresses as peer hosts for fabric
-        endpoint discovery (routed-fabric WireGuard endpoints). Requires
+        Export this link's static addresses as the machine's peer
+        hosts, which clan's own networking reads. Requires
         static addressing.
       '';
     };
@@ -862,7 +862,7 @@
           }
           {
             assertion = !r.endpoint || (r.static4 != [] || r.static6 != []);
-            message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'endpoint = true' without static addresses; fabric endpoint discovery requires at least one static IPv4 or IPv6 address";
+            message = "netif/${instanceName}: link '${logical}' of machine '${machineName}' sets 'endpoint = true' without static addresses; endpoint discovery requires at least one static IPv4 or IPv6 address";
           }
           {
             assertion =
@@ -936,8 +936,7 @@ in {
             exported first in 'peer.hosts' and as the 'netif' export's
             endpoint. Use when a stable public address (or, for a
             consumer that resolves names, a DNS name) is preferred over
-            link addresses. routed-fabric takes a literal address only:
-            a name here is an evaluation error there (D63).
+            link addresses.
           '';
         };
         modes = modeScope.option;
@@ -1025,7 +1024,7 @@ in {
       machineEndpoint = settings.endpoint;
 
       # Endpoint-enabled links contribute their static addresses for
-      # fabric endpoint discovery (routed-fabric dials these).
+      # clan's networking dials these.
       linkHosts = lib.concatLists (
         lib.mapAttrsToList (
           _: r:
@@ -1077,12 +1076,6 @@ in {
       minPathMtu = smallest (
         lib.filter (mtu: mtu != null) (lib.catAttrs "pathMtu" (lib.attrValues resolved))
       );
-      # A DHCP link that carries the default and says nothing about its
-      # MTU: transports would assume 1500, which is wrong on many clouds.
-      unsizedDhcpDefaults = lib.attrNames (
-        lib.filterAttrs (_: r: r.dhcp4 && v4Default r && r.mtu == null && r.pathMtu == null) resolved
-      );
-
       # The interface netif renders for one link, before extraSettings.
       mkIfstateBase = forwarding: logical: r: let
         link = settings.links.${logical};
@@ -1250,8 +1243,8 @@ in {
         resolved
       );
     in {
-      # The export carries what its consumers read: routed-fabric (MTU,
-      # DHCP, addresses), kube (interface, zone, gatewayInMain, addresses).
+      # The export carries what its consumers read: kube (interface,
+      # zone, gatewayInMain, addresses), ingress and router (addresses).
       exports = mkExports {
         peer.hosts = hosts;
         netif = {
@@ -1340,10 +1333,8 @@ in {
           ];
 
         warnings =
-          lib.optional (active && config.clan.networkFacts.fabric != {} && unsizedDhcpDefaults != [])
-          "netif/${instanceName}: machine '${machine.name}' is a fabric member and its DHCP link(s) ${lib.concatStringsSep ", " unsizedDhcpDefaults} carry the default route with neither 'mtu' nor 'pathMtu'; tunnels will assume 1500. Set 'pathMtu' to the provider's value (N17)"
           # E5 (N48): a guest on the bridge can send router advertisements.
-          ++ map (
+          map (
             logical: "netif/${instanceName}: link '${logical}' of machine '${machine.name}' is a bridge with 'bridge.guestPorts' and sets 'ra = true': any guest can then give this machine addresses and routes. Set 'ra = false' unless the bridge's own uplink is the only sender (N48)"
           ) (lib.attrNames (lib.filterAttrs (_: r: r.guestPorts && r.ra) resolved));
 

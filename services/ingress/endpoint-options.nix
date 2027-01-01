@@ -31,7 +31,7 @@ in {
       type = types.nullOr types.str;
       default = null;
       example = "home";
-      description = "The network the entry machines reach it over, by the name of its instance: a `site`, a fabric, a VPN. Null: the `site` both are in, else the fabric, else the one VPN; several of a kind are an evaluation error.";
+      description = "The network the entry machines reach it over, by the name of its instance: a LAN or a VPN. Null: the LAN both are in, else the one VPN; several of a kind are an evaluation error.";
     };
     protocol = mkOption {
       type = types.enum ["http" "https" "h2c" "tcp" "udp"];

@@ -8,7 +8,6 @@
 # services register.
 {
   edge = ../services/edge/edge-interface.nix;
-  fabric_origin = ./fabric-origin-interface.nix;
   floating_ip = ../services/floating-ip/floating-ip-interface.nix;
   host_service = ./host-service-interface.nix;
   ingress = ../services/ingress/ingress-interface.nix;

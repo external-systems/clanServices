@@ -10,10 +10,6 @@ in rec {
   clan = {
     modules.k3s = module;
     exportInterfaces = {
-      # D58/D72: the NEUTRAL node_transport schemaVersion 1 seam that a
-      # native transport provider (routed-fabric, or any third-party
-      # router) exports. k3s consumes ONLY this export.
-      node_transport = ../../lib/node-transport-interface.nix;
       kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
       tailnet = ../../lib/tailnet-interface.nix;
     };

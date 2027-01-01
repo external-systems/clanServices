@@ -1,6 +1,7 @@
 {
   module,
   edgeModule,
+  headscaleModule,
   exportInterfaces,
   clanLib,
   lib,
@@ -11,31 +12,37 @@
     services.openssh.enable = true;
   });
   baseInventory.instances = {
+    net = {
+      module.name = "headscale";
+      module.input = "self";
+      roles.client = {
+        settings.loginServer = "https://hs.test";
+        machines = lib.genAttrs ["b1" "b2" "n3"] (_: {});
+      };
+    };
+    web = {
+      module.name = "cluster-exports";
+      module.input = "self";
+      roles.server = {
+        settings.pools.public = {
+          blocks = ["198.51.100.10/32"];
+          public = true;
+        };
+        machines.n3 = {};
+      };
+    };
     edge = {
       module.name = "edge";
       module.input = "self";
-      roles.border = {
+      roles.entry = {
         settings = {
+          cluster = "web";
           uplink = "uplink";
-          gateway4 = "203.0.113.1";
-          entries.web = {
-            kind = "floating";
-            addresses = ["198.51.100.10/32"];
-          };
         };
-        machines.b1.settings.entries.fixed.addresses = ["198.51.100.32/28"];
-        machines.b2 = {};
-      };
-      roles.backend.machines.n3.settings.endpoint = "192.0.2.3";
-    };
-    # the backend is a fabric member (its ASN)
-    fabric = {
-      module.name = "fake-transport";
-      module.input = "self";
-      roles.node.machines.n3.settings = {
-        ipv4 = "10.9.0.3";
-        ipv6 = "fd09::3";
-        asn = 4200000003;
+        machines = {
+          b1 = {};
+          b2 = {};
+        };
       };
     };
     web-ip = {
@@ -54,14 +61,14 @@
   mkEvaled = inventory:
     clanLib.clan {
       self = {};
-      # the edge fixture holds the borders' public keys
-      directory = ../../edge/tests/fixtures;
+      directory = ./.;
       inherit exportInterfaces inventory;
       machines = machineConfigs;
       modules = {
         edge = edgeModule;
+        headscale = headscaleModule;
         floating-ip = module;
-        fake-transport = import ../../../tests/fake-transport.nix;
+        cluster-exports = import ../../../tests/cluster-exports.nix;
       };
     };
   configsOf = inventory: lib.mapAttrs (_: machine: machine.config) (mkEvaled inventory).config.nixosConfigurations;
@@ -81,28 +88,28 @@ in {
       b1 = (unit base.b1).serviceConfig.Restart;
       # D292: the node's identity is there first
       afterKube = lib.elem "rke2-server.service" (unit base.b1).after;
-      notOnBackend = base.n3.systemd.services ? floating-ip-web-ip;
+      elsewhere = base.n3.systemd.services ? floating-ip-web-ip;
       credentials = map (entry: builtins.head (lib.splitString ":" entry)) (unit base.b1).serviceConfig.LoadCredential;
       identity = lib.elem "kube-key:/var/lib/rancher/rke2/agent/client-kubelet.key" (unit base.b1).serviceConfig.LoadCredential;
       generator = base.b1.clan.core.vars.generators ? floating-ip-web-ip-credentials;
       shared = base.b1.clan.core.vars.generators.floating-ip-web-ip-credentials.share;
       robot = builtins.filter (name: !(lib.hasPrefix "kube" name)) (map (entry: builtins.head (lib.splitString ":" entry)) (unit (with' {instances.web-ip.roles.candidate.settings.provider.kind = "hrobot";}).b1).serviceConfig.LoadCredential);
-      # a deploy that moves the entry's anchor restarts the decider (it
-      # holds the new anchor); one that changes nothing does not
-      anchorRestarts = toString (unit base.b1).restartTriggers != toString (unit (with' {instances.edge.roles.border.settings.entries.web.slot = 9;}).b1).restartTriggers;
-      sameStays = toString (unit base.b1).restartTriggers == toString (unit (with' {instances.edge.roles.border.machines.b2.settings.gateway6 = null;}).b1).restartTriggers;
+      # a deploy that changes its settings restarts the decider; one that
+      # changes nothing of them does not
+      restarts = toString (unit base.b1).restartTriggers != toString (unit (with' {instances.web-ip.roles.candidate.settings.healthyFor = 9;}).b1).restartTriggers;
+      sameStays = toString (unit base.b1).restartTriggers == toString (unit (with' {instances.web.roles.server.settings.pools.private.blocks = ["172.16.1.0/24"];}).b1).restartTriggers;
     };
     expected = {
       b1 = "always";
       afterKube = true;
-      notOnBackend = false;
+      elsewhere = false;
       # the node's identity (rke2 here) and the provider's token
       credentials = ["kube-ca" "kube-cert" "kube-key" "kubeconfig" "token"];
       identity = true;
       generator = true;
       shared = true;
       robot = ["password" "user"];
-      anchorRestarts = true;
+      restarts = true;
       sameStays = true;
     };
   };
@@ -141,21 +148,20 @@ in {
     };
   };
 
-  # D247: a planned shutdown waits for the move; an instance without an
-  # entry has nothing to wait for.
+  # D247: a planned shutdown waits for the move.
   test_leave = {
     expr = {
       inhibits = lib.hasInfix "--what=shutdown --mode=delay" base.b1.systemd.services.floating-ip-web-ip-leave.serviceConfig.ExecStart;
-      notOnBackend = base.n3.systemd.services ? floating-ip-web-ip-leave;
+      elsewhere = base.n3.systemd.services ? floating-ip-web-ip-leave;
     };
     expected = {
       inhibits = true;
-      notOnBackend = false;
+      elsewhere = false;
     };
   };
 
-  # R15d, R16, R17: what the decider is told: the uplink and its
-  # gateway (health), the addresses (derived from the entry when not
+  # R15d, R16, R17: what the decider is told: the uplink
+  # (health), the addresses (derived from the entry when not
   # set), the provider record with this candidate's share of the budget.
   test_config = let
     # the config file's text, without building it
@@ -167,7 +173,7 @@ in {
     unnamed = with' {instances.web-ip.roles.candidate.machines.b1.settings.target = null;};
   in {
     expr = {
-      inherit (plain) uplink gateways stage;
+      inherit (plain) uplink stage;
       target = {inherit (plain) target target_url;};
       ownTarget = {inherit (read unnamed.b1) target target_url;};
       otherTarget = {inherit (read unnamed.b2) target target_url;};
@@ -178,9 +184,7 @@ in {
     };
     expected = {
       uplink = "uplink";
-      # the entry is IPv4 only
-      gateways = ["203.0.113.1"];
-      # an action is a list of commands (the entry's, then a site's hook)
+      # an action is a list of commands
       stage = [["edge-entry" "stage" "web"]];
       # a target that is set is used as it is
       target = {
@@ -229,8 +233,8 @@ in {
   # The eval errors.
   test_assertions = {
     expr = {
-      notBorder = failedAssertion (with' {instances.web-ip.roles.candidate.machines.n3.settings.target = "103";}).n3 "no border or entry of an edge instance";
-      notFloating = failedAssertion (with' {instances.web-ip.roles.candidate.settings.entry = "fixed";}).b1 "is no 'floating' entry";
+      notEntry = failedAssertion (with' {instances.web-ip.roles.candidate.machines.n3.settings.target = "103";}).n3 "no entry of an edge instance";
+      notFloating = failedAssertion (with' {instances.web-ip.roles.candidate.settings.entry = "other";}).b1 "is no 'floating' entry";
       deadline = failedAssertion (with' {instances.web-ip.roles.candidate.settings.lease.renewDeadline = 20;}).b1 "renewDeadline";
       # R16: a floating address outside the entry
       outside = failedAssertion (with' {instances.web-ip.roles.candidate.settings.addresses = ["198.51.100.11"];}).b1 "lies outside the entry";
@@ -277,7 +281,7 @@ in {
       clean = failedAssertion base.b1 "floating-ip/";
     };
     expected = {
-      notBorder = true;
+      notEntry = true;
       notFloating = true;
       deadline = true;
       outside = true;

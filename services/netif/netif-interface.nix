@@ -1,7 +1,7 @@
 # Export interface `netif`: the resolved underlay facts one netif
 # instance gives a machine (D53), and only what a consumer reads:
-# routed-fabric (WireGuard MTU, DHCP, static addresses) and the kube
-# services (a link's interface, zone, addresses and default route).
+# the kube services, `ingress` and `router` (a link's interface, zone,
+# addresses and default route).
 # Endpoints travel as `peer.hosts`, not here.
 #
 # Declared here and registered via `clan.exportInterfaces.netif` so every
@@ -23,8 +23,8 @@ in {
       default = null;
       description = ''
         Effective underlay MTU: the smallest resolved per-link MTU of
-        this instance (null when no link sets an MTU). Consumers derive
-        transport MTUs from it (WireGuard: underlay minus overhead).
+        this instance (null when no link sets an MTU). A consumer derives
+        a tunnel's MTU from it (underlay minus overhead).
       '';
     };
     pathMtu = mkOption {

@@ -4,16 +4,14 @@
 #
 # A row names its ports and the classes of sources it opens them to
 # (`members`, `servers`, `pods`, `meshPods`), never addresses: the caller resolves
-# the classes. Every rule also requires a fabric link or a local pod
-# link (`lxc*`, `cilium*`): routed-fabric never trusts a fabric link
-# (D75), and a pod is a source like any other.
+# the classes. Every rule also requires the tailnet's link or a local
+# pod link (`lxc*`, `cilium*`): a pod is a source like any other.
 #
 # Not in the matrix:
 #   - the HAProxy fronts: they bind loopback (§3.6), so no host and no
 #     pod reaches them;
 #   - etcd's metrics port 2381: it listens on loopback and the node's
-#     fabric addresses (D97), opened only by a scraper's row;
-#   - BGP and BFD: routed-fabric's (D73);
+#     tailnet addresses (D97), opened only by a scraper's row;
 #   - Service fronts (NodePorts, LoadBalancer addresses): Cilium serves
 #     them in eBPF before netfilter (§3.5).
 {lib}: let
@@ -109,28 +107,16 @@ in {
   renderMatrix = {
     rows,
     sources,
-    # this machine's fabric links; never empty (D76: a member always has
-    # a fabric)
+    # the tailnet's link; never empty
     guardInterfaces,
-    # The links by family, where a family's true senders arrive on one
-    # link only (specs/site.md §6): in an `hcloud` site IPv4 members and
-    # pods are true on the node link, IPv6 ones on the public link.
-    # { v4 = [..]; v6 = [..]; }; null: every link for both families.
-    guardInterfacesByFamily ? null,
   }:
-    assert lib.assertMsg (guardInterfaces != []) "kube-cluster firewall: a member without fabric links has no guarded rule (D76)";
+    assert lib.assertMsg (guardInterfaces != []) "kube-cluster firewall: a member without the tailnet's link has no guarded rule (D76)";
     let
-      guardOf = key: let
-        links =
-          if guardInterfacesByFamily == null
-          then guardInterfaces
-          else guardInterfacesByFamily.${key};
-      in "iifname ${setOf (quoted (links ++ ["lxc*" "cilium*"]))} ";
+      guard = "iifname ${setOf (quoted (guardInterfaces ++ ["lxc*" "cilium*"]))} ";
       line = family: key: row: let
-        guard = guardOf key;
         from = lib.unique (lib.concatMap (class: sources.${class}.${key}) row.from);
         # a row with `to` opens its ports on those addresses only: a
-        # host service is offered on the fabric address, never on the
+        # host service is offered on its declared address, never on the
         # underlay (DP-K24)
         to = row.to.${key} or null;
         daddr = lib.optionalString (to != null) "${family} daddr ${setOf to} ";
@@ -144,7 +130,7 @@ in {
       + "\n";
 
   # D151: the same rows as a Cilium host policy, the second gate of a
-  # node on a site (the native profile runs Cilium's host firewall on
+  # node (the native profile runs Cilium's host firewall on
   # every `devices` link). One object per node, selected by nothing but
   # the node that loads it (a file in the agent's static policy
   # directory). Ingress only: a node's own connections are not judged.
