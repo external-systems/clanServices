@@ -81,6 +81,16 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
+    # Cilium's HTTP and DNS rules on it (DP-K27).
+    rke2-tailnet-l7 = {
+      imports = [./tests/vm/tailnet-l7.nix];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) headscale netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
     # Three servers, the third added later, the first lost.
     rke2-tailnet-ha = {
       imports = [(import ./tests/vm/tailnet-ha.nix {inherit lib;})];

@@ -2153,12 +2153,25 @@ in {
       inside = lib.all (range: lib.elem range filter.deny) ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
       refusedWithout = failedAssertion (configOf false) unknown;
       acceptedWith = failedAssertion known unknown;
+      # DP-K27: with the packet's mark in the source check, Cilium's L7
+      # rules drop every IPv4 packet
+      markInSourceCheck = {
+        sysctl = known.boot.kernel.sysctl."net.ipv4.conf.all.src_valid_mark";
+        tailscaled = known.systemd.services.tailscaled.environment.TS_DEBUG_DISABLE_SRC_VALID_MARK;
+      };
+      # a start of tailscaled takes the pod routes away
+      routesFollow = lib.elem "tailscaled.service" known.systemd.services.k3s-k3s-pod-routes.partOf;
     };
     expected = {
       filtered = ["eth7"];
       inside = true;
       refusedWithout = true;
       acceptedWith = false;
+      markInSourceCheck = {
+        sysctl = 0;
+        tailscaled = "true";
+      };
+      routesFollow = true;
     };
   };
 

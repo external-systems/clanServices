@@ -649,6 +649,11 @@ Status: `proven` by `<distro>-hostile`. Source:
   proxy reach the proxy's socket (the redirect routes to `lo` by table
   2004 and keeps the pod's destination port). Nothing else carries the
   mark: Cilium overwrites a pod's own mark. `built`; hostile K35, K36.
+  On a cluster on the tailnet, IPv4 needs
+  `net.ipv4.conf.all.src_valid_mark = 0`: tailscaled sets it to 1 for a
+  strict `rp_filter`, and then the kernel drops every redirected packet.
+  No kube node has a strict one, so tailscaled is told to leave it
+  (`TS_DEBUG_DISABLE_SRC_VALID_MARK`); `<distro>-tailnet-l7`.
 
 ### 11.2 The kube guard table
 

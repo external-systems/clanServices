@@ -287,10 +287,12 @@ in {
       "${name}-pod-routes" = {
         description = "Announce this node's pod blocks on the tailnet";
         wantedBy = ["multi-user.target"];
-        # tailscaled-set writes the routes of the configuration: go again
-        # after it, and after a restart that may have met a new Node
+        # Every start of tailscaled starts tailscaled-set, which writes the
+        # routes of the configuration: none, and none accepted. So go again
+        # after each of them (`partOf` follows a restart, never a start),
+        # and after a restart that may have met a new Node
         after = ["tailscaled.service" "tailscaled-set.service" "tailnet-peers.service"];
-        partOf = ["tailscaled-set.service" runtimeUnit];
+        partOf = ["tailscaled.service" "tailscaled-set.service" runtimeUnit];
         serviceConfig = {
           Type = "exec";
           RemainAfterExit = true;

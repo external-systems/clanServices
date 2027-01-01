@@ -107,8 +107,8 @@ inventory.instances = {
   setting for it.
 - `rke2` takes `network.tailnet` too.
 
-The suites `k3s-tailnet-join`, `k3s-tailnet-hostile`, `k3s-tailnet-ha` and
-`k3s-tailnet-entry` prove it.
+The suites `k3s-tailnet-join`, `k3s-tailnet-hostile`, `k3s-tailnet-l7`,
+`k3s-tailnet-ha` and `k3s-tailnet-entry` prove it.
 
 ### Elastic workers
 

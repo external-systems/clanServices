@@ -2158,6 +2158,10 @@
             }
           );
 
+          # DP-K27: tailscaled sets src_valid_mark for a strict rp_filter,
+          # which no kube node has, and breaks Cilium's L7 rules on IPv4
+          systemd.services.tailscaled.environment = lib.mkIf onTailnet {TS_DEBUG_DISABLE_SRC_VALID_MARK = "true";};
+
           boot = {
             kernelModules = [
               "br_netfilter"
@@ -2165,6 +2169,11 @@
             ];
             kernel.sysctl = {
               "net.ipv4.conf.all.rp_filter" = lib.mkForce 2;
+              # DP-K27: with it the kernel looks a packet's source up
+              # under the packet's mark. Cilium's proxy mark leads to a
+              # local route there, so every IPv4 packet an L7 rule
+              # redirects is dropped
+              "net.ipv4.conf.all.src_valid_mark" = lib.mkForce 0;
               "net.ipv4.ip_forward" = lib.mkForce true;
               "net.ipv6.conf.all.forwarding" = lib.mkForce true;
             };

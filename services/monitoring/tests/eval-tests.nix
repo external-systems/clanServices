@@ -488,6 +488,8 @@ in {
       # D292: they never give up
       limits = map (name: machines.mon.systemd.services.${name}.unitConfig.StartLimitIntervalSec) ["prometheus" "alertmanager"];
       owned = machines.mon.clanServices.networking.owners.monitoring-monitoring.interfaces;
+      # a start of tailscaled takes the announced addresses away
+      announceFollows = lib.elem "tailscaled.service" machines.mon.systemd.services.monitoring-announce.partOf;
       queries = lib.mapAttrs (_: query: query.tags) machines.mon.clanServices.tailnetPeers.queries;
       serverTags = (of "server").tags;
       targetTags = (of "target").tags;
@@ -506,6 +508,7 @@ in {
       listen = "10.90.0.1";
       limits = [0 0];
       owned = ["^monitoring0"];
+      announceFollows = true;
       queries = {
         monitoring-monitoring-targets = ["tag:monitoring-target"];
         monitoring-monitoring-k3s-nodes = ["tag:k3s-server" "tag:k3s-worker"];
