@@ -17,8 +17,8 @@ G15, G20, G22).
 
 The router's table judges a packet only when it enters or leaves
 through a **router link**: the WAN link or a zone's link. Every other
-link of the machine is **unzoned** (a fabric's WireGuard links, Cilium's
-links, a VPN): the NixOS firewall judges it, as on any machine. So a
+link of the machine is **unzoned** (the tailnet's, Cilium's
+links, another VPN): the NixOS firewall judges it, as on any machine. So a
 router can be a Kubernetes node. The NixOS firewall must stay on; on a
 router link a packet passes both.
 
@@ -27,22 +27,21 @@ What may cross between the two sides is named, default deny:
 - The cluster always reaches the WAN.
 - `zones.<zone>.fabric = true` (default off; G32): the zone and the
   cluster's pods, members and services may reach each other, in both
-  directions, and the zone's link is inside the fabric
-  (`clan.networkFacts.fabricInside`, SPEC.md D73), so routed-fabric's
-  guard lets the zone's hosts through. The router cannot tell who
+  directions, and the zone's link counts as inside
+  (`clan.networkFacts.fabricInside`, SPEC.md D73), so the cluster's
+  guards let the zone's hosts through. The name is older than the tailnet. The router cannot tell who
   opened a flow there: Cilium sends a pod's packets straight out of the
   zone's link, past the router's table. For a zone without it the
   router drops what the zone sends towards the cluster, so no
   connection forms.
-- **Label what a zone may reach.** For Cilium a host of a fabric zone
+- **Label what a zone may reach.** For Cilium a host of such a zone
   is `world`: it reaches only pods labelled `clan.lol/outside=allow`,
   or pods in a namespace with that label (SPEC.md H21). A Service
   front also checks its source ranges: name the zone's networks there.
 - **The source pods see.** The zone's host keeps its own address on
-  every path. The router publishes the static networks of its fabric
-  zones as its fabric origin (`fabric_origin`); routed-fabric carries
-  them as this machine's own routes and sources. So every pod, on this
-  node or another, sees `world` (H21). Nothing is translated.
+  every path to a pod on this node, and the pod sees `world` (H21).
+  Nothing is translated. The tailnet does not carry the zone's networks
+  to other nodes.
 - `wanPorts.tcp`, `wanPorts.udp`: ports of the router itself that the
   WAN may reach. Empty by default: nothing enters. **Name 22 here
   before the first deploy if you deploy over the WAN.**
@@ -80,5 +79,5 @@ inventory.instances.edge = {
 
 Not built yet (frozen, `specs/gateway.md` G16, G17): a second WAN,
 several routers. Also open: the HaGeZi blocklist package,
-port forwards (G12 class 3), the mDNS reflector, metrics on the fabric
+port forwards (G12 class 3), the mDNS reflector, metrics on the tailnet
 address (G18), the hairpin source rewrite of G20 (G20).

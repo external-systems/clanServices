@@ -1,123 +1,67 @@
 # Networking
 
-The data plane is inventory-owned host networking (`netif`), an encrypted
-routed fabric (`routed-fabric`: per-adjacency WireGuard, FRR/Zebra routing),
-and Cilium with native routing only (D72). IfState 2.5.x
-owns every static link, address, route, rule, and sysctl and reconciles them
-live; systemd-networkd, netdevs, and scripted networking are gone. The
-fabric uses **`leaf`/`spine`** roles and a generic neutral `node_transport`
-export consumed by both distros. There is no Cilium tunnel mode and no
-`wireguard-mesh` service (D72).
+A clan has one network between its machines: its **tailnet**, run by the
+clan's own Headscale. Kubernetes nodes, entries, monitoring and the
+admins' laptops are all clients of it.
+
+| Layer | Service | What it does |
+| --- | --- | --- |
+| Host links | `netif` | Addresses, routes, DNS and Wi-Fi of every machine |
+| Between machines | `headscale` | The tailnet: encrypted, one address per machine, one policy |
+| Pods and Services | `k3s`, `rke2` | Cilium with native routing over the tailnet |
+| Public addresses | `edge`, `floating-ip` | An entry machine spreads a public address over the nodes |
+| HTTP on a host | `ingress` | Traefik for the services of machines |
+
+There is no other transport and no option that chooses one. The designs
+are `specs/tailnet.md` and `specs/tailnet-services.md`; the services that
+did this before are gone (D300) and stay in git history.
 
 ## Host links: `netif`
 
-`netif` declares the core host network in `inventory.nix`, multi-instance
-and multi-link (D53): one instance per segment — a site LAN, a public
-uplink, an SFP+ group — with segment defaults and per-machine/per-link
-overrides. Links may be physical, VLAN, bond, or bridge, with DHCP/RA or
-static addressing, prefixes, gateways (on-link and default), static and
-policy routes, MTU, DNS, and firewall trust. A host may join several
-instances (public + private NICs, multi-NIC routers); cross-instance checks
-enforce unique link ownership, a single host default route, and
-non-conflicting DNS. See [netif](../services/netif.md) for the contract and
-inventory example.
+`netif` declares the host network in the inventory: one instance per
+segment (a LAN, a public uplink), with defaults and overrides per machine
+and link. Links may be physical, VLAN, bond or bridge, with DHCP, router
+advertisements or static addresses. IfState renders them and changes them
+live, as one transaction: a generation whose gateways do not answer is
+rolled back. See [netif](../services/netif.md).
 
-`routed-fabric` consumes `peer` endpoint exports from `netif` or another
-underlay service and owns all fabric policy routing. `netif` links never
-become a shared-L2 Kubernetes datapath.
+A Kubernetes node names its uplink there. Pods leave the cluster by it,
+behind their node's address.
 
-## Flat L3 transport: one WireGuard interface per derived adjacency
+## Between machines: the tailnet
 
-Every fabric machine has stable dual-stack `/32` and `/128` addresses on a
-fabric loopback/dummy interface. These are the node InternalIPs, FRR
-router ID, and API/HAProxy transport addresses.
+- **One Headscale per clan**, on a machine outside every cluster
+  (`headscale`, role `server`). It hands out the addresses and the policy.
+- **Traffic goes directly** between two machines, encrypted with
+  WireGuard. With no direct path it goes through a relay of the clan
+  (role `relay`). Tailscale's public relays are off.
+- **No address is written down.** A machine finds its peers by tag when it
+  runs (`tailnet-peers`). A new node needs no deploy on the others.
+- **The policy is generated.** Each service exports its tags and what they
+  may reach; everything else is refused (D266).
+- **The MTU** is 1360, one value for the whole tailnet (`mtu` of the role
+  `client`, D267). With an entry 1320 is the smallest that works.
+- **When Headscale is down**, running machines keep talking, and a
+  rebooted one comes back with its cached map when a relay runs on another
+  machine (D268). Joining and policy changes wait.
 
-The topology is **spine/leaf** (D59): the adjacency graph is derived, not
-mutually listed — every unordered spine pair is automatically adjacent,
-every leaf attaches to every spine by default (an explicit per-leaf spine
-subset is allowed), and leaves never peer with leaves. Two spines are the
-HA default with no arbitrary maximum; spines forward and readvertise
-between leaves, and leaves never provide transit. For every adjacency in
-the derived graph — leaf↔spine and spine↔spine —
-`routed-fabric` renders exactly one point-to-point WireGuard interface with
-one peer, deterministic transfer prefixes, and a deterministic
-instance/peer-derived name of at most 15 characters. There is no
-multi-peer interface and no second set of auxiliary routed interfaces.
+Machines keep their public SSH port. The tailnet is never the only way to
+repair a machine.
 
-This shape is required by WireGuard's cryptokey routing: `AllowedIPs`
-selects the peer inside one interface, so duplicate entries across two
-peers on that interface cannot provide ECMP. The same prefixes on
-*different* one-peer interfaces are valid; Linux ECMP selects an interface
-per flow, then WireGuard finds the one peer.
+## The cluster on the tailnet
 
-`AllowedIPs` is both **outbound selection and the inbound source ACL**
-(D51), and it must include the transit prefixes a peer is authorized to
-carry through this machine — a spine's leaf-facing interfaces carry the
-other leaves' prefixes, or readvertised traffic dies in cryptokey routing
-even with BGP accepted. AllowedIPs and FRR route filters come from one
-resolved policy. Shared VIPs are allowed on each advertiser interface,
-node-owned BGP VIPs only on the owner interface, pod routes on
-Kubernetes/admin interfaces, and ClusterIPs only on admin interfaces. A
-default route never enters the fabric, as a route or as an ACL entry
-(D77). Outside traffic enters by the `edge` service, never by the fabric
-(D82).
+A cluster names its tailnet in `network.tailnet`. Then:
 
-Every link keeps a 25-second WireGuard keepalive. NAT or outbound-only
-leaves omit an endpoint and dial reachable spines; the keepalive holds
-their NAT mapping open. Two NAT sites both work through the spines.
-Private endpoints are acceptable when actually reachable — every adjacency
-needs at least one reachable side, checked before peering is advertised.
-MTU derives from the underlay link export, else from the member's
-`underlayMtu`, else 1500. The pod MTU is 16 bytes under the smallest
-WireGuard link MTU (D58, DP-F16).
+- a node's address is its tailnet address, IPv4 and IPv6;
+- a node announces its own pod blocks as routes of the tailnet; the
+  cluster's tags approve them;
+- HAProxy on loopback reaches the servers it found by tag;
+- two gates stand before a node's Kubernetes ports: the tailnet's policy,
+  and a table of the host that knows the nodes by tag;
+- etcd stays inside one site: k3s does not support it across sites.
 
-## FRR and Zebra
-
-Every fabric machine runs one integrated `services.frr` configuration with
-`bgpd`, `bfdd`, and Zebra. `routed-fabric` renders it atomically from
-inventory and exports. Distro services publish cluster facts and render
-Cilium resources; they do not contribute a second routing stack.
-
-Fabric FRR instances use unique private 32-bit node ASNs and eBGP, one
-session per address family over each adjacency, with `next-hop-self` on
-spine readvertisement. There is **no iBGP and no route reflector** (D51) —
-the spine topology replaces them. Policy is mandatory: `bgp
-ebgp-requires-policy`, explicit address-family activation, prefix-lists/route-maps, and
-maximum-prefix limits. FRR's default ECMP width (64, its compile-time limit; no option) and
-`bgp bestpath as-path multipath-relax` preserve shared-VIP and dual-spine
-ECMP; every member hashes ECMP per flow (L4,
-`fib_multipath_hash_policy = 1`). BFD monitors every FRR-FRR path.
-
-Cilium has no BFD in 1.20, so its local session uses 3-second keepalive,
-9-second hold, and 5-second connect retry. Cilium dials only local FRR at
-`::1`, without `localPort`. FRR enables reserved-range and martian-next-hop
-handling and rewrites the loopback next hop to the node's stable transport
-address before redistribution.
-
-Zebra installs accepted remote routes into the kernel. Normal eBGP
-next-hop rewriting makes each path resolve through its corresponding
-WireGuard interface. BGP distributes reachability; the kernel and Cilium
-forward the packets.
-
-NixOS reload behavior matters: configuration-only changes reload through
-`frr-reload.py`. On FRR 10.7.1, reload also starts newly enabled daemons
-without restarting bgpd (probe-verified); a full `systemctl restart frr` is
-not required for daemon-set changes. Preview with
-`frr-reload.py --test --confdir /etc/frr /etc/frr/frr.conf`; a non-empty
-add/delete delta still exits zero, so convergence checks inspect the output.
-The NixOS module does not open BGP or BFD firewall ports automatically.
-
-## The transport seam (D58)
-
-The transport is routed-fabric's **`node_transport` export
-(schemaVersion 1)** — stable dual-stack node addresses, the node ASN, the
-bare underlay endpoint, datapath interfaces keyed by Linux interface name
-with MTU, and one `directRoutingDevice`. A cluster names its fabric
-instance in `network.fabric` and reads only that instance's export (D72,
-D84). There is no route-exchange or mode field: routing is always native.
-Cilium's MTU (the pod MTU) is 16 bytes under the minimum interface MTU.
-`cilium.helmValues` may not contradict the derived devices,
-`directRoutingDevice` or MTU.
+One cluster is one trust zone: a worker that somebody took over can claim
+the address of a pod on another node.
 
 ## Native-routed Cilium
 
@@ -143,14 +87,13 @@ fails at eval.
 - BPF host routing (set explicitly; `enable-host-legacy-routing: false`);
 - netkit pod devices; BPF TPROXY off (netkit refuses it);
 - the bandwidth manager with BBR;
-- multi-pool pod IPAM, always; dual-stack; BPF masquerade;
+- pod blocks from the Node object (`ipam: kubernetes`), one per family;
+  dual-stack; BPF masquerade;
 - Maglev and PMTU discovery;
 - connection tracking with a jiffies clock and per-CPU table pools, the
   tables sized from 1 % of the node's memory (D100; set at cluster
   creation);
-- no XDP acceleration (D99): the WireGuard links take no driver XDP, and
-  XDP would answer a ClusterIP before the destination guard judges the
-  sender;
+- no XDP acceleration (D99): the tailnet's link takes no driver XDP;
 - LB-IPAM only: there is no Node IPAM, every LoadBalancer address comes
   from a pool;
 - no VXLAN or Geneve.
@@ -197,23 +140,15 @@ is off, or the datapath mode, bandwidth manager or CT clock differ from the
 profile. Netkit needs Linux 6.7 or newer (an evaluation error
 otherwise); the pinned NixOS kernel is 6.18.
 
-`auto-direct-node-routes` is false because the per-adjacency WireGuard
-fabric is routed L3, not shared L2. Cilium advertises local
-`CiliumPodIPPool` allocations to local FRR; FRR distributes them and Zebra
-installs remote routes. Native Cilium delegates non-local pod traffic to
-that FIB.
+`auto-direct-node-routes` is false: tailscaled installs the routes to the
+other nodes' pod blocks.
 
-Dual-stack native-routing CIDRs (`network.nativeRoutingCIDRv4/v6`,
-default `10.0.0.0/8` and `fd10::/16`) cover every pod and Service CIDR
-in the ClusterMesh trust domain: an evaluation error otherwise, and a
-fleet check keeps them equal on one fabric. Change them when an
-underlay uses 10/8, and set the pod and Service CIDRs inside. The
-underlay check reads them in both families: a member's netif link
-address inside a native-routing CIDR is an evaluation error, since pods
-would reach that network unmasqueraded (R25). Cilium device configuration covers all fabric interfaces.
-A ClusterMesh group shares one `maxConnectedClusters` (D54 revised):
-members need non-overlapping pod CIDRs and working cross-cluster pod
-routes before readiness.
+The native-routing CIDRs (`network.nativeRoutingCIDRv4/v6`, default
+`10.0.0.0/8` and `fd10::/16`) cover every pod and Service CIDR of the
+clusters that are meshed: an evaluation error otherwise. Change them when
+an uplink uses 10/8, and set the pod and Service CIDRs inside. An address
+of a `netif` link inside them is an evaluation error, since pods would
+reach that network unmasqueraded (R25).
 
 ## LoadBalancer arbitration
 
@@ -224,9 +159,8 @@ routes before readiness.
   own ports past its firewall.)
 - **A Service draws from a pool** by the label `clan.lol/pool: <pool name>`
   and the class `io.cilium/bgp-control-plane`. The class requests an
-  address, not an advertisement; BGP selectors announce only `node-bgp`
-  and `shared-bgp` pools. `io.cilium/lb-ipam` is not a Cilium-handled
-  class.
+  address, not an announcement: only public pools are announced, to the
+  cluster's entries. `io.cilium/lb-ipam` is not a Cilium-handled class.
 - **No pool holds a node's own address** (a build error), and a requested
   address must lie in the pool the Service names (admission). Only
   `kube-system/clustermesh-apiserver` may request the internal mesh VIP
@@ -234,71 +168,39 @@ routes before readiness.
 - **A pool never gives out a CIDR's first or last address** (R38): no
   network address and no IPv6 subnet-router anycast address.
 - **At most 1024 addresses per family** in a cluster's private pools
-  together (the fabric pool included), and again in its public pools
-  together (R1, DP-F5): the fabric counts at most 1024 LoadBalancer
-  routes per cluster and family, so no tenant can push a fabric session
-  past its limit. More is an evaluation error.
-  The default fabric blocks are `172.16.<id>.0/24` and
+  together (`<cluster>-fabric` included), and again in its public pools
+  together (R1): every address in use is one route. More is an evaluation
+  error. The blocks of `<cluster>-fabric` are `172.16.<id>.0/24` and
   `fd11:<id>::/120`.
 - **`externalTrafficPolicy` is `Local`** on every LoadBalancer: admission
   sets it. A front never hides the sender.
 
 Public exposure uses **explicit pools** marked `public = true`: only a
 Service in such a pool may take a source range outside the cluster's
-allowed sources. A public pool is no fabric space: the fabric carries
-no route to it, and `edge` brings its addresses in (DP-K29). There is no
-implicit Internet publication of fabric VIPs. servicelb/klipper stays
-disabled. Cilium LB IPAM allocates addresses; BGP delivers them.
+allowed sources. `edge` brings its addresses in (DP-K29). Nothing is
+published by itself. Cilium's LB-IPAM hands out the addresses; servicelb
+stays disabled.
 
-## Two delivery modes
+## Delivery
 
-| Delivery | Delivery behavior |
-| --- | --- |
-| `node-bgp` | Only the `owner` machine advertises exact VIPs; no cross-node ECMP |
-| `shared-bgp` | Every node with a ready backend advertises; routers ECMP |
+One delivery exists, `shared-bgp`: every node with a ready backend
+announces the address, and the entries spread the connections over them.
+`externalTrafficPolicy: Local` takes a node out when its last backend goes.
 
-A floating address is no delivery mode: it is an `edge` entry, moved
-between borders by the `floating-ip` service (D8, DP-K22).
+A floating address is no delivery mode: the `floating-ip` service moves it
+between the entries of the cluster (DP-K22).
 
-Use `node-bgp` for node-owned public IPv4 extras and carve-outs of the
-node's routed IPv6 subnet, where BGP delivery exists. Per-node
-advertisements select only that owner's pool. ETP Local withdraws the VIP
-when no eligible local backend exists, so consumers must keep eligible
-backends on the owner.
+Every cluster also has the private pool `<cluster>-fabric`. Its name is
+older than the tailnet and stays, because live clusters have it. Host
+offset `0x79` in it is the ClusterMesh apiserver's IPv4 address (D60).
+The tailnet carries no route to a private pool: an admin reaches such a
+Service through the API (`kubectl port-forward`) or on a public address
+with source ranges.
 
-Use `shared-bgp` for private fabric VIPs. Every healthy eligible node
-advertises the same `/32` or `/128`; FRR keeps all equal paths (up to
-64, its default) and hashes per flow. One VIP is never advertised from
-two clusters.
+## DNS
 
-The default private `<instance>-fabric` pool is shared-bgp and carries the
-pinned clustermesh-apiserver internal IPv4 VIP — **host offset `0x79` is
-ONLY that apiserver VIP** (D60); control-plane exposure is IPv4-only:
-clustermesh-apiserver's etcd listens on IPv4 only. The mesh runs on
-fabric IPv4, which every member has
-(D98). Kube-api mirror-Service VIP allocation
-(D30) is separate and planned; it cannot share the ClusterMesh VIP. The
-pool never carries a member-facing DNS VIP: member DNS is day-2 entirely
-(D22 amended).
-Public BGP pools
-require upstream-routed address space and a controlled router. Dynamic
-residential IPv4 BGP and heterogeneous multi-WAN inbound failover are not
-goals; use DNS failover for the latter.
-
-## Route consumption (member DNS is day-2)
-
-Route consumption is the per-machine `access` switch, orthogonal to
-topology (D56) — `access = member` (the default) provides fabric transport
-and automatic native pod routes on Kubernetes nodes. `access = client` adds
-fabric-pool LoadBalancer-VIP routes only. `access = admin` adds explicit
-pod/ClusterIP route consumption. There is no border (D82): public
-addresses enter by the `edge` service, never by the fabric.
-
-Ordinary clients do not receive pod or ClusterIP routes, and
-`cluster.local` is never served to them. No cluster DNS is served to
-fabric members in the MVP (D22 amended 2026-10-25): members get routes
-only and resolve cluster names day-2 via Kubernetes-side automation such
-as external-dns.
+`cluster.local` is never served outside the cluster. Machines of the
+tailnet have names in MagicDNS (`<machine>.<baseDomain>`).
 
 ## Firewall posture
 
@@ -319,7 +221,7 @@ So both `nixos-fw` rpfilter and input accept exactly:
 meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept
 ```
 
-- On every link: a remote client's redirect arrives on a fabric link.
+- On every link: a remote client's redirect arrives on the tailnet's link.
 - A pod cannot forge the mark the host sees: Cilium overwrites it, and
   `NET_ADMIN` needs a `privileged` namespace. The hostile suites prove
   it (K35, K36).
@@ -328,17 +230,8 @@ Hubble's peer port 4244 opens to the pod ranges of the mesh group only
 (row `hubble`). The metrics ports (9962 to 9965, etcd's 2381) open to
 a monitoring server's row only.
 
-The API listens on transport only. Public ports open only where a
-Service exposes them. WireGuard is restricted to configured underlays; BGP/BFD is
-restricted to the node-local Cilium session on the loopback and to the
-peer of each fabric link, on that link. The fabric is
-no trust zone: each fabric link carries only its link contract, enforced
-by one guard table per member (D73), and the cluster ports open by
-source from one matrix (D76). VM tests assert positive connectivity and
-negative exposure (`hostile-fabric`, `<distro>-hostile`).
-
-The official `mycelium`, `yggdrasil`, and `wireguard` meshes are
-alternative **overlays**, not underlays (D55) — none can replace the
-routed, filtered, ACL'd fabric datapath. The useful seam for any
-alternative transport is the standard `peer` export set that `netif`
-already publishes.
+Public ports open only where a Service or a host service opens them. BGP
+and BFD are open on the tailnet only, between the nodes and the entries of
+one cluster. The tailnet is no trust zone: its policy and the table of each
+host open ports by tag. The suites assert what works and what stays closed
+(`<distro>-tailnet-hostile`, `<distro>-tailnet-entry-node-hostile`).

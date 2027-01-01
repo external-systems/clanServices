@@ -28,7 +28,8 @@ of decision N20 in the contract.
 | Joining Wi-Fi, and DHCP and roaming on Wi-Fi | iwd |
 | NAT, port forwarding, firewall rules beyond "trusted or not" | the `router` service, built on netif's zones ([design](../gateway/index.md)) |
 | DHCP server, router advertisements for others, DNS server | the `router` service |
-| WireGuard tunnels, BGP, fabric addresses | `routed-fabric` |
+| The network between machines | `headscale` (the tailnet) |
+| BGP and the public addresses of a cluster | `k3s`, `rke2`, `edge` |
 | Pod and Service networking, node addresses | `k3s`, `rke2`, Cilium |
 | VPN clients | Tailscale; NetBird and Cloudflare WARP are planned |
 | Container and VM ports | Docker, Podman, the hypervisor |
@@ -57,7 +58,7 @@ of decision N20 in the contract.
 | run a new VPN client | a registry owner; a preset once a test proves it |
 | run VMs with their own public addresses | a netif bridge with `bridge.guestPorts = true`; the guest's address is set in the guest |
 | add a mode to a machine | the `modes` service |
-| reach pod IPs from a laptop | `routed-fabric`, in an IfState mode |
+| reach a cluster's API from a laptop | the tailnet: a `client` of `headscale`, in any mode |
 
 ## Where the packages come from
 

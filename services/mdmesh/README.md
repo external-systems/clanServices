@@ -25,7 +25,7 @@ inventory.instances = {
 ```
 
 One instance per machine. The entry is this machine, or other machines
-on one network with it (a `site`, a fabric or a VPN); not both.
+on one network with it (the tailnet or another VPN); not both.
 
 ## The first login
 

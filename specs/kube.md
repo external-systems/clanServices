@@ -20,7 +20,7 @@ Code comments cite old `SPEC.md` sections. The map:
 | §6.11 manifests, GitOps | §10 |
 | §6.12 assertions and firewall | §11 |
 | §6.14 control domain | §14 |
-| §6.3, §6.13, §6.15 | `specs/routed-fabric.md` |
+| §6.3, §6.13, §6.15 | gone with the fabric (D300) |
 
 ## 1. Model and ownership
 
@@ -30,20 +30,14 @@ Code comments cite old `SPEC.md` sections. The map:
   names, supervisor port, add-ons, config keys, how the CA tree is
   seeded. A fix goes in `service.nix` unless it is a distro field.
 - `lib/kube-cluster/` is private, not a clan service.
-- A cluster's nodes ride one transport: a fabric (D76) or a site
-  (D162, D176). Exactly one of `network.fabric` (the routed-fabric
-  instance, D84) and `network.site` (the `site` instance) is set; an
-  evaluation error otherwise. The services read only that instance's
-  `node_transport` export (D58).
-- This file describes a cluster on a fabric. What differs on a site
-  (the `native` Cilium profile, Kubernetes IPAM, no BGP object, no
-  FRR; on an `hcloud` site no allocator: every node writes its own
-  pod blocks) is `specs/site.md` §4.2, and the gates of a node of a
-  site (the matrix per link and family, the source filter on the
-  site's links, Cilium's host policy) are its §6; the kinds `lan` and
-  `hcloud` are built.
+- A cluster's nodes reach each other over the clan's tailnet, the one
+  network between machines (D272, D300). `network.tailnet` names the
+  `headscale` instance. What the tailnet changes in a cluster (peers by
+  tag, node addresses found at run time, the two gates, elastic workers)
+  is `specs/tailnet-services.md` §3 to §5.
 - Cilium is the only CNI and is networking only (D1).
-- The services render no FRR text. `routed-fabric` owns FRR (D19).
+- Pod blocks come from the Node object (Kubernetes IPAM). Each node's FRR
+  carries the routes between nodes and entries.
 - IfState owns static host networking (`specs/netif.md`). Cilium owns
   its own links and table.
 - One cluster per node (D16). Scope: bootstrap and data plane only
@@ -61,29 +55,27 @@ error.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `domain` | `null` | Domain for names; matches `[a-z0-9]([-a-z0-9.]*[a-z0-9])?` |
-| `network.fabric` | `null` | The routed-fabric instance the nodes are members of (D76, D84). It is also the mesh group (D54). Exactly one of this and `network.site` |
-| `network.site` | `null` | The `site` instance the nodes hold the role `node` of (`specs/site.md`, D162). For Cilium ClusterMesh the cluster is then a mesh group of its own (D176); which sites it is linked to is `mesh.group` |
+| `network.tailnet` | required | The `headscale` instance whose clients the nodes are (D272) |
 | `network.podCIDRv4`, `podCIDRv6` | `null` (derived from `cilium.id`) | Set both or neither |
 | `network.serviceCIDRv4`, `serviceCIDRv6` | `null` (derived) | Set both or neither |
-| `network.nativeRoutingCIDRv4`, `nativeRoutingCIDRv6` | `10.0.0.0/8`, `fd10::/16` | Cilium's native-routing CIDRs (D49). The pod and Service CIDRs lie inside them (eval error otherwise); equal on one fabric (fleet check). Change them when an underlay uses 10/8, and set the CIDRs inside |
+| `network.nativeRoutingCIDRv4`, `nativeRoutingCIDRv6` | `10.0.0.0/8`, `fd10::/16` | Cilium's native-routing CIDRs (D49). The pod and Service CIDRs lie inside them (eval error otherwise); equal in the clan (fleet check). Change them when an underlay uses 10/8, and set the CIDRs inside |
 | `cilium.id` | `null` (hash of the instance name, 1 to 127) | Cilium cluster id, 1 to 255 |
 | `cilium.version` | the org-pkgs default (`lib.cilium.default`) | One Cilium release org-pkgs ships (`lib.cilium.versions`). Cluster-wide: it picks the manifest and the airgap images (D80) |
 | `cilium.helmValues` | `{}` | Overrides, validated after the merge (§4) |
-| `pools.<name>.{blocks,public,delivery,owner}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
-| `bgp.ciliumASN` | `null` (hashed from the instance name) | Pin to escape a fleet ASN collision. The node side is always the fabric's node ASN (D64, D84) |
-| `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/120`) | Fabric pool blocks (D10). The pool is always rendered (D83) |
-| `mesh.group` | `null` | A cluster on a site names its mesh group (D166): the sites whose clusters name the same group are linked by their gateways, IPv4 only (`specs/site.md` §5). The cluster then never masquerades toward the other sites' machines and pod ranges, admits their pod ranges at the pod guard as its own, and drops a sender that claims one of them where the gateway does not hand it on. Null: linked to nobody. On a fabric it is an evaluation error: the group is the fabric (D54). ClusterMesh between such clusters is not built |
+| `pools.<name>.{blocks,public,delivery}` | `{}` | LB pools (§5). A Service draws from a pool by the label `clan.lol/pool: <name>` |
+| `bgp.ciliumASN` | `null` (hashed from the instance name) | Pin to escape a fleet ASN collision. The node side is derived from the node's tailnet address (D273) |
+| `fabric.ipv4Block`, `fabric.ipv6Block` | `null` (`172.16.<id>.0/24`, `fd11:<id>::/120`) | Blocks of the private pool `<instance>-fabric` (D10). The pool is always rendered (D83) |
 | `mesh.peers` | `null` (full peering) | Selective peers, symmetric |
 | `mesh.placement` | `voters` | `voters`, `workers`, `all`, `labels` |
 | `mesh.placementLabels` | `{}` | For `labels` |
 | `mesh.replicas` | `null` (min of 3 and eligible) | Replicas behind the internal VIP |
-| `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal on one fabric |
+| `mesh.maxConnectedClusters` | `255` | `255` or `511`; equal in the clan |
 | `kubelet.args`, `apiServer.args` | `{}` | Allowlisted distro flags (DP-K12) |
 | `serviceSources.allowed` | `[]` | More sources a Service may name (D78) |
 | `podSecurity.enforce` | `baseline` | `privileged`, `baseline`, `restricted` |
 | `audit.enable` | `true` | API audit log |
 | `firewall.kubeletFromPods` | `false` | Open 10250 to the pod CIDRs |
-| `firewall.hostPolicy` | `audit` | On a site only: Cilium's host policy from the firewall matrix, `off`, `audit` or `enforce` (`specs/site.md` §6.2, D151, D178). Nothing on a fabric |
+| `firewall.hostPolicy` | `audit` | Cilium's host policy from the firewall matrix, the second gate of a node: `off`, `audit` or `enforce` (D151, D178) |
 | `coredns.rewrites` | `[]` | Extra Corefile rewrite lines |
 | `packages.k3s` (k3s), `packages.rke2` (rke2) | `null` (nixpkgs' package) | The distro package, type package; each distro has only its own |
 | `registries.mirrors.<host>.{endpoints,rewrite}` | `{}` | The distro's `registries.yaml` mirrors |
@@ -119,21 +111,22 @@ Status: `built` (eval assertions, nix-unit).
   /24 and a /64.
 - Pod and Service CIDRs lie inside the native-routing CIDRs
   (`network.nativeRoutingCIDRv4/v6`, default `10.0.0.0/8` and
-  `fd10::/16`), explicit or derived. Every cluster of one fabric uses
+  `fd10::/16`), explicit or derived. Every cluster of the clan uses
   the same native-routing CIDRs (fleet check).
-- Node addresses come from `node_transport` and are unique.
+- A node's address is its tailnet address. The node finds it when it
+  runs; Nix knows none (D272).
 - `region` and `zone` default to the instance name. The cluster domain
   is `cluster.local` (D21).
 
 ## 4. Cilium profile
 
-Status: `proven` by `<distro>-data-plane` and `<distro>-single`, unless
+Status: `proven` by `<distro>-tailnet-ha` and `<distro>-single`, unless
 a line says otherwise.
 
 - One upstream Cilium 1.20 profile on both distros. RKE2's bundled
   Cilium is off.
-- Always: kube-proxy replacement, multi-pool pod IPAM, BPF masquerade,
-  Maglev, path-MTU, kube-proxy off. No Node IPAM (DP-K21). The BPF ip-masq-agent: a pod keeps its address toward the native ranges and the fabric's ranges (DP-K25).
+- Always: kube-proxy replacement, pod blocks from the Node object, BPF masquerade,
+  Maglev, path-MTU, kube-proxy off. No Node IPAM (DP-K21). The BPF ip-masq-agent: a pod keeps its address toward the native ranges and the tailnet's ranges (DP-K25).
 - The fast path, explicit (DP-F19, decision 9 of 2026-12-05):
   `enable-host-legacy-routing: false` (BPF host routing) and
   `bpf-lb-sock: true` (socket LB; kube-proxy replacement turns it on
@@ -149,8 +142,8 @@ a line says otherwise.
   node's memory (D100). The datapath check compares the clock source.
   Chosen at cluster creation only. `proven` by `<distro>-single` K94c,
   K94d.
-- No XDP acceleration (`bpf-lb-acceleration: disabled`, D99): WireGuard
-  links are always in `devices` and take no driver XDP (`native` makes
+- No XDP acceleration (`bpf-lb-acceleration: disabled`, D99): the
+  tailnet's link is always in `devices` and takes no driver XDP (`native` makes
   every agent fatal), and XDP would translate a ClusterIP ahead of the
   destination guard (DP-F21). Checked on the rendered ConfigMap at eval.
   `built`.
@@ -161,8 +154,7 @@ a line says otherwise.
 - The bandwidth manager with BBR for pods (Linux 5.18 or newer): fq
   qdiscs on Cilium's devices. A bandwidth limit does not apply to a pod
   that an egress L7 policy selects. `built`.
-- The BGP and LB-IPAM resources are `cilium.io/v2`;
-  `CiliumPodIPPool` stays `v2alpha1` (no v2 in 1.20).
+- The BGP and LB-IPAM resources are `cilium.io/v2`.
 - Routing is native (D72): `routing-mode: native`,
   `auto-direct-node-routes: false`. Tunnel mode is an eval error.
   `gatewayAPI` and `ingressController` are off (D1).
@@ -186,12 +178,11 @@ a line says otherwise.
   info, `Authorization` and `Cookie`; metrics (9965) carry workload
   labels, no address. The UI has no auth and stays a ClusterIP
   Service: exposing it is day 2, through Envoy Gateway with auth.
-  `built`: `<distro>-single` K37, `<distro>-clustermesh-selective`.
-- `devices`, `directRoutingDevice` and MTU come from `node_transport`
-  and netif facts (D58, D71). The direct routing device is the fabric
-  loopback, equal on every node. Cilium MTU is the smallest interface MTU.
-- `devices` per node: the fabric links, a router's WAN link, the link
-  of the default route. A VPN link is an eval error.
+  `built`: `<distro>-single` K37.
+- `devices`, `directRoutingDevice` and MTU come from the tailnet and netif
+  facts (D71, D272). The direct routing device is the tailnet's link.
+- `devices` per node: the tailnet's link, the entry tunnels, a router's
+  WAN link, the link of the default route (not on an entry, D277).
 - `nodePort.addresses` is every member's node addresses as host
   prefixes (D69). `cilium.helmValues` cannot change it (D78).
 - `bpf-lb-source-range-all-types = true`. `cilium.helmValues` cannot
@@ -215,11 +206,11 @@ a line says otherwise.
   derived one. Every promise of this section is checked on the rendered
   ConfigMap at eval (`validateBundle`), so a pkgs change that breaks one
   fails the build.
-- The underlay is dual-stack (D149): proven by `<distro>-join`.
+- The underlay is dual-stack (D149): proven by `<distro>-tailnet-join`.
 
 ## 5. Pools, LoadBalancers, BGP
 
-Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
+Status: `proven` by `<distro>-tailnet-entry-node` and `<distro>-guards` (DP-K21).
 
 - Every LoadBalancer address comes from an LB-IPAM pool. There is no
   Node IPAM: a Service that names no pool gets no address (it still has
@@ -233,22 +224,15 @@ Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
   static address of its netif links (eval). A Service there would take
   SSH, the kubelet and the API past the node firewall.
 - `public = true`: the pool's addresses are reached from outside the
-  fabric. A Service in a public pool may take any source range.
-- BGP advertisements select `node-bgp` and `shared-bgp` pools only.
-- The BGP resources are always rendered: the fabric pool is a
+  tailnet, through the cluster's entries (`edge`). A Service in a public pool may take any source range.
+- One delivery, `shared-bgp` (D8, D300): every node with a ready backend
+  announces the address, and an entry spreads the connections over them.
+- The BGP resources are always rendered: the private pool is a
   `shared-bgp` pool (D83).
-
-| Delivery | Who delivers |
-| --- | --- |
-| `node-bgp` | Only the owner advertises the exact VIPs. No ECMP across nodes |
-| `shared-bgp` | Every healthy eligible node advertises. ECMP |
-| `floating` | A runtime controller moves one address. A blackhole window without it |
-
-- `node-bgp` needs exactly one owner that is a member.
-- `floating` needs candidates that are members.
 - Pool blocks never overlap each other or the pod and Service CIDRs.
-- The fabric pool `<instance>-fabric` is always rendered, a
-  `shared-bgp` pool (D10, D83). Its IPv4 block holds at least 128 addresses (offset 79 exists).
+- The private pool `<instance>-fabric` is always rendered (D10, D83). Its
+  addresses are reached from inside the cluster; the tailnet does not
+  carry them. Its IPv4 block holds at least 128 addresses (offset 79 exists).
 - `externalTrafficPolicy` is `Local` on every LoadBalancer (admission
   sets it): a VIP is withdrawn from a node with no local backend, and a
   front never hides the sender. One VIP is never advertised by two
@@ -257,35 +241,24 @@ Status: `proven` by `<distro>-data-plane` and `<distro>-hostile` (DP-K21).
   (`specs/floating-ip.md`). There is no cloud controller (contract §6.1;
   planned, D115: a provider's one may run with only its node lifecycle
   controller, which touches no address, route or Service).
-- Removed in part 2: Node IPAM, the per-machine pools of node addresses,
-  `poolBlocks`, the deliveries `node-fate-bound` and `external-class`,
-  the pool option `serviceSelector`.
-
 ## 6. ClusterMesh
 
-Status: `proven` by `<distro>-clustermesh-selective` and
-`-clustermesh-selective`.
+Status: `built`. Every cluster is ready for it; **no two clusters are
+linked**: linking two over the tailnet is step 9 of
+`specs/tailnet-services.md` §11, and only for a pair somebody names. No suite boots it
+today.
 
-- The clusters on one fabric instance form one mesh group (D54, D84).
-  There is no separate group option, so full peering and the fabric's
-  route bounds always agree. Different fabric instances never mesh.
-- Peering is full by default. `mesh.peers` makes it selective:
-  explicit, symmetric, not transitive. Peering also bounds the
-  cross-cluster route policy in the fabric filters.
-- Known limit: a spine carries the union its leaves consume. Route
-  isolation between non-peered clusters holds on leaves only.
-- The clusters of one fabric share `maxConnectedClusters`.
-- The mesh runs on fabric IPv4 (D98).
-  clustermesh-apiserver's etcd listens on IPv4 only upstream, and
-  inside the fabric every member is dual-stack.
+- Peering with `mesh.peers` is explicit, symmetric, not transitive.
+- The clusters of a clan share `maxConnectedClusters`.
+- The mesh runs on IPv4 (D98): clustermesh-apiserver's etcd listens on
+  IPv4 only upstream.
 - Peers are rendered from exports. No CLI step.
 - Placement: `voters` (servers, default), `workers`, `all`, `labels`.
   A selector that matches no node is an eval error.
 
-- Exposure: one IPv4 VIP at offset 79 of the fabric pool
+- Exposure: one IPv4 VIP at offset 79 of the private pool
   (`172.16.<id>.79`), pinned with `lbipam.cilium.io/ips` (D83). There is
-  no other method: `node-port` and the `mesh.exposure` option were
-  removed (D83), with `<distro>-clustermesh-nodeport`.
+  no other method.
 
 - `external-load-balancer` (a cloud's load balancer) was removed by the
   owner, 2026-11-30, and the code and `<distro>-clustermesh-external` with it in part 2.
@@ -312,8 +285,8 @@ Status: `proven` by `<distro>-join`, `<distro>-ha`, `<distro>-hostile`.
 - Fronts bind `127.0.0.1` and `::1` only (D76). The kubeapi name
   resolves there through `/etc/hosts`. No other host and no pod reaches
   a front.
-- Backends are every server's node address, with `source` set to this
-  node's fabric address, health-checked with a client certificate and
+- Backends are every server's tailnet address, found by tag, with `source`
+  set to this node's, health-checked with a client certificate and
   `verifyhost`. The certificate is one per cluster, shared by every
   node (the shared generator `kube-haproxy-<instance>`, CN
   `haproxy-healthcheck`); it only reads `/readyz`.
@@ -329,7 +302,7 @@ Status: `proven` by `<distro>-join`, `<distro>-ha`, `<distro>-hostile`.
   rke2 agent.
 - The join URL and agent kubeconfigs point at the local front.
 - haproxy starts after `ifstate.service`. A backend is down until the
-  fabric carries the node's address. Stats: read-only, loopback, 8404.
+  tailnet has the node's address. Stats: read-only, loopback, 8404.
 
 ## 8. Secrets and PKI
 
@@ -559,14 +532,14 @@ never owns them. There is no option to hand them away.
   shutdown (60 s; a drop-in of `agent/etc/kubelet.conf.d`). A server
   also holds a delay inhibitor: on logind's `PrepareForShutdown` it
   cordons and drains itself (60 s at most), and the next boot uncordons
-  when its own marker is there. A restart of FRR alone is
-  `fabric-drain`'s and touches none of this.
+  when its own marker is there. A restart of FRR alone
+  touches none of this.
 
 ## 11. Firewall, guards and assertions
 
 ### 11.1 The firewall matrix
 
-Status: `proven` by `<distro>-hostile`. Source:
+Status: `proven` by `<distro>-tailnet-hostile`. Source:
 `lib/kube-cluster/firewall.nix` (D76).
 
 | Row | Ports | On | From |
@@ -579,15 +552,13 @@ Status: `proven` by `<distro>-hostile`. Source:
 | `etcd` | 2379, 2380 | servers | servers |
 | `state-beacon` | `9442 + id` | every node | servers |
 
-- Every rule also needs a fabric link or a local pod link (`lxc*`,
-  `cilium*`).
-  On a site the node link stands for the fabric link; on an `hcloud`
-  site an IPv4 rule names the node link and an IPv6 rule the public
-  link (`specs/site.md` §6.1, D178).
+- Every rule also needs the tailnet's link or a local pod link (`lxc*`,
+  `cilium*`). Two gates stand before a port: Headscale's policy by tag,
+  and a table of the host (D273).
 - No link is trusted. A pod is a source like any other. The NixOS
   firewall stays on.
 - The HAProxy fronts are on loopback: no row. etcd's metrics (2381)
-  listen on loopback and the node's fabric addresses; only a
+  listen on loopback and the node's tailnet addresses; only a
   scraper's row opens them (D97).
 - A scraper (`host_service.scrape`) gets one row on every node: its
   `hostPorts`, plus with `kubeMetrics` the kubelet (10250) and, on a
@@ -601,11 +572,11 @@ Status: `proven` by `<distro>-hostile`. Source:
 
 ### 11.2 The kube guard table
 
-Status: `proven` by `<distro>-hostile` (D74).
+Status: `proven` by `<distro>-tailnet-hostile` (D74).
 
 - Table `inet kube-<instance>` on every member.
-- A packet to the pod or Service CIDRs is accepted from the fabric
-  links, `lo`, `cilium*`, `lxc*` and `clan.networkFacts.fabricInside`.
+- A packet to the pod or Service CIDRs is accepted from the tailnet's
+  link, the entry tunnels, `lo`, `cilium*`, `lxc*` and `clan.networkFacts.fabricInside`.
   From any other link it is dropped and counted (comment "outside to
   the cluster's pods and Services").
 - Limit: a packet that a Cilium device hands to a local pod, or a
@@ -614,7 +585,7 @@ Status: `proven` by `<distro>-hostile` (D74).
 
 ### 11.3 The exposure guards (Cilium and admission)
 
-Status: `proven` by `<distro>-hostile` and `router-kube` (D78, D79;
+Status: `proven` by `<distro>-guards` and `<distro>-tailnet-hostile` (D78, D79;
 DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
 
 - **Guard policies**, each a file on every node (`/var/lib/clan-cnp`,
@@ -624,37 +595,25 @@ DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
   - `clan-outside-to-pods`: a pod refuses `world` unless it, or its
     namespace, is labelled `clan.lol/outside=allow`. `world` is every
     address that is no node of this cluster, no pod of it and no mesh
-    peer: a fabric member that is no node is `world`. The one exception
-    is the fabric's `admin` leaves, by their exact addresses from the
-    inventory, both families (DP-K1, DP-F21, owner 2026-12-05 "admin
-    reaches all"): the deny is then `world` as CIDRs (`0.0.0.0/0`,
-    `::/0`) with those addresses as `except`. Without admin leaves it
-    is `fromEntities: [world]`.
+    peer. Any other machine of the tailnet is `world` (DP-K1).
 - **The destination guard** (in the source filter program, ahead of
-  Cilium on every Cilium link of every node, fabric links included):
-  a packet to the cluster's Service CIDRs passes only from an `admin`
-  leaf, and is dropped and counted otherwise (`clan-source-filter hits`,
-  suffix `guarded`). Cilium answers a ClusterIP from outside
+  Cilium on every link it guards): a packet to the cluster's Service CIDRs
+  is dropped and counted (`clan-source-filter hits`, suffix `guarded`). Cilium answers a ClusterIP from outside
   (`bpf-lb-external-clusterip`) before netfilter and, for a backend on
   another node, forwards it with the entry node's address: the backend
   then cannot tell the sender (probe 2026-12-05). So the sender is
-  judged before that: a `member` or `client` leaf, an outside host, a
-  node of another cluster never reaches a ClusterIP, on any backend
-  placement. A non-kube spine's link guard also drops a leaf's packet
-  to a destination outside its contract (D73); on a kube node that is a
-  spine, Cilium runs first, so the destination guard is the judge
-  there. The fabric's routes agree: only `admin` leaves get the Service
-  CIDRs (DP-F21).
+  judged before that: no outside host and no node of another cluster
+  reaches a ClusterIP, on any backend placement.
   - `clan-pods-off-limits`: no pod sends to a cloud's metadata address
     (`169.254.169.254`, `fd00:ec2::254`) or to a range another service
-    exports as `offLimits` (a router's zones that are no part of the
-    fabric). A pod with the host's network is
+    exports as `offLimits` (a router's zones the
+    cluster may not reach). A pod with the host's network is
     the host and is not selected.
 - **Admission policies** (CEL in the API server), bound in every
   namespace, `kube-system` included, no exemption:
   - `clan-service-sources` (mutating): a LoadBalancer without ranges
-    gets the defaults: the pod CIDRs. No member, no fabric range: a join
-    changes nothing, and no fabric member outside the cluster is inside;
+    gets the defaults: the pod CIDRs. No member: a join changes
+    nothing, and no machine outside the cluster is inside;
   - `clan-service-local` (mutating): `externalTrafficPolicy: Local` on
     every LoadBalancer, also over an explicit `Cluster`;
   - `clan-service-sources` (validating): type NodePort and
@@ -664,10 +623,8 @@ DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
     on the allowlist (`lbipam.cilium.io/ips`, `sharing-key`,
     `service.cilium.io/global`, `shared`, `affinity`,
     `global-sync-endpoint-slices`);
-  - allowed set: the defaults, the members' node addresses, the
-    `client` and `admin` leaves of the cluster's fabric (DP-F21; a
-    `member` leaf never), the `fabric_origin` prefixes, the mesh peers'
-    ranges, `serviceSources.allowed`;
+  - allowed set: the defaults, the mesh peers' ranges,
+    `serviceSources.allowed`;
   - `clan-cilium-annotations` (validating, pods and namespaces): no
     Cilium annotation but the pod pool choice (`ipam.cilium.io/*-pool`).
     Two of them switch source verification off (DP-S4);
@@ -692,8 +649,9 @@ DP-K1 to K4, K7, K10, K11, K13, K17, K21, DP-S4).
   status write cannot change the spec they judge.
 - To expose a workload to an outside source you need both: the source
   in the Service's ranges, and the backends labelled.
-- Limit: by-source rules hold against leaves and outsiders. A spine
-  can forge a member source; against a spine, TLS, tokens and mTLS hold.
+- Limit: a by-source rule on the tailnet trusts WireGuard: a machine sends
+  from its own address only. A stolen machine is still that machine:
+  TLS, tokens and mTLS hold against it.
 - Limit: labels on a Service (`service.cilium.io/node`) are not judged.
 
 ### 11.4 Eval assertions
@@ -705,22 +663,20 @@ Status: `built` (nix-unit). Eval refuses:
 - an instance name that is no Cilium cluster name;
 - half-set CIDR pairs, overlapping CIDRs, pod CIDRs smaller than /24
   and /64, pod CIDRs outside the native-routing CIDRs;
-- a member without a `node_transport` export; duplicate node addresses;
+- a member that is no client of the cluster's tailnet;
 - cluster-level settings that differ between members;
 - `kubelet.args` and `apiServer.args` take allowlisted flags only
   (`lib/kube-cluster/flags.nix`); a flag outside the list fails the
   evaluation with the list of allowed flags;
-- pool overlap, scope and mode violations, `node-bgp` without one member owner, a fabric block without offset 79;
-- a Cilium ASN equal to a member's fabric node ASN;
+- pool overlap, a private block without offset 79;
 - tunnel mode, `auto-direct-node-routes`, kube-proxy, a VPN link in
   `devices`, an override of `nodePort.addresses` or the source-range key;
 - empty topology labels; a placement selector that matches no node;
-  mixed `maxConnectedClusters` on one fabric.
+  mixed `maxConnectedClusters`.
 
 Fleet checks (`lib/kube-cluster/fleet-checks.nix`, read from exports):
-duplicate names, ids and Cilium ASNs, overlapping CIDRs on one fabric,
-a node in two clusters (D16), selective peers (known, same fabric,
-symmetric), mixed `maxConnectedClusters`, mesh VIP collisions.
+duplicate names, ids and Cilium ASNs, overlapping CIDRs,
+a node in two clusters (D16), selective peers (known, symmetric), mixed `maxConnectedClusters`, mesh VIP collisions.
 
 ## 12. Exports and facts
 
@@ -728,12 +684,12 @@ Status: `built`. Every schema is version 1 (H9).
 
 - `kube_cluster` (`lib/kube-cluster/kube-cluster-interface.nix`):
   only what a consumer reads (D84): name, `apiPort`, `ciliumId`,
-  `network.fabric` (the instance), pod and Service CIDRs,
+  pod and Service CIDRs,
   `podMaskSizeV4/V6`, `mesh.{peers,maxConnectedClusters}`,
   `mesh.exposure.vip4` (peers dial `https://<vip4>:2379`), members
-  (name, node IPv4, whether a server: the monitoring server reads etcd
-  and the API there), pools (blocks, public, delivery, owner),
-  `bgp.ciliumAsn`, the native-routing CIDRs, the fabric blocks.
+  (name, whether a server: the monitoring server reads etcd
+  and the API there), pools (blocks, public, delivery),
+  `bgp.ciliumAsn`, the native-routing CIDRs, the private blocks.
 - No control-domain field until D43 is built (§14).
 - No secret is in an export. Every leaf has a default.
 - Facts: the services set `clan.networkFacts` cluster facts and
@@ -755,7 +711,7 @@ Multus, provider CCMs, member-facing DNS
 | Read-only credential | D38 | Nothing |
 | `gitops-hub` identities, hub secret sync | D43 | Out of scope (D43) |
 | No cloud controller: assertions and the metadata-reach proof | contract §6.1 (DP-K16 to DP-K19) | The behaviour, unasserted. In part 2 |
-| RKE2 CIS by default | D25 | `profile = "cis"` opt-in, `rke2-join` (CIS profile) |
+| RKE2 CIS by default | D25 | `profile = "cis"` opt-in; no suite runs it today |
 | Upstream `kubernetes` distro | D23 | Nothing |
 | PKI rotation proof | none | No suite |
 | ClusterMesh between rke2 clusters under CIS | D79 | Rendered, never booted |
@@ -763,23 +719,23 @@ Multus, provider CCMs, member-facing DNS
 ## 15. Invariants (status in brackets)
 
 1. Dual-stack inside, always: nodes, pods, Services. [proven: every boot suite]
-2. Cilium is the only CNI: one profile, native routing, multi-pool, networking only. [proven: `<distro>-data-plane`]
-3. Every LoadBalancer address comes from an LB-IPAM pool; a Service that names no pool gets none; only `node-bgp` and `shared-bgp` pools are announced. [proven: `<distro>-data-plane`]
-4. ETP Local on every clan-rendered external-facing Service. [proven: `<distro>-clustermesh-selective`]
+2. Cilium is the only CNI: one profile, native routing, networking only. [proven: `<distro>-tailnet-ha`]
+3. Every LoadBalancer address comes from an LB-IPAM pool; a Service that names no pool gets none; every pool is announced with `shared-bgp`. [proven: `<distro>-tailnet-entry-node`]
+4. ETP Local on every clan-rendered external-facing Service. [proven: `<distro>-tailnet-entry-node`]
 5. Topology labels are never empty. [built]
 6. One cluster per node; no Node IPAM; servicelb never. [built]
 7. `cluster.local` is never served to clients. [built]
 8. Kubenix renders every clan manifest; no IFD; one bundle, server-side apply. [proven: `<distro>-single`]
 9. Clan vars hold the bootstrap plane only. [built]
-10. The host firewall is nftables only; no kube-proxy rules. [proven: `<distro>-data-plane`]
-11. The services read only `node_transport`; an override cannot contradict it. [built]
-12. A packet for the pod or Service CIDRs from a link that is not a fabric link, a pod link, loopback or a declared inside link is dropped and counted. [proven: `<distro>-hostile`]
-13. A pod refuses the outside unless labelled; a Service front answers its source ranges only. [proven: `<distro>-hostile`]
-14. The rke2 supervisor and every HAProxy front answer members or loopback only. [proven: `<distro>-hostile`]
+10. The host firewall is nftables only; no kube-proxy rules. [built]
+11. The tailnet's link and range come from the named `headscale` instance; an override cannot contradict them. [built]
+12. A packet for the pod or Service CIDRs from a link that is not the tailnet's, a pod link, loopback or a declared inside link is dropped and counted. [proven: `<distro>-tailnet-hostile`]
+13. A pod refuses the outside unless labelled; a Service front answers its source ranges only. [proven: `<distro>-guards`]
+14. The rke2 supervisor and every HAProxy front answer members or loopback only. [proven: `<distro>-tailnet-hostile`]
 15. A `clusterInit` server never founds a second cluster beside a live one. [proven: `<distro>-decider`]
 16. The bundle has one writer, the `clusterInit` server; every server restores the guards from the cluster's copy, never from its own generation. [built: nix-unit]
 
 ## 16. Suites
 
-The 25 kube suites and the kube suites of the gateway area are listed,
-with what each proves, in `specs/testing.md` §4.1 and §4.4.
+The kube suites are listed, with what each proves, in
+`specs/testing.md`.

@@ -1,8 +1,7 @@
 # Network diagrams
 
 How fleet network diagrams get their data: the `clan.networkFacts`
-interface (D57, schemaVersion 1), with fabric topology facts in the
-`leaf`/`spine` role names. Anything that draws diagrams, `nix-topology`
+interface (D57, schemaVersion 1). Anything that draws diagrams, `nix-topology`
 included, is **consumer-owned** and lives outside this flake.
 
 ## The seam: `clan.networkFacts`
@@ -18,22 +17,17 @@ The contract:
   `readOnly = true`. The service owning each fact populates it from the
   **same resolved configuration** used for functional networking and
   exports — `netif` writes the node identity (its links are in the
-  `netif` export and `clanServices.netif.links`), `routed-fabric` writes
-  fabric facts, the distro services write k8s cluster facts. Wrappers and
+  `netif` export and `clanServices.netif.links`), the distro services write k8s cluster facts. Wrappers and
   consumers only read; they never define or override the values. This
   complements the exports system; there is no second source of truth.
-- **Complete build-time-declared topology and policy.** Node identity;
-  fabric leaf/spine/access, edge entries, stable
-  loopbacks, per-adjacency WireGuard links, transfer prefixes, MTU,
-  public endpoints, AllowedIPs, ASNs, FRR prefix policy, and
-  NAT/source-return intent; and k8s cluster identity, node membership,
-  distros, CIDRs, pools, and API endpoints — as independent underlay,
-  fabric and ClusterMesh graph facts. Member-facing private DNS is never rendered
-  (day-2), so no private DNS facts exist.
+- **What is known at build time.** Node identity; which links are inside
+  the cluster's network; what the machine forwards; and the cluster's
+  identity, members, distro, CIDRs, pools and API endpoint. A tailnet
+  address is known at run time only and is never in here.
 - **Non-secret.** No private keys, certificates, tokens, kubeconfigs, or
   other secrets ever appear.
 - **Declared configuration, not runtime state.** Dynamic DHCP/RA addresses,
-  BGP-learned routes, live handshakes, reachability, and failures are not
+  tailnet addresses, BGP-learned routes, reachability, and failures are not
   build-time certainties: the interface represents declared mode/intent and
   never invents values. The contract is 100% accurate for declared
   build-time configuration — nothing more.
@@ -60,7 +54,7 @@ rendering of facts, one direction only.
 ## Status
 
 **Built (D57, schemaVersion 1).** The options exist
-(`lib/kube-cluster/network-facts.nix`) and netif, routed-fabric, the
-gateway services and the cluster services write them; the guard tables
+(`lib/kube-cluster/network-facts.nix`) and netif, the router
+and the cluster services write them; the guard tables
 read `fabricInside` from them. No consumer wrapper and no diagram ships
 in this repo. A VM suite that builds a diagram from the facts is planned.

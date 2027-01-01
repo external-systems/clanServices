@@ -2,9 +2,10 @@
 
 Self-hosted Tailscale: Headscale serving its own TLS (or behind the
 machine's nginx, `tls.mode = "nginx"`, or an `ingress` instance,
-`tls.mode = "ingress"`), and Tailscale clients. A client may be a subnet router into guard groups it
-names (the fabric), so an admin reaches fabric-only services (Grafana,
-the kube API) from anywhere without SSH tunnels. Contract:
+`tls.mode = "ingress"`), and Tailscale clients. It is the one network between the clan's machines
+(D300), and lets an admin reach private services (Grafana, the kube API)
+from anywhere without SSH tunnels. A client may be a subnet router into
+guard groups it names. Contract:
 `specs/headscale.md` (D102).
 
 ```nix
@@ -16,10 +17,7 @@ inventory.instances.tailnet = {
     baseDomain = "tail.infra.example.org";
     users = ["home"];                       # another clan's clients
   };
-  roles.client.machines.s0.settings = {
-    advertiseRoutes = ["fd00:100::/56"];    # the fabric's addresses
-    forwardTo = ["fabric"];                 # routed-fabric's guard group
-  };
+  roles.client.tags.all = {};
 };
 
 # another clan (home): client-only, its own key of user `home`
@@ -78,7 +76,7 @@ roles.server.machines.s0.settings.tls = {
 ```
 
 With the entry on another machine, `s0` opens 8085 for it and nobody
-else, on the network both are in (a `site`, a fabric or a VPN;
+else, on the network both are in (the tailnet or another VPN;
 `tls.ingress.network` names one).
 
 The hostname's DNS points at the entry machine; 3478/udp must reach

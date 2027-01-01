@@ -40,7 +40,7 @@ The router cannot lock out its own deploys. The link that holds the
 machine's deploy address must offer sshd, or the build fails. If the
 deploy address is a name or comes from DHCP, the build cannot find the
 link: say it with `deployZone` (a zone, the WAN zone, or `"unzoned"`
-for a VPN or a fabric).
+for a VPN, the tailnet too).
 Proof: the suite `router` runs the service: leases, advertisements,
 NAT, default deny, the resolver, the service prefix and every case of
 a prefix change. Its last phases, on the same boot, put a hostile
@@ -62,15 +62,15 @@ Your home box is both. The service is built for it.
 
 - **The router judges its own links only.** A router link is the WAN
   port or a zone's port. Every other link of the machine is *unzoned*:
-  the cluster's WireGuard links, Cilium's links, a VPN. The normal
+  the tailnet's, Cilium's, another VPN's. The normal
   NixOS firewall judges those, as on any machine.
 - **Both firewalls run.** On a router link a packet must pass both.
 - **Nothing crosses between the two sides unless you say so:**
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `zones.<zone>.fabric` | off | zone `<zone>` and the cluster's pods and Services may reach each other, both ways. It does three things: it opens the router's firewall both ways; it declares the zone's port inside the cluster network (D73), so that firewall lets the zone's hosts through; it publishes the zone's fixed networks to the cluster network (D77), so a device keeps its own address on every node. Without it the router drops what the zone sends to the cluster |
-| `zones.<zone>.hostPorts` | off | the zone may reach the ports the machine opens to everyone, such as the cluster network's WireGuard ports. Turn it on for the zone that holds your other nodes |
+| `zones.<zone>.fabric` | off | zone `<zone>` and the cluster's pods and Services may reach each other, both ways. The name is older than the tailnet. It opens the router's firewall both ways; it declares the zone's port inside the cluster network (D73), so that firewall lets the zone's hosts through; it makes the zone's port a Cilium device. Without it the router drops what the zone sends to the cluster |
+| `zones.<zone>.hostPorts` | off | the zone may reach the ports the machine opens to everyone, such as Tailscale's port. Turn it on for the zone that holds your other nodes |
 | `wanPorts.tcp`, `wanPorts.udp` | empty | ports of the router itself that the internet may reach. Both firewalls open them (G29) |
 
 - **The cluster always reaches the internet.** And a zone with
@@ -80,13 +80,12 @@ Your home box is both. The service is built for it.
 - **Label what a zone may reach (SPEC.md H21).** For the cluster a
   device in a `fabric` zone is "the outside": it reaches only pods
   labelled `clan.lol/outside=allow`, or pods in a namespace with that
-  label. A pod on any node sees the device's own address: the router
-  translates nothing towards the cluster. A LoadBalancer Service that
+  label. A LoadBalancer Service that
   should admit the zone names the zone's networks in its source
   ranges.
 - **A zone host cannot forge its source.** The router drops a packet
   from a zone link whose source is not routed back to that link: a
-  pod's address, a fabric address, another zone's address. On a router
+  pod's address, a tailnet address, another zone's address. On a router
   that is a cluster node the zone's link is also a Cilium device, with
   a source filter ahead of Cilium.
 - **Guests reach private LoadBalancers.** On a router that is a cluster
@@ -272,7 +271,7 @@ CoreDNS answers for the house and forwards to Cloudflare over TLS.
 |---|---|---|
 | Private IPv6 prefix (ULA) | what netif declares | A second, stable prefix beside the public one: give each zone link a ULA address in netif. Service addresses and firewall rules survive a change of the ISP's prefix. A generated /48 is planned |
 | Service prefix | off | `servicePrefix`: one /64 of the ISP's block (`subnet`) for public Kubernetes Service addresses, rewritten to a stable private /64 (`stable`); `expose` opens pinholes. Set `subnet` and `stable` together. A LAN host that calls a public Service address is answered through the router (hairpin). See [Exposing services](exposure.md) |
-| Metrics | localhost only | CoreDNS on `[::1]:9153`, corerad on `[::1]:9430`. On a machine that is a `monitoring` target both move to the fabric loopback and the monitoring server scrapes them (G18) |
+| Metrics | localhost only | CoreDNS on `[::1]:9153`, corerad on `[::1]:9430`. On a machine that is a `monitoring` target both move to an address the monitoring server reaches (G18) |
 
 ## A second WAN
 
@@ -310,8 +309,8 @@ mechanism below was proven once on a test stand-in (the deleted suite
 | `dhcp` | each router NATs to its own carrier | change |
 | `bgp` | the site has its own AS number and prefixes; FRR peers with both carriers | stay |
 
-The `bgp` mode is planned: an `edge` border would announce the block
-(D82), see
+The `bgp` mode is planned: an `edge` entry would announce the block,
+see
 [Your own address block](exposure.md#your-own-address-block).
 
 ## What netif gives the router

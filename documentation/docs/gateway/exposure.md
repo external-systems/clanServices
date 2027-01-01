@@ -13,7 +13,7 @@ metrics reach your monitoring cluster. Most of this page is a plan.
 | A cloud gateway that maps a public IPv4 to an IPv6 service | planned |
 | Headscale as a clan service | planned, outside this repo's first scope |
 | Your own address block | planned, design only |
-| Metrics on the fabric address | planned |
+| A router's metrics over the tailnet | planned |
 
 ## Systemd or Kubernetes
 
@@ -82,17 +82,17 @@ Only the edge differs:
 
 | Site | Who sends the block to you | Edge |
 |---|---|---|
-| Cloud | the provider, to one node or as a floating block | the node, or an `edge` border |
+| Cloud | the provider, to one node or as a floating block | an `edge` entry |
 | Home | your ISP, to the router | the router |
-| Your own block | a transit provider | an `edge` border (planned) |
+| Your own block | a transit provider | an `edge` entry (planned) |
 
 At home:
 
 - The router keeps one /64 of the ISP's block free of links: the
   **service prefix**. Your /60 holds 16; six zones and this one use
   seven.
-- The router is a member of the fabric, so it learns each Service
-  address from the cluster and spreads traffic over the nodes.
+- The router is a node of the cluster, or a real router beside it speaks
+  BGP with the nodes (planned, `specs/tailnet.md` option B).
 - You list what is open (`servicePrefix.expose`): an address, a
   protocol and ports. Nothing in the service prefix is reachable from
   the internet until you list it.
@@ -122,7 +122,7 @@ Limits:
 - The address is only as stable as the ISP's block. DNS must follow a
   change; that updater is yours to run.
 - A fully static address needs your own block, or a cloud block carried
-  home over the fabric.
+  home over the tailnet.
 - IPv4 players would come in through a forwarded port on your one
   home IPv4 address. That port forward is planned.
 
@@ -132,18 +132,18 @@ Later you can hold your own IPv6 block and AS number, from the registry
 for Europe or North America through a sponsor, and announce it to
 providers by BGP.
 
-- An **`edge` border** would announce it. The fabric has no border and
-  no upstream BGP (D82); announcing a block is not built yet.
+- An **`edge` entry** would announce it. Announcing a block is not built
+  yet.
 - A home ISP offers no BGP session. So a cloud machine at a provider
-  that does offer one announces the block, and the fabric carries it
+  that does offer one announces the block, and the tailnet carries it
   home. An office with two carriers can announce it directly.
 - A home Service then uses the `literal` mode and keeps its address
   when the ISP changes.
 
-Announcing to a transit provider needs, on the `edge` border:
+Announcing to a transit provider needs, on the `edge` entry:
 
-- your public AS number on the session; the fabric's private numbers
-  stay inside;
+- your public AS number on the session; the private numbers stay
+  inside;
 - only whole blocks announced (a /48 or larger for IPv6), never single
   Service addresses;
 - a default route or a full table accepted from the provider;
@@ -165,7 +165,7 @@ Planned. Today CoreDNS and corerad on a router answer on localhost only
 Each service can expose Prometheus metrics. Prometheus and Grafana run
 in a cluster and are managed by your GitOps repo.
 
-- An endpoint listens only on the machine's fabric address, never on a
+- An endpoint listens only on the machine's tailnet address, never on a
   LAN or WAN address.
 - The host firewall allows scrapes only from the monitoring cluster's
   pod addresses. In native routing a pod's source address arrives

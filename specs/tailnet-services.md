@@ -166,6 +166,17 @@ The shape is the one that ran on servers.
 - **Limit:** a worker sends about 0.65 Gbit/s to the outside through the reply
   tunnel, on the servers measured. More workers add up. A pod on the entry has no
   such limit.
+- **Limits of spreading**, measured on the first design (2026-12-01) and true
+  for any entry:
+  - An entry weighs nodes, not pods: a node with three ready pods gets the
+    share of a node with one.
+  - An ICMP "packet too big" error has no ports, so it may reach another node
+    than its connection. The MSS clamp covers TCP. A UDP service keeps its own
+    datagrams small; QUIC and WireGuard do.
+  - The budget (D234): traffic to a public address stops for 60 s at most, when
+    its holder dies without a word. A planned move stays far below.
+  - A Hetzner Robot failover address takes 90 to 110 s to switch, whatever we
+    do. A Hetzner Cloud floating address has no stated time.
 
 ## 7. Two clusters
 
@@ -308,7 +319,7 @@ what it replaces.
    **Built** (D280, D282). Suites: `k3s-tailnet-elastic`, `-elastic-image`,
    and the same for `rke2`.
 7. **Move the consumer's cluster.** Its machines are reinstalled, not migrated.
-8. **Delete** `routed-fabric`, `site`, `wireguard-mesh` and what only they used.
+8. **Delete** `routed-fabric`, `site`, `wireguard-mesh` and what only they used. **Built** (D300).
 9. **`rke2`** (**built**, D281), **`monitoring`** (**built**, D284), then
    `ingress` and the rest on the tailnet.
 10. ClusterMesh, and the entry on a LAN router.

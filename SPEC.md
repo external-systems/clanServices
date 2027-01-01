@@ -112,8 +112,8 @@ How the parts meet:
   (D264, D300). A cluster names its `headscale` instance in
   `network.tailnet`. Its members find each other by tag, and a node asks
   the tailnet to route its own pod blocks (D271 to D273).
-- Cilium: CNI, kube-proxy replacement, native routing only, multi-pool
-  pod IPAM, LB-IPAM pools, BGP, ClusterMesh. Networking only
+- Cilium: CNI, kube-proxy replacement, native routing only, pod
+  blocks from the Node object, LB-IPAM pools, BGP, ClusterMesh. Networking only
   (D1). kube-proxy is off.
 - A public address enters at a machine with the role `entry` of `edge`.
   Cilium on each node tells the entry by BGP which public addresses it
@@ -171,32 +171,26 @@ they differ from the contract, the contract wins.
 ### 3.2 Data-plane contract: packets flow correctly
 
 - Cilium only, one profile, native routing (D72). Details:
-  `specs/kube.md` §4. [proven: `<distro>-data-plane`]
+  `specs/kube.md` §4. [proven: `<distro>-tailnet-ha`]
 - Every LoadBalancer address comes from an LB-IPAM pool (T14, DP-K21);
   there is no Node IPAM (D41 superseded). A Service draws from a pool by
   the label `clan.lol/pool`; one that names no pool gets no address.
-  Two delivery modes, `node-bgp` and `shared-bgp` (D8); a pool with
-  `public = true` is reached from outside, through `edge`. The fabric
-  carries at most 1024 LoadBalancer routes per cluster and family
-  (DP-F5). [proven: `<distro>-data-plane`]
-- ClusterMesh per fabric instance: full peering by default, selective
-  peers supported (D54, D60). The control-plane endpoint is IPv4 only;
-  the data plane is dual-stack. [proven: `<distro>-clustermesh-selective`]
-- The routed spine/leaf WireGuard fabric: one link per adjacency, eBGP
-  and BFD per adjacency, one link contract that feeds the WireGuard
-  ACL, the BGP filters and the guard (D47, D51, D73).
-  [proven: `routed-fabric`, `hostile-fabric`]
-- Route consumption by `access` (D13): kube nodes always get pod and
-  VIP routes; `client` gets fabric-pool VIPs; `admin` also gets pod
-  blocks and ClusterIPs. [proven: `routed-fabric`, `hostile-fabric`]
+  One delivery, `shared-bgp` (D8, D300). A pool with `public = true` is
+  reached from outside, through `edge`; a private one from inside the
+  cluster. [proven: `<distro>-tailnet-entry-node`]
+- ClusterMesh: every cluster is ready for it, and no two are linked
+  (D300). [built]
+- Between machines: the tailnet, with a policy from the services' exports
+  (D264, D266). [proven: `headscale-policy`, `<distro>-tailnet-hostile`]
 - Guards (D74, D78): the pod and Service CIDRs are reached only from
   inside; a pod refuses the outside unless labelled
   `clan.lol/outside=allow`; a Service front answers its source ranges
-  only. [proven: `<distro>-hostile`]
+  only. [proven: `<distro>-tailnet-hostile`]
 - Every machine is dual-stack: an IPv4 and an IPv6 address on its
-  underlay; no NAT64, no CLAT (D149). [proven: `<distro>-join`]
-- Public entry addresses spread by ECMP over borders to every backend
-  (`edge`, `specs/edge-ecmp.md`). [built; suite `<distro>-edge`]
+  underlay; no NAT64, no CLAT (D149). [proven: `<distro>-tailnet-join`]
+- A public address spreads from its entry over every node with a ready
+  backend, and keeps the client's address (`edge`, D274 to D278).
+  [proven: `<distro>-tailnet-entry-node`]
 - No Gateway, no Ingress, no proxy in the contract. Member-facing DNS
   is day-2 (D22). Planned exception (D182, nothing is built): the
   `ingress` service runs a proxy on the HOST of an entry machine and
@@ -229,28 +223,28 @@ The numbers are the old §5 numbers; code and tests cite them. Status in
 brackets. Area files hold the detail.
 
 1. One declarative fleet: an instance gives a stable identity, defaults
-   that do not overlap, a transport, and ClusterMesh when the group has
-   peers (D54). [proven: `<distro>-clustermesh-selective`]
+   that do not overlap, and the clan's tailnet under it (D54, D264).
+   [proven: `<distro>-tailnet-ha`]
 2. Dual-stack inside, always. Public exposure varies per node and
    Service. [proven: every boot suite]
-3. Cilium is the only CNI: one profile, native routing, multi-pool,
-   networking only (D1, D72). [proven: `<distro>-data-plane`]
-4. Layer 3 only: no L2 announcement, no VRRP, no shared L2. The fabric
-   is a derived spine/leaf with one WireGuard link per adjacency.
-   [proven: `routed-fabric`]
+3. Cilium is the only CNI: one profile, native routing,
+   networking only (D1, D72). [proven: `<distro>-tailnet-ha`]
+4. Layer 3 only: no L2 announcement, no VRRP, no shared L2. The
+   tailnet is the one network between machines (D300).
+   [proven: `<distro>-tailnet-ha`]
 5. ETP Local on every external-facing Service (an admission policy
-   sets and requires it, DP-K2). [proven: `<distro>-hostile`]
+   sets and requires it, DP-K2). [proven: `<distro>-guards`]
 6. LB ownership is unambiguous: every LoadBalancer address comes from
    one LB-IPAM pool with one owner per address and port; a Service that
    names no pool gets no address; pool draws use
    `io.cilium/bgp-control-plane`; a pool never gives out a CIDR's first
-   or last address (D8, T14, DP-K21). [proven: `<distro>-data-plane`]
+   or last address (D8, T14, DP-K21). [proven: `<distro>-guards`]
 7. Topology is always labelled: region and zone default to the
    instance name and are never empty. [built]
 8. Hermetic proof: pinned artifacts, eval rejection of invalid
    inventories, hermetic VM suites. [built]
-9. One cluster per node (D16); one fabric membership and one FRR per
-   host (D19, D33); LB-IPAM is the only LoadBalancer implementation;
+9. One cluster per node (D16); one tailnet and one FRR per
+   host (D33, D264); LB-IPAM is the only LoadBalancer implementation;
    servicelb never (D42). [built]
 10. `cluster.local` is pinned and never served to clients (D21).
     Member-facing DNS is day-2 (D22). [built]
@@ -271,41 +265,30 @@ brackets. Area files hold the detail.
     default (D25). [posture: built; CIS default: planned, opt-in today,
     booted by `rke2-join`]
 17. Every static link, address and route is inventory-owned through
-    `netif`. Every fabric ACL and BGP filter comes from one route
-    policy. No default route or unapproved prefix leaks (D47, D51,
-    D73). [proven: `netif`, `hostile-fabric`]
-18. Spines relay with next-hop-self; leaves never relay; every leaf
-    reaches a spine; every spine pair is adjacent; no VRRP (D51, D59).
-    [proven: `routed-fabric`]
-19. ClusterMesh peering is full inside one fabric by default; selective
-    peers are explicit, symmetric, not transitive; separate fabric
-    instances are a hard boundary (D54, D60).
-    [proven: `<distro>-clustermesh-selective`]
+    `netif`. tailscaled owns its own link and routes (specs/netif.md N6).
+    [proven: `netif`]
+18. Withdrawn with the fabric (D300).
+19. ClusterMesh peers are explicit, symmetric, not transitive (D54, D60).
+    No two clusters are linked today (D300). [built]
 20. The host firewall is nftables only; kube-proxy is off; Cilium's
-    rules use iptables-nft (D55). [proven: `<distro>-data-plane`]
-21. WireGuard MTU is the underlay MTU minus 80 with a 1280 floor (one
-    budget for both families, R28);
-    netif's `pathMtu` wins over the link `mtu` (N17). The pod MTU is 16
-    under the smallest link. [proven: `<distro>-join`; nix-unit
-    `test_netifPathMtuPreferred`]
+    rules use iptables-nft (D55). [built]
+21. The tailnet's MTU is one setting of its instance, 1360 by default
+    (D267). The pod MTU is 16 under it on a cluster with an entry.
+    [proven: `<distro>-tailnet-entry-node`]
 22. `clan.networkFacts` is versioned (1), non-secret, deep-evaluable
     and equal in meaning to the rendered configuration (D57). [built]
-23. k3s and rke2 read only `node_transport` (version 1); an override
-    cannot contradict it (D58). [built]
-24. BGP and BFD are scoped to a link and a peer; WireGuard ports are
-    reserved; collisions fail evaluation; the fabric is no trust zone
-    (D63, D73). [proven: `hostile-fabric`]
-25. A fabric link carries a packet only if its source is in the link's
-    `sources` and its destination in its `destinations`; another link
-    carries no fabric source and reaches no fabric address unless its
-    owner declared it inside; a fabric destination never leaves by a
-    link outside the fabric; only a spine relays (D73).
-    [proven: `hostile-fabric`]
+23. k3s and rke2 know their tailnet's link and nothing else of a
+    transport; an override cannot contradict it (D58, D272). [built]
+24. BGP and BFD are open between the nodes and the entries of one cluster
+    only; the tailnet is no trust zone (D266, D273).
+    [proven: `<distro>-tailnet-entry-node-hostile`]
+25. A packet with a tailnet source that did not come over the tailnet is
+    dropped (DP-S1). [proven: `<distro>-tailnet-hostile`]
 26. On a cluster member, a packet for the pod or Service CIDRs from a
-    link that is not a fabric link, a pod link, loopback or a declared
+    link that is not the tailnet's, a pod link, loopback or a declared
     inside link is dropped and counted; the rke2 supervisor and its
     HAProxy front answer members only (D74).
-    [proven: `<distro>-hostile`]
+    [proven: `<distro>-tailnet-hostile`]
 
 ## 5. Out of scope
 
@@ -330,19 +313,18 @@ Not supported in the network design:
 
 - Another CNI; Cilium tunnel mode of any protocol (D72); BIRD.
 - L2 announcements, VRRP, Keepalived, a shared gateway VIP.
-- A full-mesh fabric and a WireGuard link per remote machine (D51).
+- A second network between machines beside the tailnet (D300).
 - iBGP, route reflectors, route servers.
-- More than one routed-fabric membership per machine.
 - Legacy iptables or kube-proxy rules (D55); servicelb in any mode (D42).
 - Single-stack internals; NAT64 for a machine's own traffic, CLAT
   and machines without an IPv4 address (D149). Planned (D188):
   inbound NAT64 on an entry machine, into one LoadBalancer pool.
 - mycelium, yggdrasil or the official wireguard service as dependencies
   or underlays.
-- Pod or ClusterIP routes to non-Kubernetes hosts by default
-  (`access = "admin"` excepted).
+- Pod or ClusterIP routes to machines that are no node, but where the
+  tailnet's policy names them.
 - The same VIP advertised from two clusters.
-- Public `node-bgp` or `shared-bgp` without upstream-routed space.
+- A public pool without a provider that routes its addresses.
 - Inbound failover over unlike WANs (use DNS failover).
 - A transparent active-active default gateway for plain LAN clients.
 
@@ -379,7 +361,7 @@ Facts the specs depend on, with their proofs:
   hooks for DHCP; built-in ignores for routing protocols.
   <https://codeberg.org/routerkit/ifstate>
 - **Cilium 1.20**: native routing needs a routing daemon when nodes
-  are not on one L2; multi-pool `CiliumPodIPPool`; LB IPAM; BGP v2;
+  are not on one L2; LB IPAM; BGP v2;
   ClusterMesh. Node IPAM is off and checked off. Kubernetes 1.33 to 1.36
   are listed; a minor it does not list is refused (R10). The chart ships
   no `crds/` directory: the operator manages CRDs at run time (D40).

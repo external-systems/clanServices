@@ -11,7 +11,7 @@ The words the netif pages use. One word per thing.
 | **Default route owner** | The one netif link per address family that may install the default route. |
 | **Deploy target** | Where clan connects to deploy. Always an underlay address or a name. |
 | **Endpoint** | An address other machines dial to reach this one. |
-| **Fabric** | The routed WireGuard and FRR network between machines. It runs on top of the underlay and belongs to `routed-fabric`. |
+| **Tailnet** | The one network between the clan's machines. It runs on top of the underlay and belongs to `headscale`. |
 | **Guard, lockout guard** | The check inside the network transaction: a new configuration must prove itself, or the machine goes back to the last one that passed. |
 | **Guest port** | A bridge port a hypervisor made for a VM. |
 | **Hot-plug link** | A wired link that comes and goes while the machine runs, such as a dock. |

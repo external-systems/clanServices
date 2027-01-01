@@ -7,8 +7,14 @@ machine to watch. Design: `specs/host-services.md` §9, tiers in §9.5
 ```nix
 inventory.instances.monitoring = {
   module.name = "monitoring";
-  roles.server.machines.mon.settings.clusters = ["k3s"];
-  roles.target.tags.all = {};
+  roles.server.machines.mon.settings = {
+    clusters = ["k3s"];
+    tailnetAddress = {
+      ipv4 = "10.90.0.1";
+      ipv6 = "fd00:90::1";
+    };
+  };
+  roles.target.tags.servers = {};
 };
 ```
 
@@ -16,16 +22,16 @@ inventory.instances.monitoring = {
 
 | Role | Runs | Listens on |
 |---|---|---|
-| `server` | Prometheus, Alertmanager, Grafana, the push front (nginx and one vmagent per cluster), the alert rules | the machine's fabric loopback, both families: 9090, 9093, 3000, the push port 9201 |
-| `target` | the node (9100), FRR (9342), WireGuard (9586) and systemd (9558) exporters; the clan state probe; on a router, CoreDNS (9153) and CoreRAD (9430) | the machine's fabric loopback, both families |
+| `server` | Prometheus, Alertmanager, Grafana, the push front (nginx and one vmagent per cluster), the alert rules | its `tailnetAddress`: Grafana (3000) and the push port (9201) for the tailnet; Prometheus (9090) and Alertmanager (9093) for the machine itself |
+| `target` | the node (9100), FRR (9342) and systemd (9558) exporters; the clan state probe | the machine's tailnet IPv4 address |
 
 - Exactly one server per instance. No HA: two servers are an eval
   error.
 - A machine is the server of at most one instance and a target of at
   most one instance.
-- Every machine of the service holds a `routed-fabric` role. Put the
-  server on a fabric member that is no cluster node when least
-  privilege matters.
+- Every machine of the instance is a client of the clan's `headscale`, and
+  so are the clusters' nodes (`network.tailnet`). Put the server on a
+  machine that is no cluster node when least privilege matters.
 - Alertmanager runs alone: its cluster port (9094) is off.
 
 ## What is scraped, what pushes
@@ -39,7 +45,6 @@ pushes (below).
 |---|---|---|
 | `node` | 9100 | every target |
 | `frr` | 9342 (BGP and BFD; the OSPF collector is off) | every target |
-| `wireguard` | 9586 (one series set per peer) | every target |
 | `systemd` | 9558 (services and timers only) | every target |
 | `<cluster>-cilium-agent` | 9962 | every node of `clusters` |
 | `<cluster>-cilium-operator` | 9963 | every node of `clusters` |
@@ -48,7 +53,7 @@ pushes (below).
 | `<cluster>-etcd` | 2381 | every server of `clusters` |
 
 The port list is fixed. etcd's metrics bind loopback and the node's
-fabric IPv4 and IPv6.
+tailnet addresses.
 
 **Tier B: `kubeMetrics` (default `true`).** The server holds a client
 certificate of the cluster's client CA: `O=clan-monitoring`,
@@ -121,16 +126,16 @@ Everything is closed until a row names it.
 
 | Opening | Who renders it |
 |---|---|
-| The exporters of a target (9100, 9342, 9586, 9558), for the server | the target itself, on the fabric links |
+| The exporters of a target (9100, 9342, 9558), for the server | the target itself and Headscale's policy, by tag |
 | Tier A ports (9962 to 9965; 2381 on servers) on the nodes of `clusters`, for the server | the kube services, from the server's `host_service` export |
 | Tier B ports (10250 on every node; the API port on servers), for the server | the kube services, when the export says `kubeMetrics` |
-| The push port (9201), for the pods of `clusters`. Never Prometheus's port | the fabric (on a member) or the kube services (on a node): the clusters' pod CIDRs |
+| The push port (9201), for the pods of `clusters`. Never Prometheus's port | Headscale's policy and the server itself: the clusters' pod CIDRs |
 | The logs' port (3101) of the server, for the targets | the server: a table of its own with the targets' tailnet addresses |
 | Fluent Bit's own metrics (2020), for the server | the target, like its exporters |
 | Which pods may push | a namespace label: `clan.lol/to-remote-write=allow`. Every other namespace is refused in the cluster |
 
-Grafana and Alertmanager have no row: reach them through an SSH tunnel
-to the server, or add a row of your own for named clients.
+Prometheus and Alertmanager have no row: reach them through an SSH
+tunnel to the server.
 
 ## Pods push
 
@@ -161,7 +166,7 @@ data:
             action: keep
             regex: "true"
     remote_write:
-      - url: http://<the server's fabric address>:9201/api/v1/write
+      - url: http://<the server's tailnetAddress>:9201/api/v1/write
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -181,7 +186,7 @@ spec:
       volumes: [{name: config, configMap: {name: agent}}]
 ```
 
-An outage of the server or the fabric loses nothing: the agent replays,
+An outage of the server or the tailnet loses nothing: the agent replays,
 and the push front buffers an outage of Prometheus on disk.
 
 ## The push front

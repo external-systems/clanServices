@@ -85,7 +85,7 @@ CAKE. A machine without netif has no registry and needs no claim.
 | Suite | What it proves |
 | --- | --- |
 | `host-tuning` | HT01 to HT13: every sysctl, `preempt=none` at boot and at once, the governor unit on a VM without frequency scaling, RPS, UDP GRO forwarding, the ring unit, CAKE at its rate (an upload held near 40 Mbit, faster without it), BBR on the host's TCP, a hot-plugged link tuned. HT20: an IfState reapply leaves the claimed CAKE; its control clears an unclaimed one on a declared link |
-| `<distro>-data-plane`, `<distro>-hostile`, `<distro>-edge` | HT30: every link unit of the suite ran and exited 0, preempt is active. Every verdict of those suites with `preempt=full`, the default sysctls, RPS on Cilium devices, and (edge) CAKE and UDP GRO forwarding on a border's uplink |
+| none since D300 (the kube suites with `host-tuning` on went with the fabric) | HT30, by git: every link unit of the suite ran and exited 0, preempt is active. Every verdict of those suites with `preempt=full`, the default sysctls, RPS on Cilium devices, and (edge) CAKE and UDP GRO forwarding on a border's uplink |
 | nix-unit `host-tuning` | The rendered values, the units, the claim, every refusal of §3 |
 
 ## 6. Upstream facts

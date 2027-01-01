@@ -96,7 +96,7 @@ belonged to the host fabric and are withdrawn; their ids stay taken.
 | DP-F5 | Withdrawn (D300): the host fabric (`routed-fabric`) is gone; no fabric session carries a cluster's addresses. | routed-fabric | none | `withdrawn` | none |
 | DP-F6 | Withdrawn with the fabric border (T8). An unused entry address is DP-F25. | routed-fabric | none | `withdrawn` | none |
 | DP-F7 | Withdrawn with the fabric border (T8). The path of outside traffic for an entry is DP-F23 and DP-F24. | routed-fabric | none | `withdrawn` | none |
-| DP-F8 | Withdrawn with the fabric border (T8): no fabric machine has an upstream BGP peer. Provider BGP entries stay `planned` (`specs/edge-ecmp.md` §3). | routed-fabric | none | `withdrawn` | none |
+| DP-F8 | Withdrawn with the fabric border (T8): no fabric machine has an upstream BGP peer. Provider BGP stays `planned` (option B of `specs/tailnet.md`). | routed-fabric | none | `withdrawn` | none |
 | DP-F9 | Withdrawn (D300): the host fabric (`routed-fabric`) is gone; no link contract exists. | routed-fabric | none | `withdrawn` | none |
 | DP-F10 | Withdrawn (D300): the host fabric (`routed-fabric`) is gone; no spine exists. | routed-fabric | none | `withdrawn` | none |
 | DP-F11 | Withdrawn (D300): the host fabric (`routed-fabric`) is gone; no fabric link exists. | routed-fabric | none | `withdrawn` | none |
@@ -317,7 +317,7 @@ Decided by the owner (2026-11-29):
 | Cloud controller (2026-11-30) | None. No `cloudController` option. Cilium owns routes and LoadBalancer Services always. Cloud CSI drivers are day-2 and run without a CCM. Mixed clusters are required (§6.1, U19, U20). |
 | Use cases (2026-11-30) | Six, in `specs/use-cases.md`. A clause serves one of them or goes. |
 | "Performant" | Means efficient: shortest path, no loops, no double work (§4.1). |
-| Public ingress | Edge ECMP (T25, `specs/edge-ecmp.md`): an entry address spreads over every node with a ready backend, client address kept; `externalTrafficPolicy: Local`. Its own `edge` service (P1). Floating addresses are moved by `floating-ip`. |
+| Public ingress | Edge ECMP (T25; today the `entry`, `specs/tailnet-services.md` §6): an entry address spreads over every node with a ready backend, client address kept; `externalTrafficPolicy: Local`. Its own `edge` service (P1). Floating addresses are moved by `floating-ip`. |
 | Fabric | One per clan. `client` and `admin` access both stay. |
 | Modes | Reboot only. |
 | Deleted | The fabric border's upstream BGP peers and owned prefixes (DP-F6 to DP-F8 and DP-S3 are `withdrawn`; its tunnel stays as the edge tunnel), the owned address block, `external-class`, ClusterMesh through a cloud load balancer, the history folder. Dual WAN is later, not deleted. |
@@ -328,12 +328,12 @@ plan (both removed, D161; git keeps them). No row of this file waits for a decis
 
 | Topic | Decision |
 | --- | --- |
-| The MSS clamp (O1) | 1240 (IPv4) and 1220 (IPv6) at the border; an option per entry may raise it (DP-F28). |
+| The MSS clamp (O1) | At the entry, sized from the tunnel's MTU. |
 | Host and container backends (O2) | Wanted, in their own round after part 2 (DP-F30). |
 | The bgpd abort (O3) | No `timers delayopen` (DP-F31). The upstream report is the owner's. |
 | Build order (O4, P2) | One PR; slices are commits with static gates; one full VM run at the end. |
 | Host services (O5) | Pods reach exported host services; hosts scrape node ports, never pods (DP-K20, DP-K24, DP-K25). |
-| Edge ECMP (P1) | Its own `edge` service, roles `border` and `backend`. Kube nodes are the first backends. |
+| Edge ECMP (P1) | Its own `edge` service, role `entry` (D274). Kube nodes are the backends. |
 | `floating-ip` (P4) | Needs a cluster: the lock is a Kubernetes Lease (DP-K22). |
 | remote-builder (P6) | Untrusted by default, the CI key off, an own sshd. No old behaviour is kept. |
 | The helm controller (P7) | Used in no cluster (DP-K15). |
@@ -344,9 +344,9 @@ for elastic leaves; no clause changes until a VM proves the proposal.
 
 | Topic | Decision |
 | --- | --- |
-| Transport | The host WireGuard fabric only. Cilium encryption off, XDP off (D105). |
+| Transport | The clan's tailnet only (D264, D300). Cilium encryption off, XDP off. |
 | Clusters | One per site, joined by the ClusterMesh; Services local by default (D106). |
-| Underlays | The provider's private network inside a site, public IPv6 between sites; a public IPv6 on every node, IPv4 only on edge nodes (D107, D108). |
+| Underlays | Whatever each machine has; the tailnet finds the path (D264). |
 | Autoscaled nodes | Elastic leaves that join with the agent token; Karpenter is the target (D109 to D112). New stated limits: L13 to L15. |
 | Cloud controller | Decided 2026-12-16 (D115): a cluster may run its provider's cloud controller with only the node lifecycle controller on. DP-K16's clause stays; §6.1 changes when a cluster proves it (phase 3). |
 | Where cloud parts come from | The cloud controller is a pinned pkgs artifact that the kube services render, with fixed flags. Karpenter is day-2 GitOps; the user data of an elastic node is rendered by the service (D118). |

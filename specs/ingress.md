@@ -34,6 +34,16 @@ The design of the `ingress` clan service (D182 to D214).
     (§12.4).
 - Upstream facts are cited with their page in §13.
 
+## 0. Since the tailnet (D300)
+
+Every cluster is on the clan's tailnet, and there `entry.cluster` is
+refused: public Services go through `edge`
+(`specs/tailnet-services.md` §6). What this file says about **one machine in
+front of a cluster** (§3.2, §3.3, §6.2 to §6.6, §10.2, steps 8 to 11 of
+§15) is code that stays, with no suite today. It was proven on the service
+`site`, which is gone. Host services, layer 4, CrowdSec and its `reader` and
+`bouncer` (§9.1) are in use and tested.
+
 ## 1. Goals and non-goals
 
 `ingress` is the public front door, run as host services on entry
@@ -60,10 +70,9 @@ default of the code):
 | What | Service |
 | --- | --- |
 | A service outside Kubernetes (systemd, a container) | `ingress` |
-| A cluster's apps on a cloud site | `edge`, with a proxy in the cluster (Envoy Gateway) |
+| A cluster's apps | `edge`, with a proxy in the cluster (Envoy Gateway) |
 | A site whose NixOS router keeps internet traffic off the nodes | `ingress` on the router |
-| A need for the client's address on any protocol | `edge` (`specs/edge-ecmp.md`) |
-| A heavy or address-sensitive layer-4 Service on a cloud site | the bypass path (§10): a floating IPv4 on the pod's own node |
+| A need for the client's address on any protocol | `edge` (`specs/tailnet-services.md` §6) |
 
 Non-goals:
 
@@ -76,8 +85,7 @@ Non-goals:
 - No application object: a route, a Certificate and an Issuer are
   written by whoever owns the site (GitOps), never by Nix. The one
   Gateway of an instance is Nix's by default (§6.5).
-- No site-to-site traffic. That is the role `gateway` of `site`
-  (`specs/site.md` §5). It may share the machine.
+- No traffic between the clan's machines. That is the tailnet's.
 - No NAT64 and no kube-proxy, in any form (D149, D207).
 
 ## 2. Words
@@ -250,11 +258,6 @@ instances read (§13, Traefik 3.8):
   for every cluster (IK15). A cluster that is away takes no other with
   it (IK13).
 
-A site has one cluster and a machine is in one site. So two clusters on
-one provider network are two `site` instances with the same `network4`,
-and the entry machine is a `host` of one of them. The other cluster
-admits it by its addresses.
-
 ## 4. Options (sketch)
 
 Inventory settings are JSON: strings, numbers, lists, attribute sets.
@@ -380,8 +383,8 @@ An entry of `addresses.ipv4` or `addresses.ipv6` is one string:
   (`specs/netif.md`: the one static renderer, D61).
 - UDP entry points are bound per address, never to the wildcard:
   a wildcard UDP socket answers from the wrong source on a floating
-  address (field test 2026-12-24; the same finding as
-  `specs/edge-ecmp.md` §9.2, run H1b).
+  address (field test 2026-12-24; run H1b found
+  the same).
 
 ### 5.2 Several instances on one machine
 
@@ -935,7 +938,7 @@ ingress_backend.endpoints.control = {
 | `hostnames` | `[]` | The names the instance routes to this backend. Empty with `tcp` or `udp` only |
 | `path` | `"/"` | A path prefix. Several endpoints share one hostname when their paths differ; the longest one wins |
 | `port` | `0` (unset: an evaluation error) | Where the service listens |
-| `address` | `null` | An address to dial instead of the one §7.2 finds: a tailnet address, or a clan without `site` |
+| `address` | `null` | An address to dial instead of the one §7.2 finds: a name, or an address no export knows |
 | `network` | `null` | The network the entry machines reach it over, by the name of its instance (§7.2) |
 | `protocol` | `"http"` | How Traefik speaks to it |
 | `tls` | `"terminate"` | `"passthrough"`: the service holds its own certificate; routed by SNI |
@@ -968,39 +971,35 @@ several. Both sides read the rule from `services/ingress/networks.nix`,
 so the address that is dialled and the port that is opened are of one
 network.
 
-A network is one instance: a `site`, a fabric (both in
-`node_transport`), or a VPN (`private_network`: the interface, the
+A network is one instance: a shared LAN (`node_transport`; no service of
+this repo writes it since D300) or a VPN (`private_network`: the interface, the
 addresses, or a name when the VPN gives addresses at run time). A
 Headscale client exports its tailnet there.
 
 | The backend is | Traefik dials | Who may reach the port |
 | --- | --- | --- |
 | on the entry machine itself | loopback | loopback only |
-| in one `site` with the entry machine | its address there | the entry machines, by address, on the site's link |
-| in one fabric with it, and no `site` | its address there | the same, on the fabric's links |
-| in one VPN with it, and neither | its address there, or its name | the same, on the VPN's interface; by the interface alone when the addresses are known at run time only |
+| on one LAN with the entry machine | its address there | the entry machines, by address, on the LAN's link |
+| in one VPN with it, and no LAN | its address there, or its name | the same, on the VPN's interface; by the interface alone when the addresses are known at run time only |
 
 - `network` names another one than the default.
 - An evaluation error: no shared network; several of the kind that
-  decides (two VPNs and no `site`), until `network` names one; a named
+  decides (two VPNs and no LAN), until `network` names one; a named
   network that one of the two is not in.
 - `address` still says where to dial. The port then opens for every
   known address of the entry machines, on any link, unless `network`
   is set too.
-  A backend on another `site`, reached through the site `gateway`
-  (`specs/site.md` §5), needs it: two sites are two networks.
 - What goes to a backend leaves by its network's interface only. With
   a VPN down its private address would follow the default route, in
   plain HTTP: the entry machine drops it instead (`ingress-networks`,
-  IW05). Not with a fabric, whose links change, and not with a name.
+  IW05). Not with a name.
 - A backend on the entry machine itself needs none of these exports:
   loopback. So one machine, `ingress` and one app service are a whole
-  setup, with no `site`, no fabric and no cluster (D208).
+  setup, with no other network and no cluster (D208).
 - Between an entry machine and a backend on another machine the hop
   is plain HTTP on that network unless the backend serves TLS
-  (`protocol = "https"`). On a cloud site the provider checks senders
-  there (`specs/site.md` §6); on a LAN it does not. Stated, not
-  solved.
+  (`protocol = "https"`). On the tailnet WireGuard encrypts it; on a LAN
+  nothing does. Stated, not solved.
 
 ### 7.3 Who opens the port
 
@@ -1312,7 +1311,7 @@ no log file. Two roles, of one instance:
 
 | Role | Where | What runs |
 | --- | --- | --- |
-| `reader` | one machine outside the cluster, a `host` of its `site` | the engine and, unless `localApi` names another machine, the Local API. It follows the logs of the pods named by namespace and label, through the Kubernetes API |
+| `reader` | one machine outside the cluster, in its tailnet | the engine and, unless `localApi` names another machine, the Local API. It follows the logs of the pods named by namespace and label, through the Kubernetes API |
 | `bouncer` | every server of the cluster | the firewall bouncer and its table. No engine |
 
 - **The way to the API:** the reader exports `ingress_logs` (its cluster
@@ -1332,9 +1331,8 @@ no log file. Two roles, of one instance:
 - **Lost lines:** the logs are followed, never read back. What a proxy
   writes while the API is away is not judged (IY14 shows that reading
   goes on by itself).
-- **On a tailnet (D294):** a cluster with `network.tailnet` has no
-  addresses at build time, so each side finds the other by tag. Both
-  machines are in the tailnet; no `site` is needed.
+- **On the tailnet (D294):** a cluster has no addresses at build time, so
+  each side finds the other by tag.
 
   | Tag | Carried by | Reaches or is reached |
   | --- | --- | --- |
@@ -1351,11 +1349,10 @@ no log file. Two roles, of one instance:
   itself.
 - **Needs a public link that is no Cilium device.** The bans are in
   nftables' prerouting. On a link Cilium owns, a packet for a load
-  balancer address is redirected before it. On an `hcloud` site the
+  balancer address is redirected before it. On an entry (`edge`) the
   public link is not Cilium's: on real servers a rule at the bans' place
   stopped every request to Envoy, and only while it was there (6 of 6
-  answered before, 0 of 6 with it, 6 of 6 after; 2026-12-27). On a `lan`
-  site this is not shown.
+  answered before, 0 of 6 with it, 6 of 6 after; 2026-12-27).
 - Behind a CDN the packet's source is the CDN, and these bans do
   nothing: D250.
 
@@ -1398,13 +1395,13 @@ no log file. Two roles, of one instance:
 
 | Export | Scope | Fields |
 | --- | --- | --- |
-| `ingress` (new, version 1) | entry machine in instance | `instance`, `cluster`, `scope`, `tags`, `addresses` (as declared), `private` (the machine's addresses on the site link, for backends' firewalls and trusted proxies), `hostnames`, `dns` (zones, names, the proxied flag and the targets, §5.4), `gatewayClass`, `ingressClass`, `gateway` (what §6.5 renders), `floating` (what moves as one unit, §5.3), `health` (each instance's endpoint, for the mover), `metrics` (the scrape target) |
+| `ingress` (new, version 1) | entry machine in instance | `instance`, `cluster`, `scope`, `tags`, `addresses` (as declared), `private` (the machine's addresses on the private link, for backends' firewalls and trusted proxies), `hostnames`, `dns` (zones, names, the proxied flag and the targets, §5.4), `gatewayClass`, `ingressClass`, `gateway` (what §6.5 renders), `floating` (what moves as one unit, §5.3), `health` (each instance's endpoint, for the mover), `metrics` (the scrape target) |
 | `ingress_backend` (new, version 1) | a machine, declared by any service | §7.1 |
 | `ingress_logs` (version 1) | a `reader` in instance | §9.1: `instance`, `cluster`, `namespaces` |
 
 With a `cluster`, `ingress` reads `kube_cluster` (name, members and which are servers,
 `apiPort`),
-`node_transport` (its own and the backends' addresses, the site),
+`node_transport` (its own and the backends' addresses on a LAN),
 `netif` (links and addresses), `ingress_backend`, `floating_ip`.
 Each is optional: a missing one is an error only where a setting needs
 it (D208).
@@ -1427,7 +1424,7 @@ cluster, as the `floating_ip` export is read today
 | The GatewayClass and the Gateway | One of each per instance, in the bundle; the Gateway unless `gateway.enable` is false (§6.5). Routes are never rendered |
 | Two kinds of Secret | Only when asked (§6.5) |
 | A firewall row | The API port on the servers for the entry machines that are no member and for the `reader` machines (§9.1), by address (`specs/kube.md` §11.1) |
-| The pod gate | A pod admits an instance's entry machines when it, or its namespace, is labelled `clan.lol/ingress-<instance>=allow`, never by `clan.lol/outside=allow` (D193, Q4). Today a machine that is no node is `world`, and `clan.lol/outside=allow` would open the pod to everyone, on an `hcloud` site to the internet at its public IPv6 address. **Built**: one deny per entry machine, whose pods are those without a label of any instance on it; the rule for everybody outside leaves the machine out (`ingress-entry`, IE06 and IE07). A machine with several IPv6 addresses sends from any of them, so the gate knows all of netif's and of its instances' (`ingress-clusters`, IK16) |
+| The pod gate | A pod admits an instance's entry machines when it, or its namespace, is labelled `clan.lol/ingress-<instance>=allow`, never by `clan.lol/outside=allow` (D193, Q4). Today a machine that is no node is `world`, and `clan.lol/outside=allow` would open the pod to everyone. **Built**: one deny per entry machine, whose pods are those without a label of any instance on it; the rule for everybody outside leaves the machine out (`ingress-entry`, IE06 and IE07). A machine with several IPv6 addresses sends from any of them, so the gate knows all of netif's and of its instances' (`ingress-clusters`, IK16) |
 | Admission | A Gateway or an IngressRoute of an instance's class only in the instance's namespaces. A Gateway of an instance with `clientAuth.mode = "require"` only with `spec.tls.frontend` (D198, Q10) |
 
 This changes `SPEC.md` §3.2 and §5 for a host proxy and its CRDs
@@ -1438,21 +1435,17 @@ ingress controller stay off.
 
 | Service | Change |
 | --- | --- |
-| `site` | An entry machine that is no node is a `host` of the site (`specs/site.md` §3). |
 | `lib/guards` | The entry tables are guard tables: `sources`, the bouncer's chains, the redirect. `ingress` forwards nothing and sets no forwarding sysctl |
 | `mdmesh` (new) | §7.6 |
 | `headscale`, `monitoring` | The export, and a mode without their own TLS (§7.5). `monitoring` scrapes each instance's metrics |
 | external-systems/pkgs | The pins: Traefik, CrowdSec, both bouncers (the firewall one and the Traefik plugin's source), the CRDs, and the CDN's ranges as named sets (D194) |
-| `edge` | None. Its §9 (host backends behind an entry) stays as decided; a backend picks one of the two per endpoint |
+| `edge` | None |
 
 ### 10.4 The bypass path
 
-Supported, outside `ingress` (D191): a floating IPv4 in a public pool
-on the pod's own node with `externalTrafficPolicy: Local`, the entry
-kind `local` of `edge` (`specs/edge-ecmp.md` §11). Full speed, the
-client's address kept, one node serves. For a heavy or
-address-sensitive layer-4 Service (a game server, a mail server, a
-TURN relay).
+Gone with the kind `local` of `edge` (D191, D300). A Service that needs the
+client's address takes a public pool: the entry keeps the address, and a pod
+on the entry itself is served with no tunnel.
 
 ### 10.5 Packet paths
 
@@ -1486,7 +1479,7 @@ Traefik layer 4 (a declared entry point):
 
 ## 11. Security model and the known holes
 
-What an entry machine is: the one machine of a site that the internet
+What an entry machine is: the one machine that the internet
 talks to on purpose. It holds one read token per instance, the
 private keys of host backends' certificates, and CrowdSec's
 credentials. It holds no kubeconfig that writes, no CA key, no
@@ -1495,7 +1488,7 @@ provider token unless it is a `floating-ip` candidate.
 | # | Hole | Closed, or left |
 | --- | --- | --- |
 | 1 | Was: the Jool pool's single route | Gone with Jool (D207) |
-| 2 | All ingress and its replies pass one machine's network limit | Left, stated: Traefik layer 4 ran at 2.4 to 2.5 Gbit/s through the 2-vCPU machine, 35 % CPU; the server type's network was the limit (field test). Ways out: a larger entry machine, an entry machine that is a node, the bypass path (§10.4) |
+| 2 | All ingress and its replies pass one machine's network limit | Left, stated: Traefik layer 4 ran at 2.4 to 2.5 Gbit/s through the 2-vCPU machine, 35 % CPU; the server type's network was the limit (field test). Ways out: a larger entry machine, an entry machine that is a node |
 | 3 | The token on an internet-facing machine | Narrowed: one token per instance, read-only but status; Secrets in named namespaces only; rotation by a var (§6.3). A thief of a `namespaces` token reads those namespaces' Secrets, Services and routes. A thief of a `cluster` token reads every Service, EndpointSlice, ConfigMap and route of the cluster, and Secrets in the instance's named namespaces only (D193). He reaches every pod the entry machine reaches, with or without the token. Round 2 measured the three tokens' reach (§6.2). An IngressRoute may name a Service in another namespace only when `allowCrossNamespace` is on: it stays off |
 | 4 | No detection for layer 4: CrowdSec reads HTTP logs only | Left: bans made elsewhere act there (the sets are ahead of everything). Planned: per-source rate limits in nftables on layer-4 entry points, as `headscale` has (D124) *(not verified)* |
 | 5 | Traefik connections drop when the addresses move | Left, stated. HTTP clients retry; long-lived TCP and UDP sessions break once per move. Planned moves are drained first (`floating-ip`, R15d). |
@@ -1503,7 +1496,7 @@ provider token unless it is a `floating-ip` candidate.
 | 7 | Traefik is on the path of everything of its instance: one bad dynamic object or file can break all its sites | Narrowed by instances: a tenant's instance breaks the tenant only. Files are checked at build time. Traefik keeps its last valid configuration when a provider hands it a bad one *(not verified)*. A cluster-scoped instance stays one blast radius: who may write a Gateway of its class is admission's, by namespace (D198) |
 | 8 | IPv4 scarcity: two instances cannot share a port on one IPv4 address | Left, stated: an IPv4 address per instance that needs 443 on IPv4, or the instance is IPv6-only (behind a CDN that speaks IPv4 to clients: §3.1), or the sites share one instance |
 | 9 | An entry machine that is also a cluster node: its public link is a Cilium device there, and Cilium answers LoadBalancer addresses and NodePorts ahead of any socket and of nftables | Closed by a rule: an address of an instance is in no LB-IPAM pool of the cluster (an evaluation error), and NodePort Services and pod host ports are refused already (`specs/kube.md` §11.3). Shown on a k3s server without `edge` (`ingress-standby`, IS07, IS08, IS13). The pod gate does not hold there: a node reaches every pod, with or without an instance. Not tested: `edge` on the same uplink |
-| 10 | STUN and every protocol that reports the client's address break behind a proxy (§7.5) | Closed by a rule: such a port is not fronted; it stays on the backend's own address or takes the bypass path |
+| 10 | STUN and every protocol that reports the client's address break behind a proxy (§7.5) | Closed by a rule: such a port is not fronted; it stays on the backend's own address |
 | 11 | A banned client behind a CDN cannot be dropped in nftables (§9) | Closed by a rule (D194): the ban acts in Traefik, through the pinned plugin. Left: the banned client's requests still reach Traefik and cost a TLS session each *(to prove: `ingress-crowdsec`)* |
 | 12 | Mutual TLS of a Gateway is the Gateway author's to ask for (§6.4) | Narrowed twice: `sources` in nftables always holds, and the rendered Gateway always has it (§6.5), and admission refuses another one without it (D198). Round 2 showed both locks by hand, without admission (§12.3) *(to prove: `ingress-mtls`)* |
 | 13 | A CDN's ranges and its shared client certificate prove "from the CDN", not "from my zone": another customer of the CDN can reach the origin through it | Closed by the zone's own client certificate, which tells the account apart (§3.1, D205) *(to prove: a field check with the real CDN)* |
@@ -1533,13 +1526,13 @@ the machine boots.
 
 ## 12. Comparison and evidence
 
-### 12.1 The ways in (the field test, one cloud site)
+### 12.1 The ways in (the field test, before the tailnet)
 
 | Way | Who serves | The client's address | Protocols | Speed in | When a node dies |
 | --- | --- | --- | --- | --- | --- |
 | `ingress`, Traefik | every node's pods, by pod address | a header (HTTP); lost on layer 4 | HTTP 1.1, 2, 3, gRPC, TLS, declared TCP and UDP ports | 2.4 to 2.5 Gbit/s through the 2-vCPU machine | not measured (with all nodes up: 15 of 15, spread 5/5/5) |
 | `edge`, kind `ecmp` | every node with a ready pod | kept | any | about 1 Gbit/s to other nodes (the tunnel) | 0 of 270 failed on a pod's loss |
-| `edge`, kind `local` (the bypass path) | the holder's own pods | kept | any | 6.9 and 9.8 Gbit/s | the address moves (`floating-ip`) |
+| `edge`, kind `local` (gone, D300) | the holder's own pods | kept | any | 6.9 and 9.8 Gbit/s | the address moves (`floating-ip`) |
 | A floating IPv4 in a Cilium pool, `Cluster` | all nodes | lost on other nodes | any | not measured | not measured |
 | Cilium DSR | | | | | other nodes never answered |
 | The provider's load balancer | all nodes | lost without the PROXY protocol | TCP only, IPv4 and IPv6 | not measured | the provider's health check |
@@ -1552,18 +1545,17 @@ one flow and 9.2 to 10.6 with 16; UDP at 100 Mbit/s without loss.
 | | `ingress` | `edge` (`ecmp`) |
 | --- | --- | --- |
 | Layer | 7, and 4 through a proxy | 3 |
-| Needs between entry and backends | a routed network | a tunnel per border and backend, BGP, BFD |
-| FRR | none | on borders and backends |
+| Needs between entry and backends | a routed network | a tunnel per entry and node, BGP, BFD |
+| FRR | none | on entries and nodes |
 | The client's address | a header | the packet's own |
 | A new HTTP site | an object in the cluster, no deploy | a Service; the proxy is day-2 |
 | A new layer-4 port | a deploy | none |
 | State on the entry machine | connections | none (`notrack`) |
 | A filter by behaviour | CrowdSec | none |
-| The best home | a cloud site with one routed floating address | bare metal, on-prem, a provider with BGP |
+| The best home | services outside a cluster | a cluster's public Services |
 
-Both on one cloud site (suite `ingress-edge`): every server is border
-and backend of `edge`, and a machine that is no server runs `ingress`.
-In a cloud `edge` carries the cluster's traffic (D239) and `ingress`
+Both in one clan: the cluster's entries run `edge`, and a machine that is
+no node runs `ingress`. `edge` carries the cluster's traffic (D239) and `ingress`
 what is outside the cluster.
 
 - Each has floating addresses of its own. `ingress`: in no LB-IPAM
@@ -1867,8 +1859,7 @@ Raised by D208 to D212:
 
 Each step is one PR: the spec's lines first, then the code, then the
 suite. A suite's marker is its name in upper case with `_OK`
-(`INGRESS_ENTRY_OK`). The provider in a suite is the stand-in of
-`k3s-native-hcloud`.
+(`INGRESS_ENTRY_OK`). Steps 8 to 11 were proven on `site`, which is gone (§0).
 
 | # | Step | Suite | Only a real provider proves |
 | --- | --- | --- | --- |

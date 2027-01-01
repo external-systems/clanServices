@@ -211,7 +211,7 @@ because a cluster scores in one way (D175): `k3s-topolvm`
 the host, missing group, thick, capacity, delete, scoring and webhook
 phases; `K3S_TOPOLVM_EXTENDER_OK`). The rke2 twins come after (D159).
 
-Four nodes on a `lan` site. The server names no device class. Two
+Four nodes on the tailnet. The server names no device class. Two
 agents have a spare virtual disk with the volume group `vg0` and the
 thin pool `pool0`: two machines alike, so the scheduler's other scores
 hardly tell them apart. The fourth names a device class and has no

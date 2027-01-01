@@ -50,7 +50,7 @@ is cluster-level), and name the classes each machine has:
 ```nix
 let
   settings = {
-    network.site = "home";
+    network.tailnet = "tailnet";
     storage.topolvm = {
       enable = true;
       snapshots = true;

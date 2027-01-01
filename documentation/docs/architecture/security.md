@@ -12,50 +12,44 @@ NetworkPolicies. The suite `rke2-join` boots it with one server and
 one agent. Both distros encrypt Secrets at rest in etcd (rke2 by default, k3s
 with `secrets-encryption: true`).
 
-The firewall contract: the API listens on the transport
-only, public ports open only where a Service exposes them, and mesh and BGP
-traffic is restricted to expected peers. The cluster ports open by source, from one
+The firewall contract: a cluster port opens on the tailnet only and to
+the nodes of the cluster, found by tag; public ports open only where a
+Service exposes them; BGP is for the nodes and entries of one cluster. The cluster ports open by source, from one
 matrix (D76): the API to the members' node addresses and the cluster's
 pod CIDRs, the rke2 supervisor and Cilium's health port to the members,
 the kubelet to the servers (and to pods only with
-`firewall.kubeletFromPods`), etcd to the servers; only on the fabric
-links and the local pod links. The HAProxy fronts listen on loopback,
+`firewall.kubeletFromPods`), etcd to the servers; only on the
+tailnet's link and the local pod links. Headscale's policy says the same
+a second time, by tag. The HAProxy fronts listen on loopback,
 so no other host and no pod reaches them. A pod reaches the API on a
 server and no other port of a node, and the cluster services trust no
-link: not a fabric link, not Cilium's host links. The cluster's pod and Service addresses are reached only over the
-fabric links, the pod links and declared inside links (the table
-`inet kube-<instance>`, D74). VM tests assert positive connectivity *and*
+link: not the tailnet's, not Cilium's host links. The cluster's pod and
+Service addresses are reached only over the tailnet, the pod links and
+declared inside links (the table `inet kube-<instance>`, D74). VM tests assert positive connectivity *and*
 negative exposure (`<distro>-single`: an outside host reaches no cluster
-port, a pod no other host port; `<distro>-hostile`: an outsider, a fabric
-leaf outside the cluster, a pod and a local user attack the cluster, and
-every verdict has a positive control).
+port, a pod no other host port; `<distro>-tailnet-hostile`: an outsider, a
+machine of the tailnet outside the cluster and a pod attack the cluster,
+and every verdict has a positive control).
 
 Pods refuse the outside (D78). One clusterwide Cilium policy,
 `clan-outside-to-pods`, drops every new connection from Cilium's `world`
 (no node, no pod of the cluster, no ClusterMesh peer) to a pod that is
 not labelled `clan.lol/outside=allow`, itself or through its namespace.
 nftables cannot be that guard: on a link that is a Cilium device, eBPF
-hands a packet to a local pod before netfilter sees it. A fabric member
-outside the cluster and a host of a router zone with `fabric = true` are
-`world` too.
+hands a packet to a local pod before netfilter sees it. Another
+machine of the tailnet is `world` too.
 
-Admin reaches all (owner, 2026-12-05). The fabric's `admin` leaves are
-the one exception: the policy admits their exact addresses, so they
-reach every pod. They are also the only senders that reach a ClusterIP.
-Cilium answers a ClusterIP from outside before netfilter and, when the
-backend is on another node, forwards it with the entry node's address,
-so the backend cannot tell who sent it. The sender is therefore judged
-first: the source filter program, attached ahead of Cilium on every
-Cilium link of every node, drops a packet to the Service CIDRs from
-anyone but an `admin` leaf. A `member` or `client` leaf reaches no
-ClusterIP and no unlabelled pod, on any backend placement.
+An admin works through the API: the kubeconfig over the tailnet, or
+`kubectl port-forward`. The tailnet carries no ClusterIP and no private
+LoadBalancer address. Who may reach the API or a node's ports is a rule of
+the tailnet's policy (D266).
 
 Service fronts answer by source (D78). Cilium enforces a Service's
 `loadBalancerSourceRanges` on every front, its NodePort included
 (`bpf-lb-source-range-all-types`). Admission policies refuse a Service
 that would answer every source (type NodePort, `externalIPs`, a range
-outside the members, the pods, a router's fabric zones on the cluster's
-fabric and `serviceSources.allowed`; a NodePort is always refused)
+outside the members, the pods, the tailnet's ranges and
+`serviceSources.allowed`; a NodePort is always refused)
 and give a LoadBalancer Service without ranges the pod CIDRs. They
 refuse a `hostPort` in every namespace (a pod on the host's network
 excepted: its ports are host sockets behind the firewall), and a status
