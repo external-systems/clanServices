@@ -66,22 +66,9 @@
           }) (lib.range (i + 1) (builtins.length xs - 1))
       ) (lib.range 0 (builtins.length xs - 2));
 
-  # D54: the mesh group of a cluster is the fabric instance it consumes:
-  # the clusters of one fabric mesh (fully, or by selective peers).
-  # A cluster on a site (specs/site.md) is a group of its own: a site
-  # holds one cluster, and nothing meshes two sites yet.
-  fabricOf = c: let
-    network = c.cluster.network or {};
-  in
-    if (network.fabric or null) != null
-    then network.fabric
-    else if (network.site or null) != null
-    then "site:${network.site}"
-    else "";
-
   # The peering edge view used by the symmetry check: an explicit peer
   # list names edges; null = full peering with every cluster of the
-  # fabric.
+  # clan.
   peerEdge = a: b:
     if (a.cluster.mesh.peers or null) == null
     then true
@@ -100,7 +87,6 @@ in rec {
       node_transport = 1;
       netif = 1;
       router = 1;
-      fabric_origin = 1;
       edge = 1;
       floating_ip = 1;
 
@@ -112,15 +98,8 @@ in rec {
         scope: value:
           lib.concatLists (
             lib.mapAttrsToList (
-              kind: fabricVersion: let
+              kind: wanted: let
                 found = (value.${kind} or {}).schemaVersion or null;
-                # a machine of a site exports version 2, with `site`
-                # set; a routed-fabric member version 1, without
-                # (specs/site.md §4.1)
-                wanted =
-                  if kind == "node_transport" && ((value.${kind} or {}).site or null) != null
-                  then 2
-                  else fabricVersion;
               in
                 # R27: an export without a version is wrong too
                 lib.optional (builtins.isAttrs (value.${kind} or null) && found != wanted) "${scope}: ${kind} has schema version ${
@@ -134,81 +113,14 @@ in rec {
       ) (clanLib.selectExports (_: true) exports)
     );
 
-    # specs/edge-ecmp.md §9.1, DP-K21: an entry address has one owner
-    # in the fleet (two edge instances must not hold overlapping
-    # entries).
-    edgeEntries = lib.unique (
-      lib.concatLists (
-        lib.mapAttrsToList (
-          scope: value:
-            lib.concatLists (
-              lib.mapAttrsToList (name: entry:
-                map (address: {
-                  instance = (clanLib.parseScope scope).instanceName;
-                  inherit name address;
-                })
-                entry.addresses)
-              # a cluster on the tailnet declares its addresses in its pools
-              (lib.optionalAttrs ((value.edge.cluster or null) == null) ((value.edge or {}).entries or {}))
-            )
-        ) (clanLib.selectExports (_: true) exports)
-      )
-    );
-    edgeOverlaps = lib.filter (p: p.fst.instance != p.snd.instance && cidr.overlap p.fst.address p.snd.address) (pairs edgeEntries);
-
-    # R16 (DP-K21, specs/edge-ecmp.md §10): an entry and the public pool
-    # of its backends' cluster are one address space, declared twice.
-    # Every entry prefix lies in a public pool block of a cluster with a
-    # backend of the instance (else no backend announces it); every
-    # public pool block lies in an entry of an edge instance with a
-    # backend in that cluster (else its Services get addresses nobody
-    # reaches).
-    edgeBackends = lib.foldl' (acc: item: acc // {${item.instance} = lib.unique ((acc.${item.instance} or []) ++ [item.machine]);}) {} (
-      lib.concatLists (
-        lib.mapAttrsToList (
-          scope: value: let
-            s = clanLib.parseScope scope;
-          in
-            # the entry kind `local` has no backend role: the border
-            # that holds an entry serves it with its own pods (D172)
-            lib.optional ((value.edge.ciliumLinks or []) != [] || ((value.edge.kind or "ecmp") == "local" && (value.edge.border or false))) {
-              instance = s.instanceName;
-              machine = s.machineName;
-            }
-        ) (lib.filterAttrs (_: value: (value.edge or null) != null) (clanLib.selectExports (_: true) exports))
-      )
-    );
-    entriesOf = instance: lib.unique (map (entry: entry.address) (builtins.filter (entry: entry.instance == instance) edgeEntries));
+    # DP-K21, R16: a public address has one owner, and a way in. Two
+    # clusters' public pools never overlap, and a cluster with a public pool
+    # has an entry that names it (`edge`, specs/tailnet-services.md §6);
+    # else its Services get addresses nobody reaches.
     publicBlocks = c: lib.concatLists (lib.mapAttrsToList (_: pool: lib.optionals (pool.public or false) (pool.blocks or [])) (c.cluster.pools or {}));
-    clustersOfEdge = instance: builtins.filter (c: lib.any (machine: lib.elem machine c.machines) (edgeBackends.${instance} or [])) clusters;
-    edgeInstances = lib.unique (map (entry: entry.instance) edgeEntries);
-    entryWithoutPool =
-      lib.concatMap (
-        instance: let
-          blocks = lib.concatMap publicBlocks (clustersOfEdge instance);
-        in
-          map (address: "edge/${instance} entry ${address} lies in no public pool of a cluster of its backends") (
-            builtins.filter (address: !(lib.any (block: cidr.contains block address) blocks)) (entriesOf instance)
-          )
-      )
-      edgeInstances;
-    # A cluster on the tailnet declares its addresses once, in the pool,
-    # and an entry names the cluster (specs/tailnet-services.md §6).
+    publicOverlaps = lib.filter (p: lib.any (a: lib.any (cidr.overlap a) (publicBlocks p.snd)) (publicBlocks p.fst)) (pairs clusters);
     clustersWithEntry = builtins.filter (name: name != null) (map (value: value.edge.cluster or null) (lib.attrValues (clanLib.selectExports (_: true) exports)));
-    poolWithoutEntry =
-      lib.concatMap (
-        c: let
-          entries = lib.concatMap entriesOf (builtins.filter (instance: lib.elem c (clustersOfEdge instance)) edgeInstances);
-        in
-          map (block: "${c.serviceName}/${c.instanceName} public pool block ${block} lies in no entry of an edge instance with a backend in the cluster") (
-            builtins.filter (block: !(lib.any (address: cidr.contains address block) entries)) (publicBlocks c)
-          )
-      )
-      (builtins.filter (c: !(lib.elem c.instanceName clustersWithEntry)) clusters);
-
-    # specs/site.md §7, "One cluster per site" (D106)
-    bySite = lib.groupBy (c: c.cluster.network.site) (builtins.filter (c: (c.cluster.network.site or null) != null) clusters);
-    crowdedSites = lib.filterAttrs (_: cs: builtins.length cs > 1) bySite;
+    withoutEntry = builtins.filter (c: publicBlocks c != [] && !(lib.elem c.instanceName clustersWithEntry)) clusters;
 
     # 1. Duplicate cluster names across instances/services (the cluster
     # name = instance name must be fleet-unique, §6.2).
@@ -220,23 +132,19 @@ in rec {
     byId = lib.groupBy (c: toString c.cluster.ciliumId) clusters;
     duplicateIds = lib.filterAttrs (_: cs: builtins.length cs > 1) byId;
 
-    # 3. Same fabric ⇒ pairwise non-overlapping pod AND service CIDRs
-    # (D33: the clusters of one fabric share a routed trust domain).
-    byGroup = lib.groupBy fabricOf clusters;
-    cidrOverlaps = lib.concatMap (
-      groupClusters:
-        lib.filter (
-          p: let
-            a = p.fst.cluster.network;
-            b = p.snd.cluster.network;
-            overlapPair = x: y: x != null && y != null && cidr.overlap x y;
-          in
-            overlapPair a.podCIDRv4 b.podCIDRv4
-            || overlapPair a.podCIDRv6 b.podCIDRv6
-            || overlapPair a.serviceCIDRv4 b.serviceCIDRv4
-            || overlapPair a.serviceCIDRv6 b.serviceCIDRv6
-        ) (pairs groupClusters)
-    ) (lib.attrValues byGroup);
+    # 3. Pairwise non-overlapping pod AND service CIDRs (D33): all
+    # clusters of the clan share its tailnet.
+    cidrOverlaps = lib.filter (
+      p: let
+        a = p.fst.cluster.network;
+        b = p.snd.cluster.network;
+        overlapPair = x: y: x != null && y != null && cidr.overlap x y;
+      in
+        overlapPair a.podCIDRv4 b.podCIDRv4
+        || overlapPair a.podCIDRv6 b.podCIDRv6
+        || overlapPair a.serviceCIDRv4 b.serviceCIDRv4
+        || overlapPair a.serviceCIDRv6 b.serviceCIDRv6
+    ) (pairs clusters);
 
     # 4. Node-in-two-clusters (D16), INCLUDING across distro services:
     # a machine exporting kube_cluster under two cluster keys.
@@ -259,8 +167,7 @@ in rec {
     # 5. BGP ASN collisions (D9): the hashed per-cluster Cilium-side
     # ASNs must be unique fleet-wide (the escape hatch is the
     # bgp.ciliumASN pin): a collision breaks AS_PATH loop detection
-    # between two clusters. The node ASNs are the fabric's, unique per
-    # fabric. Defensive `or null` keeps hand-built export trees (tests)
+    # between two clusters. Defensive `or null` keeps hand-built export trees (tests)
     # evaluable.
     asnClaims =
       map (c: {
@@ -274,22 +181,17 @@ in rec {
     # 6. ClusterMesh group uniformity (D60): identical
     # maxConnectedClusters and native-routing CIDRs (D49: a peer's pods
     # lie in the native ranges, so they are never masqueraded toward
-    # each other) across the clusters of one fabric.
+    # each other) across the clusters of the clan.
     uniform = c: {
       maxConnectedClusters = c.mesh.maxConnectedClusters or 255;
       nativeRoutingCIDRv4 = c.network.nativeRoutingCIDRv4 or "10.0.0.0/8";
       nativeRoutingCIDRv6 = c.network.nativeRoutingCIDRv6 or "fd10::/16";
     };
-    groupUniformity = lib.concatMap (
-      groupClusters:
-        lib.filter (
-          p: uniform p.fst.cluster != uniform p.snd.cluster
-        ) (pairs groupClusters)
-    ) (lib.attrValues byGroup);
+    groupUniformity = lib.filter (p: uniform p.fst.cluster != uniform p.snd.cluster) (pairs clusters);
 
     # 7. Selective ClusterMesh peers (D54/D60): explicit peers must
-    # resolve to clusters of the same fabric and be symmetric (A↔B). Full
-    # peering (null) covers every cluster of the fabric, so an explicit
+    # resolve to clusters of the clan and be symmetric (A↔B). Full
+    # peering (null) covers every cluster of the clan, so an explicit
     # edge toward a full-peering cluster is consistent iff the reverse
     # holds.
     peerProblems =
@@ -300,22 +202,12 @@ in rec {
             if explicit == null
             then []
             else explicit;
-          group = fabricOf c;
-          groupClusters =
-            lib.filter (
-              o: o.cluster.name != c.cluster.name && fabricOf o == group
-            )
-            clusters;
+          others = lib.filter (o: o.cluster.name != c.cluster.name) clusters;
           knownNames = map (o: o.cluster.name) clusters;
           unknown = lib.filter (n: !(lib.elem n knownNames)) peers';
-          wrongGroup =
-            lib.filter (
-              n: !(lib.elem n (map (o: o.cluster.name) groupClusters)) && lib.elem n knownNames
-            )
-            peers';
           # only a cluster this one names must name it back (A and C may
           # each name B alone)
-          asymmetric = lib.filter (o: lib.elem o.cluster.name peers' && !(peerEdge o {cluster.name = c.cluster.name;})) groupClusters;
+          asymmetric = lib.filter (o: lib.elem o.cluster.name peers' && !(peerEdge o {cluster.name = c.cluster.name;})) others;
         in
           lib.optionals (explicit != null) (
             map (n: {
@@ -323,11 +215,6 @@ in rec {
               problem = "unknown peer '${n}' (no kube_cluster export with that name)";
             })
             unknown
-            ++ map (n: {
-              cluster = "${c.serviceName}/${c.instanceName}";
-              problem = "peer '${n}' is not on fabric '${group}' (selective peers are same-trust-domain only, D54)";
-            })
-            wrongGroup
             ++ map (o: {
               cluster = "${c.serviceName}/${c.instanceName}";
               problem = "selective peer '${o.cluster.name}' does not peer back (symmetric selective peers, D54/D60)";
@@ -365,16 +252,16 @@ in rec {
       message = "clanServices fleet check: exports of another schema version (DP-E2): ${lib.concatStringsSep "; " wrongVersions}. Every machine of the fleet must be built from one revision of the services";
     };
 
-    edge-entry-one-owner = {
-      assertion = edgeOverlaps == [];
-      message = "clanServices fleet check: an entry address has two owners (DP-K21): ${
-        lib.concatMapStringsSep "; " (p: "${p.fst.instance}/${p.fst.name} ${p.fst.address} and ${p.snd.instance}/${p.snd.name} ${p.snd.address}") edgeOverlaps
+    edge-public-pool-one-owner = {
+      assertion = publicOverlaps == [];
+      message = "clanServices fleet check: a public address has two owners (DP-K21): the public pools overlap of ${
+        lib.concatMapStringsSep "; " (p: "${p.fst.serviceName}/${p.fst.instanceName} and ${p.snd.serviceName}/${p.snd.instanceName}") publicOverlaps
       }";
     };
 
     edge-entry-public-pool = {
-      assertion = entryWithoutPool ++ poolWithoutEntry == [];
-      message = "clanServices fleet check: an edge entry and a public pool disagree (R16; specs/edge-ecmp.md §10): ${lib.concatStringsSep "; " (entryWithoutPool ++ poolWithoutEntry)}. Declare each public block once as an entry and once as a public pool of the backends' cluster";
+      assertion = withoutEntry == [];
+      message = "clanServices fleet check: a public pool has no way in (R16): ${lib.concatMapStringsSep "; " (c: "${c.serviceName}/${c.instanceName}") withoutEntry}. Give a machine the role `entry` of an `edge` instance that names the cluster, or take `public` off the pool";
     };
 
     kube-cluster-unique-names = {
@@ -385,18 +272,6 @@ in rec {
             name: cs: "'${name}' claimed by ${lib.concatMapStringsSep ", " (c: "${c.serviceName}/${c.instanceName}") cs}"
           )
           duplicateNames
-        )
-      }";
-    };
-
-    kube-cluster-one-cluster-per-site = {
-      assertion = crowdedSites == {};
-      message = "kube-cluster fleet check: a site holds one cluster (specs/site.md §7, D106): ${
-        lib.concatStringsSep "; " (
-          lib.mapAttrsToList (
-            site: cs: "site '${site}' is named by ${lib.concatMapStringsSep ", " (c: "${c.serviceName}/${c.instanceName}") cs}"
-          )
-          crowdedSites
         )
       }";
     };
@@ -415,7 +290,7 @@ in rec {
 
     kube-cluster-meshed-cidr-overlap = {
       assertion = cidrOverlaps == [];
-      message = "kube-cluster fleet check: overlapping pod/service CIDRs between clusters of one fabric (D33): ${
+      message = "kube-cluster fleet check: overlapping pod/service CIDRs between clusters of the clan (D33): ${
         lib.concatMapStringsSep "; " (
           p: "${p.fst.serviceName}/${p.fst.instanceName} ~ ${p.snd.serviceName}/${p.snd.instanceName}"
         )
@@ -449,7 +324,7 @@ in rec {
 
     kube-cluster-mesh-group-uniformity = {
       assertion = groupUniformity == [];
-      message = "kube-cluster fleet check: the clusters of one fabric must share maxConnectedClusters (D60) and network.nativeRoutingCIDRv4/v6 (D49): ${
+      message = "kube-cluster fleet check: the clusters of the clan must share maxConnectedClusters (D60) and network.nativeRoutingCIDRv4/v6 (D49): ${
         lib.concatMapStringsSep "; " (
           p: "${p.fst.serviceName}/${p.fst.instanceName} ~ ${p.snd.serviceName}/${p.snd.instanceName} (${
             builtins.toJSON {

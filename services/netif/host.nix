@@ -781,8 +781,7 @@ in {
       # there (H14). NixOS's own default is "loose", which only asks
       # for some route to the source. Weaker than `mkDefault`: a service
       # that needs another filter (kube: loose under Cilium; the router:
-      # its own table) sets it and wins. Fabric links are exempt by
-      # routed-fabric's own rule.
+      # its own table) sets it and wins.
       networking.firewall.checkReversePath = lib.mkOverride 1400 "strict";
 
       # One included string in the ignore list: valid for the build-time

@@ -11,7 +11,7 @@
   machines =
     lib.genAttrs ["hs" "laptop" "outside"] (_: {nixpkgs.hostPlatform = "x86_64-linux";})
     // {
-      # routed-fabric defines the `fabric` group on a real member
+      # a `router` or a kube service defines such a group
       router = {
         nixpkgs.hostPlatform = "x86_64-linux";
         clanServices.guards.forward.groups.fabric = ["fab0"];

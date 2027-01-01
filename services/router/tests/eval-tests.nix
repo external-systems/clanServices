@@ -288,39 +288,6 @@ in {
       inside = ["enp2s0"];
     };
   };
-  # G32, SPEC.md D77 (round 73): the static networks of the fabric
-  # zones are the machine's fabric origin; no fabric zone, no export
-  test_fabricOrigin = {
-    expr = let
-      origins = inventory:
-        map (value: value.fabric_origin.prefixes) (
-          builtins.filter (value: (value.fabric_origin or null) != null) (
-            builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "router") (mkEvaled inventory).config.exports)
-          )
-        );
-    in {
-      withZone = origins (lib.recursiveUpdate baseInventory {
-        instances.edge.roles.router.machines.router.settings.zones.home.fabric = true;
-      });
-      without = origins baseInventory;
-    };
-    expected = {
-      withZone = [["192.168.10.0/24" "fd00:10:1::/64"]];
-      without = [];
-    };
-  };
-  test_export = {
-    expr = let
-      evaled = mkEvaled baseInventory;
-    in
-      map (value: {inherit (value.router) wanZone zones;}) (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "router") evaled.config.exports));
-    expected = [
-      {
-        wanZone = "wan";
-        zones = ["home" "mgmt" "servers"];
-      }
-    ];
-  };
   # D73 (specs/gateway.md H3): a zone's hosts reach a fabric through
   # this machine only with `fabric = true`; routed-fabric's guard reads
   # the fact

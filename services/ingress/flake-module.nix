@@ -16,6 +16,8 @@ in {
   clan = {
     modules.ingress = module;
     exportInterfaces = {
+      # the addresses on a LAN: `ingress` is what reads them
+      node_transport = ../../lib/node-transport-interface.nix;
       ingress = ./ingress-interface.nix;
       ingress_backend = ./ingress-backend-interface.nix;
       ingress_logs = ./ingress-logs-interface.nix;

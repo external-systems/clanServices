@@ -65,7 +65,7 @@ in {
             type = types.nullOr types.str;
             default = null;
             example = "home";
-            description = "The network an entry machine on another machine comes over, by the name of its instance: a `site`, a fabric, a VPN. Null: the one both are in.";
+            description = "The network an entry machine on another machine comes over, by the name of its instance: a LAN or a VPN. Null: the one both are in.";
           };
         };
         console.middlewares = mkOption {
@@ -334,7 +334,7 @@ in {
           }
           {
             assertion = !apart || entry.proxies != [];
-            message = "mdmesh/${instanceName}: machine '${machine.name}': no address of the entry machines ${lib.concatStringsSep ", " entry.others} is known, so their forwarded client addresses cannot be believed: put them in a `site` with this machine";
+            message = "mdmesh/${instanceName}: machine '${machine.name}': no address of the entry machines ${lib.concatStringsSep ", " entry.others} is known, so their forwarded client addresses cannot be believed: put them in one tailnet with this machine";
           }
         ];
 

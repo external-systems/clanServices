@@ -721,14 +721,6 @@
       };
     }
     baseInventory);
-  acceptRoutesKam = kamOf (withKamrui {
-      services.tailscale = {
-        enable = true;
-        extraUpFlags = ["--accept-routes"];
-      };
-      clan._networkFacts.fabric.lab = {};
-    }
-    baseInventory);
   # --- underlay coverage (specs/netif.md P3a) ---
   withEdgeLinks = links:
     (mkEvaled (
@@ -1133,7 +1125,7 @@ in {
       ];
     };
     test_targetHostOnTunnelInAnySpelling = {
-      expr = map (spelling: failedAssertion (tunnelTargetKam spelling) "resolves to a fabric, transfer, or tunnel address") [
+      expr = map (spelling: failedAssertion (tunnelTargetKam spelling) "resolves to a tunnel address") [
         "2001:db8:77::10"
         "2001:0db8:0077:0000::0010"
         "2001:db8:77::11"
@@ -1416,16 +1408,6 @@ in {
     test_tailscaleCgnatOverlapRejected = {
       expr = failedAssertion tailscaleCgnatKam "100.100.0.2/24 overlaps 100.64.0.0/10";
       expected = true;
-    };
-    test_fabricAcceptRoutesWarns = {
-      expr = map (c: lib.any (lib.hasInfix "accepts Tailscale subnet routes") c.warnings) [
-        acceptRoutesKam
-        tailscaleKam
-      ];
-      expected = [
-        true
-        false
-      ];
     };
   };
 

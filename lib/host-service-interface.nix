@@ -1,7 +1,7 @@
 # Export interface `host_service` (specs/host-services.md §8; DP-K20,
 # DP-K24): what a service on a machine needs from a cluster, and offers
 # to it. The app service exports; the kube services render the cluster
-# side, the fabric and the host render theirs. An app service writes no
+# side and the host render theirs. An app service writes no
 # policy and no firewall row. Every leaf has a default: the clan CLI
 # deep-evaluates exports.
 {lib, ...}: let
@@ -23,7 +23,7 @@ in {
         type = types.nullOr (types.strMatching "tag:[a-z][a-z0-9-]*");
         default = null;
         example = "tag:monitoring-server";
-        description = "The tag this machine carries on the clan's tailnet: a cluster there knows its scrapers by it. null: the machine is known by its fabric address.";
+        description = "The tag this machine carries on the clan's tailnet: a cluster there knows its scrapers by it. null: no cluster on a tailnet knows it.";
       };
       hostPorts = mkOption {
         type = types.listOf types.port;
@@ -47,7 +47,7 @@ in {
           protocol = mkOption {
             type = types.enum ["tcp" "udp"];
             default = "tcp";
-            description = "The port's protocol: the firewall rows (node and fabric) and the cluster's egress guard open and close this protocol only.";
+            description = "The port's protocol: the firewall rows and the cluster's egress guard open and close this protocol only.";
           };
           address = mkOption {
             type = types.nullOr (types.submodule {
@@ -58,7 +58,7 @@ in {
                 });
             });
             default = null;
-            description = "The addresses it listens on, when it is no fabric member: the machine announces them on the clan's tailnet. null: its fabric addresses.";
+            description = "The addresses it listens on; the machine announces them on the clan's tailnet.";
           };
           fromClusters = mkOption {
             type = types.listOf types.str;

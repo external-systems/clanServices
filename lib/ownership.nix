@@ -141,12 +141,10 @@
         (cluster.serviceCIDRv6 or null)
       ]
   ) (builtins.attrValues (facts.clusters or {}));
-  poolRanges = lib.concatMap (map (pool: pool.cidr)) (builtins.attrValues (facts.allocationPools or {}));
   declaredRanges =
     lib.concatMap (interface: map addressString (interface.addresses or [])) (builtins.attrValues (ifstate.interfaces or {}))
     ++ map (route: route.to or null) declaredRoutes
-    ++ clusterRanges
-    ++ poolRanges;
+    ++ clusterRanges;
   cgnatOverlaps = lib.unique (
     lib.concatMap (
       range: lib.concatMap (tailnet: lib.optional (cidr.overlap range tailnet) "${range} overlaps ${tailnet}") tailscaleRanges
@@ -168,11 +166,11 @@
         config.virtualisation.podman.defaultNetwork.settings.subnets or [{subnet = "10.88.0.0/16";}]
       )
     );
-  # specs/host-services.md §7.2, §7.3: on a machine of a cluster or a
-  # fabric the runtimes' OWN next pools count too. Docker walks
+  # specs/host-services.md §7.2, §7.3: on a machine of a cluster
+  # the runtimes' OWN next pools count too. Docker walks
   # 172.17.0.0/16 to 172.31.0.0/16 and then pieces of 192.168.0.0/16;
   # Podman takes 10.89.0.0/24 upward. Setting the pools ends the guess.
-  protectedMachine = clusterRanges != [] || fabricMember;
+  protectedMachine = clusterRanges != [];
   dockerPoolsSet = (config.virtualisation.docker.daemon.settings.default-address-pools or []) != [];
   podmanPoolsSet = (config.virtualisation.containers.containersConf.settings.network.default_subnet_pools or []) != [];
   runtimeWalk =
@@ -232,9 +230,6 @@
   );
   # Docker forwards IPv6 only when its daemon is configured for it.
   dockerIpv6 = dockerOn && (config.virtualisation.docker.daemon.settings.ipv6 or false);
-  tailscaleFlags = (config.services.tailscale.extraUpFlags or []) ++ (config.services.tailscale.extraSetFlags or []);
-  acceptsRoutes = lib.any (flag: flag == "--accept-routes" || flag == "--accept-routes=true") tailscaleFlags;
-  fabricMember = (facts.fabric or {}) != {};
 
   owner = types.submodule {
     options = {
@@ -394,7 +389,7 @@ in {
       }
       {
         assertion = !(owners ? containers) || runtimeWalkOverlaps == [];
-        message = "clanServices: on this machine of a cluster or a fabric a declared range lies where the container runtime takes its next networks from (specs/host-services.md §7.2): ${lib.concatStringsSep "; " (lib.take 4 runtimeWalkOverlaps)}. Set the runtime's pools outside every declared range: 'virtualisation.docker.daemon.settings.default-address-pools', 'virtualisation.containers.containersConf.settings.network.default_subnet_pools'";
+        message = "clanServices: on this machine of a cluster a declared range lies where the container runtime takes its next networks from (specs/host-services.md §7.2): ${lib.concatStringsSep "; " (lib.take 4 runtimeWalkOverlaps)}. Set the runtime's pools outside every declared range: 'virtualisation.docker.daemon.settings.default-address-pools', 'virtualisation.containers.containersConf.settings.network.default_subnet_pools'";
       }
       {
         assertion = !(owners ? tailscale) || cgnatOverlaps == [];
@@ -405,8 +400,6 @@ in {
     # Docker turns IPv6 forwarding on when its daemon does IPv6; RA
     # handling depends on it (accept_ra 2 on a forwarding machine).
     clan._networkFacts.forwarding = lib.mkIf dockerIpv6 true;
-
-    warnings = lib.optional (owners ? tailscale && acceptsRoutes && fabricMember) "clanServices: this fabric member accepts Tailscale subnet routes; Tailscale's rule 5270 sits before main, so an accepted route wins over a fabric route for the same prefix (specs/netif.md N11)";
 
     # iwd's settings follow the mode (N5, N18). In an IfState mode iwd
     # runs on its own: it configures the link, sends DNS to
@@ -481,7 +474,7 @@ in {
 
     # specs/host-services.md §7.2: a container network made by hand is
     # invisible to evaluation. This unit fails, loudly, when one sits on
-    # a range of the cluster, the fabric or a declared link.
+    # a range of the cluster or a declared link.
     systemd.timers.clan-container-networks = lib.mkIf (protectedMachine && (dockerOn || podmanOn)) {
       wantedBy = ["timers.target"];
       timerConfig = {
@@ -494,7 +487,7 @@ in {
       [
         (lib.mkIf (protectedMachine && (dockerOn || podmanOn)) {
           clan-container-networks = {
-            description = "No container network on a range of the cluster or the fabric";
+            description = "No container network on a range of the cluster";
             path = lib.optional dockerOn config.virtualisation.docker.package ++ lib.optional podmanOn config.virtualisation.podman.package ++ [pkgs.findutils];
             serviceConfig = {
               Type = "oneshot";

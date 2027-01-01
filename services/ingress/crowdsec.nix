@@ -487,11 +487,11 @@ in {
   assertions = [
     {
       assertion = here || apiAddress != null || apiTag != null;
-      message = "ingress: machine '${machine}': no address of '${api}', which runs CrowdSec's Local API, is known: put both machines in a `site` or in one tailnet";
+      message = "ingress: machine '${machine}': no address of '${api}', which runs CrowdSec's Local API, is known: put both machines in one tailnet";
     }
     {
       assertion = remote == [] || clientAddresses != [] || userTag != null;
-      message = "ingress: machine '${machine}': no address of ${lib.concatMapStringsSep ", " (n: "'${n}'") remote}, whose engines use the Local API here, is known: put the machines in a `site` or in one tailnet";
+      message = "ingress: machine '${machine}': no address of ${lib.concatMapStringsSep ", " (n: "'${n}'") remote}, whose engines use the Local API here, is known: put the machines in one tailnet";
     }
     {
       assertion = !bouncer || !config.networking.nftables.flushRuleset;

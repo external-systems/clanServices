@@ -1,13 +1,11 @@
 # Eval assertions (§6.12). mkClusterAssertions covers cluster shape;
-# mkPoolAssertions covers the D8 pool model plus the D9/D10 BGP/fabric
-# coupling; mkBgpAsnAssertions covers the D9 node-ASN/Cilium-ASN eBGP
-# invariant.
+# mkPoolAssertions covers the D8 pool model.
 {
   lib,
   hashCiliumId,
 }: let
   cidr = import ./cidr.nix {inherit lib;};
-  fabricLib = import ./fabric.nix {inherit lib;};
+  limits = import ./limits.nix {inherit lib;};
   bgpLib = import ./bgp.nix {inherit lib;};
   podMask = import ./pod-mask.nix;
 
@@ -17,9 +15,9 @@ in {
     instanceName,
     roleMembers,
     settings,
-    # machine name -> the member's resolved node_transport facts (null:
-    # the member has no export from network.fabric)
-    transportFacts,
+    # machine name -> the member's facts of the tailnet's link (null: the
+    # member is no client of `network.tailnet`)
+    memberFacts,
     # [ { name, settings } ] — the fully merged per-machine settings of
     # every cluster member, name = "<role>/<machine>" (for the parity
     # check across all machines of all roles).
@@ -78,23 +76,6 @@ in {
     );
     clusterInitMembers = lib.filter (m: m.settings.clusterInit) serverMembers;
 
-    # The members' node addresses come from the fabric's node_transport
-    # export (D72: the fabric is the only transport; manual addresses
-    # were removed in round 67, D76). A member without an export has
-    # none; the assertion below names it.
-    memberAddrs =
-      map (
-        m: let
-          facts = transportFacts.${m.machineName} or null;
-        in
-          if facts == null
-          then {}
-          else facts
-      )
-      roleMembers;
-    memberIpv4s = map (a: a.ipv4 or null) memberAddrs;
-    memberIpv6s = map (a: a.ipv6 or null) memberAddrs;
-
     # Resolved id per member (explicit pin or the hashed default); the
     # whole cluster must resolve to ONE id — a per-member pin drift
     # would split CIDRs/DNS/HAProxy ports across the fleet.
@@ -107,7 +88,7 @@ in {
 
     membersMissingFacts =
       lib.filter (
-        m: (transportFacts.${m.machineName} or null) == null
+        m: (memberFacts.${m.machineName} or null) == null
       )
       roleMembers;
 
@@ -141,8 +122,6 @@ in {
       rs
       // lib.getAttrs (lib.filter (n: rs ? ${n}) extraClusterLevel) rs
       // {
-        networkFabric = rs.network.fabric or null;
-        networkSite = rs.network.site or null;
         networkTailnet = rs.network.tailnet or null;
         nativeRouting = [(rs.network.nativeRoutingCIDRv4 or null) (rs.network.nativeRoutingCIDRv6 or null)];
       };
@@ -187,18 +166,6 @@ in {
         message = "kube-cluster/${instanceName}: ${lib.concatStringsSep "; " podMaskViolations}";
       }
       {
-        assertion =
-          builtins.length (lib.unique (lib.filter (x: x != null) memberIpv4s))
-          == builtins.length (lib.filter (x: x != null) memberIpv4s);
-        message = "kube-cluster/${instanceName}: every cluster member needs a unique IPv4 address";
-      }
-      {
-        assertion =
-          builtins.length (lib.unique (lib.filter (x: x != null) memberIpv6s))
-          == builtins.length (lib.filter (x: x != null) memberIpv6s);
-        message = "kube-cluster/${instanceName}: every cluster member needs a unique IPv6 address";
-      }
-      {
         assertion = lib.all (r: r != "" && !lib.hasInfix "\n" r) settings.coredns.rewrites;
         message = "kube-cluster/${instanceName}: every coredns.rewrites entry must be a single non-empty line";
       }
@@ -220,13 +187,7 @@ in {
       }
       {
         assertion = membersMissingFacts == [];
-        message = "kube-cluster/${instanceName}: these members have no node_transport export from ${
-          if (settings.network.tailnet or null) != null
-          then "network.tailnet (give them the role `client` of that headscale instance)"
-          else if (settings.network.site or null) != null
-          then "network.site (give them the role `node` of that site instance)"
-          else "network.fabric (add them to that routed-fabric instance)"
-        }: ${
+        message = "kube-cluster/${instanceName}: these members are no client of network.tailnet '${toString settings.network.tailnet}' (give them the role `client` of that headscale instance): ${
           lib.concatMapStringsSep ", " (m: m.machineName) membersMissingFacts
         }";
       }
@@ -279,7 +240,7 @@ in {
         assertion = roleDrift == [];
         message = "kube-cluster/${instanceName}: cluster-level settings must be identical across all machines — drifted member(s): ${
           lib.concatStringsSep ", " (map (r: r.name) roleDrift)
-        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/firewall/serviceSources/podSecurity/audit/network.fabric/network.site/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
+        } (set cilium/pools/bgp/fabric/mesh/domain/coredns/firewall/serviceSources/podSecurity/audit/network.tailnet/network.nativeRoutingCIDRv4/v6${lib.concatMapStrings (n: "/${n}") extraClusterLevel} uniformly on every machine of every role)";
       }
     ];
 
@@ -295,8 +256,7 @@ in {
     "kube-cluster/${instanceName}: ${toString serverCount} servers tolerate the loss of no more servers than ${toString (serverCount - 1)} would; an odd number of servers is the etcd norm";
 
   # D8 pool assertions, including the fabric pool (D10) and the BGP
-  # coupling (§6.12: BGP only for node-bgp/shared-bgp pools, and those pools
-  # require BGP). members: [ { machineName, ipv4, ipv6 } ].
+  # coupling.
   # nodeAddresses: every address a member holds itself (node addresses,
   # underlay addresses), as CIDRs: no pool block may hold one (DP-K21).
   # ciliumId: the RESOLVED id (fabric blocks derive from it).
@@ -304,21 +264,17 @@ in {
   mkPoolAssertions = {
     instanceName,
     settings,
-    members,
     ciliumId,
     reservedCidrs ? [],
     nodeAddresses ? [],
   }: let
-    memberNames = map (m: m.machineName) members;
-
     fabricPool = bgpLib.mkFabricPool {inherit instanceName ciliumId settings;};
     effectivePools = settings.pools // {${fabricPool.name} = fabricPool;};
 
     declaredPools =
       lib.mapAttrsToList (name: p: {
         inherit name;
-        inherit (p) blocks delivery;
-        owner = p.owner or null;
+        inherit (p) blocks;
       })
       effectivePools;
 
@@ -340,33 +296,20 @@ in {
       )
       allBlocks;
 
-    # D8: node-bgp pools are owner-only — the owner must be declared and
-    # must be a cluster member.
-    nodeBgpPools = lib.filter (p: p.delivery == "node-bgp") declaredPools;
-    nodeBgpBadOwner =
-      lib.filter (
-        p: (p.owner or null) == null || !(lib.elem p.owner memberNames)
-      )
-      nodeBgpPools;
-
     # The fabric IPv4 block must hold the internal ClusterMesh VIP at
     # host offset 79 (D60): at least 128 addresses (prefix /25 or
     # shorter). The VIP is IPv4 only, so the IPv6 block has no size rule.
     fabricV4Ok = prefixLen (builtins.elemAt fabricPool.blocks 0) <= 25;
 
-    # DP-F5, R1: the fabric counts at most `serviceRouteBudget` routes
-    # per cluster and family. The pools whose addresses BGP carries
-    # (shared-bgp, node-bgp) may hold no more, so no number of
-    # LoadBalancer Services can push a fabric session past its limit.
-    # Public pools reach the fabric never (edge), but the node's own
-    # Cilium session carries them too: the same bound.
-    budget = fabricLib.serviceRouteBudget;
-    bgpPools = lib.filter (p: p.delivery == "shared-bgp" || p.delivery == "node-bgp") declaredPools;
+    # DP-F5, R1: the private pools together, and the public ones, hold at
+    # most `serviceRouteBudget` addresses per family, so no number of
+    # LoadBalancer Services can push a BGP session past its limit.
+    budget = limits.serviceRouteBudget;
     isPublic = p: effectivePools.${p.name}.public or false;
-    addressesOf = v6: pools: lib.foldl' builtins.add 0 (map (fabricLib.blockSize budget) (builtins.filter (block: lib.hasInfix ":" block == v6) (lib.concatMap (p: p.blocks) pools)));
+    addressesOf = v6: pools: lib.foldl' builtins.add 0 (map (limits.blockSize budget) (builtins.filter (block: lib.hasInfix ":" block == v6) (lib.concatMap (p: p.blocks) pools)));
     overBudget = lib.concatMap (
       kind: let
-        pools = builtins.filter (p: isPublic p == (kind == "public")) bgpPools;
+        pools = builtins.filter (p: isPublic p == (kind == "public")) declaredPools;
       in
         lib.concatMap (v6: let
           n = addressesOf v6 pools;
@@ -377,11 +320,11 @@ in {
             else "4"
           } pools hold more than ${toString budget} addresses (${lib.concatMapStringsSep ", " (p: p.name) pools})")
         [false true]
-    ) ["fabric" "public"];
+    ) ["private" "public"];
   in [
     {
       assertion = overBudget == [];
-      message = "kube-cluster/${instanceName}: ${lib.concatStringsSep "; " overBudget}; the fabric carries at most ${toString budget} LoadBalancer routes per cluster and family (DP-F5): every address of these pools can become one route on every fabric session, and past the limit FRR tears the sessions down. Use smaller blocks (an IPv6 /118 holds ${toString budget})";
+      message = "kube-cluster/${instanceName}: ${lib.concatStringsSep "; " overBudget}; at most ${toString budget} per family (DP-F5): every address in use is one route on a node's BGP session. Use smaller blocks (an IPv6 /118 holds ${toString budget})";
     }
     {
       assertion = overlapping == [];
@@ -400,51 +343,8 @@ in {
       message = "kube-cluster/${instanceName}: a pool block holds a node's own address (${lib.concatStringsSep "; " holdsNodeAddress}): a Service there would take the node's own ports past its firewall. Give the pool addresses no machine holds (DP-K21)";
     }
     {
-      # D8: node-bgp pools need exactly one owner and it must be a member.
-      assertion = nodeBgpBadOwner == [];
-      message = "kube-cluster/${instanceName}: node-bgp pools need an owner that is a cluster member (D8 owner-only delivery): ${
-        lib.concatMapStringsSep ", " (
-          p: "${p.name} (owner: ${
-            if (p.owner or null) == null
-            then "null"
-            else p.owner
-          })"
-        )
-        nodeBgpBadOwner
-      }";
-    }
-    {
       assertion = fabricV4Ok;
       message = "kube-cluster/${instanceName}: the fabric pool IPv4 block must have at least 128 addresses (/25 or shorter): the internal ClusterMesh apiserver VIP lives at host offset 79 (D60)";
-    }
-  ];
-
-  # D9 (round 22 PR review): the fabric-allocated node ASNs (the
-  # node_transport export's `asn`, RFC 6996 private range) and the cluster's
-  # Cilium ASN (the same private space — the §6.2 hash or a bgp.ciliumASN
-  # pin) must differ on every member. An equality makes the Cilium→FRR
-  # `::1` session accidental iBGP instead of eBGP (D9). The BGP plane is
-  # always on (every cluster has its fabric pool, D83).
-  mkBgpAsnAssertions = {
-    instanceName,
-    ciliumAsn,
-    hostAsns,
-    # the routed-fabric instance (network.fabric), for the remedy
-    fabric,
-  }: let
-    colliding = lib.filterAttrs (_: asn: asn == ciliumAsn) hostAsns;
-    collidingMachines = builtins.attrNames colliding;
-  in [
-    {
-      assertion = colliding == {};
-      message = "kube-cluster/${instanceName}: fabric node ASN ${toString ciliumAsn} allocated to machine(s) ${
-        lib.concatStringsSep ", " collidingMachines
-      } equals the cluster's Cilium BGP ASN — the Cilium→FRR session would be accidental iBGP, not eBGP (both sides draw from the RFC 6996 private range). Fix: pin bgp.ciliumASN to a different ASN, or run: ${
-        lib.concatMapStringsSep ", " (
-          m: "clan vars generate ${m} --generator routed-fabric-${fabric}-asn --regenerate"
-        )
-        collidingMachines
-      }";
     }
   ];
 }

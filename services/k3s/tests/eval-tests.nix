@@ -33,7 +33,6 @@
       # by clanLib.clan's checkConfig.
       imports = [kube.fleetChecksModule];
       modules = {
-        fake-transport = fakeTransportModule;
         fake-ingress = fakeIngressModule;
         k3s = k3sModule;
         modes = ../../modes/default.nix;
@@ -43,74 +42,108 @@
       inherit inventory;
     };
 
-  # D76: every cluster rides a fabric. `mkMesh` is a fake-transport
-  # instance holding the given machines (10.0.0.<n>, fd00::<n>).
-  fakeFabric = "mesh";
-  meshAddrs = {
-    alpha = 1;
-    beta = 2;
-    gamma = 3;
-    delta = 4;
-  };
+  # Every cluster is on a tailnet: `mkMesh` is a headscale instance with
+  # the given machines as its clients.
+  tailnet = "mesh";
   mkMesh = names: {
-    module.name = "fake-transport";
+    module.name = "headscale";
     module.input = "self";
-    roles.node.machines = lib.genAttrs names (name: {
-      settings = {
-        ipv4 = "10.0.0.${toString meshAddrs.${name}}";
-        ipv6 = "fd00::${toString meshAddrs.${name}}";
-        asn = 4258224171 + meshAddrs.${name};
-      };
-    });
+    roles.client = {
+      settings.loginServer = "https://hs.test";
+      machines = lib.genAttrs names (_: {});
+    };
+  };
+  # That instance as `mesh`, and the uplink each machine has.
+  mkNet = names: {
+    mesh = mkMesh names;
+    wan = {
+      module.name = "netif";
+      module.input = "self";
+      roles.default.machines = lib.genAttrs names (_: {
+        settings.links.wan = {
+          interface = "eth7";
+          static.ipv4 = ["192.0.2.2/24"];
+          gateway.ipv4 = "192.0.2.1";
+        };
+      });
+    };
   };
 
   # Two servers on the fake fabric (the base fixture of most tests).
   pairInventory = {
-    instances = {
-      mesh = mkMesh ["alpha" "beta"];
-      k3s = {
-        module.name = "k3s";
-        module.input = "self";
-        roles.server = {
-          settings = {
-            network.fabric = fakeFabric;
-            # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
-            cilium.id = 1;
-          };
-          machines = {
-            alpha.settings.clusterInit = true;
-            beta.settings.clusterInit = false;
+    instances =
+      mkNet ["alpha" "beta"]
+      // {
+        k3s = {
+          module.name = "k3s";
+          module.input = "self";
+          roles.server = {
+            settings = {
+              network.tailnet = tailnet;
+              # Pinned id (§6.2): keeps CIDRs/clusterDNS/HAProxy ports stable.
+              cilium.id = 1;
+            };
+            machines = {
+              alpha.settings.clusterInit = true;
+              beta.settings.clusterInit = false;
+            };
           };
         };
       };
-    };
   };
 
   pairEvaled = mkEvaled pairInventory;
 
+  # The pair with a public pool, and gamma as the cluster's entry.
+  poolEvaledWith = settings:
+    (mkEvaled (lib.recursiveUpdate pairInventory {
+      instances = {
+        mesh.roles.client.machines.gamma = {};
+        edge = {
+          module.name = "edge";
+          module.input = "self";
+          roles.entry.machines.gamma.settings = {
+            cluster = "k3s";
+            uplink = "eth0";
+          };
+        };
+        k3s.roles.server.settings =
+          {
+            pools.web = {
+              blocks = ["203.0.113.0/28" "2001:db8:f::/120"];
+              public = true;
+            };
+          }
+          // settings;
+      };
+    })).config.nixosConfigurations.alpha.config;
+  poolObjs = builtins.fromJSON (poolEvaledWith {}).clan.kubeClusters.k3s.bundleJson;
+  poolFind = kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null poolObjs;
+
   # A cluster a fleet may run as it is: one server and one agent
   # (`test_configClean`; the two servers of `pairInventory` are refused).
   cleanEvaled = mkEvaled {
-    instances = {
-      mesh = mkMesh ["alpha" "beta"];
-      k3s = let
-        settings = {
-          network.fabric = fakeFabric;
-          cilium.id = 1;
-        };
-      in {
-        module.name = "k3s";
-        module.input = "self";
-        roles.server = {
-          inherit settings;
-          machines.alpha.settings.clusterInit = true;
-        };
-        roles.agent = {
-          inherit settings;
-          machines.beta = {};
+    instances =
+      mkNet ["alpha" "beta"]
+      // {
+        k3s = let
+          settings = {
+            network.tailnet = tailnet;
+            cilium.id = 1;
+          };
+        in {
+          module.name = "k3s";
+          module.input = "self";
+          roles.server = {
+            inherit settings;
+            machines.alpha.settings.clusterInit = true;
+          };
+          roles.agent = {
+            inherit settings;
+            machines.beta = {};
+          };
         };
       };
-    };
   };
 
   # Mode scoping (specs/netif.md N4, U2): a single-node cluster that
@@ -122,29 +155,30 @@
   };
   modesSingle =
     (mkEvaled {
-      instances = {
-        mesh = mkMesh ["alpha"];
-        modes = modesInstance {
-          alpha.settings.modes = {
-            default.manager = "networkmanager";
-            kubernetes.manager = "ifstate";
-          };
-        };
-        k3s = {
-          module.name = "k3s";
-          module.input = "self";
-          roles.server = {
-            settings = {
-              network.fabric = fakeFabric;
-              cilium.id = 1;
-            };
-            machines.alpha.settings = {
-              clusterInit = true;
-              modes = ["kubernetes"];
+      instances =
+        mkNet ["alpha"]
+        // {
+          modes = modesInstance {
+            alpha.settings.modes = {
+              default.manager = "networkmanager";
+              kubernetes.manager = "ifstate";
             };
           };
+          k3s = {
+            module.name = "k3s";
+            module.input = "self";
+            roles.server = {
+              settings = {
+                network.tailnet = tailnet;
+                cilium.id = 1;
+              };
+              machines.alpha.settings = {
+                clusterInit = true;
+                modes = ["kubernetes"];
+              };
+            };
+          };
         };
-      };
     }).config.nixosConfigurations.alpha.config;
   modesVoter =
     (mkEvaled (
@@ -172,57 +206,37 @@
   };
   alphaPair = pairEvaled.config.nixosConfigurations.alpha.config;
 
-  # Inventory backed by a native node_transport instance (the fake
-  # transport below; SPEC.md D72): two servers plus one agent.
+  # Two servers plus one agent.
   transportInventory = {
-    instances = {
-      mesh = {
-        module.name = "fake-transport";
-        module.input = "self";
-        roles.node.machines = {
-          alpha.settings = {
-            ipv4 = "10.42.0.1";
-            ipv6 = "fd10:42::1";
-            asn = 4258224172;
-          };
-          beta.settings = {
-            ipv4 = "10.42.0.2";
-            ipv6 = "fd10:42::2";
-            asn = 4258224173;
-          };
-          gamma.settings = {
-            ipv4 = "10.42.0.3";
-            ipv6 = "fd10:42::3";
-            asn = 4258224174;
-          };
-        };
-      };
-      k3s = {
-        module.name = "k3s";
-        module.input = "self";
-        roles.server = {
-          settings = {
-            network.fabric = "mesh";
-            cilium.id = 1;
-          };
-          machines = {
-            alpha.settings.clusterInit = true;
-            beta.settings = {
-              clusterInit = false;
-              # Topology override (invariant 7): per-machine wins.
-              topology.zone = "dc2";
+    instances =
+      mkNet ["alpha" "beta" "gamma"]
+      // {
+        k3s = {
+          module.name = "k3s";
+          module.input = "self";
+          roles.server = {
+            settings = {
+              network.tailnet = "mesh";
+              cilium.id = 1;
+            };
+            machines = {
+              alpha.settings.clusterInit = true;
+              beta.settings = {
+                clusterInit = false;
+                # Topology override (invariant 7): per-machine wins.
+                topology.zone = "dc2";
+              };
             };
           };
-        };
-        roles.agent = {
-          settings = {
-            network.fabric = "mesh";
-            cilium.id = 1;
+          roles.agent = {
+            settings = {
+              network.tailnet = "mesh";
+              cilium.id = 1;
+            };
+            machines.gamma = {};
           };
-          machines.gamma = {};
         };
       };
-    };
   };
 
   transportEvaled = mkEvaled transportInventory;
@@ -271,28 +285,6 @@
       }
       transportEvaled.config.exports).kube_cluster;
 
-  # D75: a node-bgp pool's owner reaches the export (routed-fabric lets
-  # only the owner originate it)
-  ownedPoolExport =
-    (clanLib.getExport {
-        serviceName = "k3s";
-        instanceName = "k3s";
-        roleName = "server";
-        machineName = "alpha";
-      }
-      (mkEvaled (lib.recursiveUpdate transportInventory {
-        instances.k3s.roles.server.settings.pools.owned = {
-          blocks = ["192.0.2.128/28"];
-          delivery = "node-bgp";
-          owner = "beta";
-        };
-        instances.k3s.roles.agent.settings.pools.owned = {
-          blocks = ["192.0.2.128/28"];
-          delivery = "node-bgp";
-          owner = "beta";
-        };
-      })).config.exports).kube_cluster.pools.owned;
-
   # All-or-none posture (§6.3): gamma is a cluster member but not a mesh
   # member — the cluster mixes transport-provided and manual addresses.
   postureInventory =
@@ -304,8 +296,8 @@
           mesh =
             transportInventory.instances.mesh
             // {
-              roles.node.machines = {
-                inherit (transportInventory.instances.mesh.roles.node.machines) alpha beta;
+              roles.client.machines = {
+                inherit (transportInventory.instances.mesh.roles.client.machines) alpha beta;
               };
             };
         };
@@ -322,7 +314,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = "mesh";
+            network.tailnet = "mesh";
             cilium.id = 2;
           };
           machines.alpha.settings.clusterInit = true;
@@ -331,11 +323,6 @@
     }
   );
 
-  # --- D58: a THIRD-PARTY overlay implementing the neutral node_transport
-  # schemaVersion 1 seam — k3s must consume it with NO provider branching.
-  # The fake transport publishes a NATIVE profile (local-router exchange,
-  # per-link MTUs to exercise the
-  # minimum-MTU derivation.
   # An `ingress` instance, as its export only (specs/ingress.md §10.1).
   fakeIngressModule = {
     _class = "clan.service";
@@ -401,118 +388,15 @@
     };
   };
 
-  fakeTransportModule = {
-    _class = "clan.service";
-    manifest = {
-      name = "fake-transport";
-      description = "Third-party fake overlay transport (D58 eval fixture)";
-      categories = ["System"];
-      readme = "Eval fixture only: a native node_transport provider.";
-      exports = {
-        inputs = [];
-        out = ["node_transport"];
-      };
-    };
-    roles.node = {
-      description = "Fake transport node.";
-      interface = {lib, ...}: {
-        options = {
-          ipv4 = lib.mkOption {
-            type = lib.types.str;
-            description = "Node IPv4 on the fake overlay.";
-          };
-          ipv6 = lib.mkOption {
-            type = lib.types.str;
-            description = "Node IPv6 on the fake overlay.";
-          };
-          mtu = lib.mkOption {
-            type = lib.types.ints.positive;
-            default = 1500;
-            description = "Underlay MTU of the fake link.";
-          };
-          asn = lib.mkOption {
-            type = lib.types.ints.u32;
-            description = "Allocated host routing ASN on the fake overlay.";
-          };
-          access = lib.mkOption {
-            type = lib.types.enum ["member" "client" "admin"];
-            default = "member";
-            description = "The member's access level, as routed-fabric exports it (DP-F21).";
-          };
-        };
-      };
-      perInstance = {
-        machine,
-        roles,
-        mkExports,
-        ...
-      }: let
-        allMembers = roles.node.machines;
-        own = allMembers.${machine.name}.settings;
-        ifaces = [
-          "fk-${machine.name}-1"
-          "fk-${machine.name}-2"
-        ];
-      in {
-        exports = mkExports {
-          node_transport = {
-            schemaVersion = 1;
-            inherit (own) ipv4 ipv6 asn access;
-            endpoint = null;
-            interfaces = {
-              ${builtins.head ifaces} = {
-                mtu = own.mtu - 100;
-              };
-              ${builtins.elemAt ifaces 1} = {
-                inherit (own) mtu;
-              };
-            };
-            directRoutingDevice = builtins.head ifaces;
-          };
-        };
-        nixosModule = _: {};
-      };
-    };
-  };
-
   fakeInventory = {
     instances = {
-      fabric = {
-        module.name = "fake-transport";
-        module.input = "self";
-        roles.node.machines = {
-          alpha.settings = {
-            ipv4 = "192.168.77.1";
-            ipv6 = "fd77::1";
-            mtu = 1500;
-            asn = 4258224172;
-          };
-          beta.settings = {
-            ipv4 = "192.168.77.2";
-            ipv6 = "fd77::2";
-            mtu = 1400;
-            asn = 4258224173;
-          };
-          gamma.settings = {
-            ipv4 = "192.168.77.3";
-            ipv6 = "fd77::3";
-            mtu = 1500;
-            asn = 4258224174;
-          };
-          delta.settings = {
-            ipv4 = "192.168.77.4";
-            ipv6 = "fd77::4";
-            mtu = 1500;
-            asn = 4258224175;
-          };
-        };
-      };
+      fabric = mkMesh ["alpha" "beta" "gamma" "delta"];
       k3s-a = {
         module.name = "k3s";
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = "fabric";
+            network.tailnet = "fabric";
             cilium.id = 1;
           };
           machines = {
@@ -526,7 +410,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = "fabric";
+            network.tailnet = "fabric";
             cilium.id = 2;
           };
           machines = {
@@ -549,10 +433,9 @@
   fakeUsers = (fakeFindObj "ConfigMap" "clustermesh-remote-users").data."users.yaml";
   fakeApiserverDeploy = fakeFindObj "Deployment" "clustermesh-apiserver";
   fakeApiserverSvc = fakeFindObj "Service" "clustermesh-apiserver";
-  fakeClustermeshSecret = fakeFindObj "Secret" "cilium-clustermesh";
 
   # SPEC.md D71: alpha and beta have default-route links of different
-  # names; beta also has a tailnet link. gamma and delta are in another
+  # names; beta also has a VPN's link. gamma and delta are in another
   # cluster.
   d71Inventory = lib.recursiveUpdate fakeInventory {
     instances = {
@@ -574,8 +457,8 @@
               dhcp.ipv4 = true;
               ra = false;
             };
-            tailnet = {
-              interface = "tailscale0";
+            vpn = {
+              interface = "wg9";
               zone = "vpn";
               ra = false;
             };
@@ -644,7 +527,7 @@
       instances.k3s-b.roles.server.settings.network.nativeRoutingCIDRv4 = "100.64.0.0/10";
     });
   d71Vpn = mkEvaled (lib.recursiveUpdate d71Inventory {
-    instances.k3s-a.roles.server.settings.cilium.helmValues.devices = "fk-alpha-1 fk-alpha-2 fk-beta-1 fk-beta-2 eno1 wlp2s0 tailscale0";
+    instances.k3s-a.roles.server.settings.cilium.helmValues.devices = "tailscale0 eno1 wlp2s0 wg9";
   });
 
   fakeExportOf = instanceName:
@@ -669,7 +552,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = "fabric";
+            network.tailnet = "fabric";
             cilium.id = 1;
             mesh.peers = ["k3s-b"];
           };
@@ -684,7 +567,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = "fabric";
+            network.tailnet = "fabric";
             cilium.id = 2;
           };
           machines = {
@@ -706,7 +589,7 @@
         module.input = "self";
         roles.server = {
           settings = {
-            network.fabric = "fabric";
+            network.tailnet = "fabric";
             cilium.id = 1;
             cilium.helmValues.routingMode = "tunnel";
           };
@@ -735,11 +618,10 @@ in {
     };
     expected = {
       enable = true;
-      tables = ["inet kube-k3s"];
+      tables = ["inet kube-k3s" "inet kube-k3s-tailnet"];
       groups = {
-        fabric = ["fk-alpha-1" "fk-alpha-2"];
-        # the fake transport has no outside link: nothing to filter
-        outside = [];
+        fabric = ["tailscale0"];
+        outside = ["eth7"];
         pods = ["cilium*" "lxc*"];
       };
       pairs = ["pods-pods" "pods-fabric" "fabric-pods" "pods-outside"];
@@ -747,13 +629,13 @@ in {
         admit = {};
         answering = [];
         allow = {};
-        # the members, then the pod CIDRs: no outside sender may claim them
-        deny = ["10.42.0.1/32" "fd10:42::1/128" "10.42.0.2/32" "fd10:42::2/128" "10.42.0.3/32" "fd10:42::3/128" "10.1.0.0/16" "fd10:1::/56"];
-        links = [];
+        # the tailnet, then the pod CIDRs: no outside sender may claim them
+        deny = ["100.64.0.0/10" "fd7a:115c:a1e0::/48" "10.1.0.0/16" "fd10:1::/56"];
+        links = ["eth7"];
         # DP-K1, DP-F21: the Service CIDRs, judged ahead of Cilium on
-        # the fabric links; no `admin` leaf here, so nobody passes
+        # the tailnet's link; nobody passes
         guard = {
-          links = ["fk-alpha-1" "fk-alpha-2"];
+          links = ["tailscale0"];
           destinations = ["10.2.0.0/16" "fd10:2::/112"];
           sources = [];
         };
@@ -807,16 +689,6 @@ in {
     expected = "agent";
   };
 
-  test_pairNodeIpDualStack = {
-    expr = alphaPair.services.k3s.nodeIP;
-    expected = "10.0.0.1,fd00::1";
-  };
-
-  test_transportNodeIpDualStack = {
-    expr = alphaTransport.services.k3s.nodeIP;
-    expected = "10.42.0.1,fd10:42::1";
-  };
-
   test_initServerHasEmptyServerAddr = {
     expr = alphaTransport.services.k3s.serverAddr;
     expected = "";
@@ -835,6 +707,7 @@ in {
   test_generatorNamesServer = {
     expr = builtins.attrNames alphaPair.clan.core.vars.generators;
     expected = [
+      "headscale-mesh-machine-authkey"
       "kube-admin-kubeconfig-k3s"
       "kube-agent-token-k3s"
       "kube-clustermesh-ca-mesh"
@@ -854,6 +727,7 @@ in {
     # or the admin kubeconfig.
     expr = builtins.attrNames gammaTransport.clan.core.vars.generators;
     expected = [
+      "headscale-mesh-machine-authkey"
       "kube-agent-token-k3s"
       "kube-haproxy-k3s"
       "state-version"
@@ -865,6 +739,7 @@ in {
   test_generatorNamesJoiningServer = {
     expr = builtins.attrNames betaTransport.clan.core.vars.generators;
     expected = [
+      "headscale-mesh-machine-authkey"
       "kube-admin-kubeconfig-k3s"
       "kube-agent-token-k3s"
       "kube-haproxy-k3s"
@@ -913,136 +788,18 @@ in {
     };
   };
 
-  # D78: the service's admission policy allows the members' node
-  # addresses and the pod CIDRs; the outside-to-pods policy renders.
-  test_serviceSourcesFromMembers = let
+  # D78: without `serviceSources.allowed` a Service may name the pod CIDRs
+  # only; the outside-to-pods policy renders.
+  test_serviceSources = let
     vap = findObj "ValidatingAdmissionPolicy" "clan-service-sources";
-    allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
   in {
     expr = {
-      members = lib.all (a: lib.hasInfix "'${a}'" allowed) [
-        "10.42.0.1/32"
-        "fd10:42::1/128"
-      ];
+      allowed = (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
       outsidePolicy = findObj "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods" != null;
     };
     expected = {
-      members = true;
+      allowed = "['10.1.0.0/16', 'fd10:1::/56']";
       outsidePolicy = true;
-    };
-  };
-
-  # D79: a router's fabric zones on the cluster's fabric are allowed
-  # sources of a Service front (delta is a router on the same fake
-  # fabric as alpha's cluster); the default ranges stay the members and
-  # the pods
-  test_serviceSourcesFabricOrigin = let
-    objsOf = evaled: builtins.fromJSON evaled.config.nixosConfigurations.alpha.config.clan.kubeClusters.k3s-a.bundleJson;
-    allowedOf = evaled: let
-      vap = lib.findFirst (o: o.kind == "ValidatingAdmissionPolicy" && o.metadata.name == "clan-service-sources") null (objsOf evaled);
-    in
-      (lib.findFirst (v: v.name == "allowed") null vap.spec.variables).expression;
-    defaultOf = evaled: let
-      map' = lib.findFirst (o: o.kind == "MutatingAdmissionPolicy" && o.metadata.name == "clan-service-sources") null (objsOf evaled);
-    in
-      (builtins.head map'.spec.mutations).jsonPatch.expression;
-    fabricZone = mkEvaled (lib.recursiveUpdate d71Inventory {
-      instances = {
-        links.roles.default.machines.delta.settings.links.inner = {
-          interface = "eth0";
-          zone = "inner";
-          static.ipv4 = ["192.168.50.1/24"];
-          ra = false;
-        };
-        edge = {
-          module.name = "router";
-          module.input = "self";
-          roles.router.machines.delta.settings = {
-            wanZone = "lan";
-            zones.inner.fabric = true;
-          };
-        };
-      };
-    });
-    leaf = last: access: {
-      settings = {
-        ipv4 = "10.42.0.${toString last}";
-        ipv6 = "fd10:42::${toString last}";
-        mtu = 1400;
-        asn = 4200000000 + last;
-        inherit access;
-      };
-    };
-    withLeaves = mkEvaled (lib.recursiveUpdate d71Inventory {
-      instances.fabric.roles.node.machines = {
-        laptop = leaf 21 "client";
-        ops = leaf 22 "admin";
-        guest = leaf 23 "member";
-      };
-    });
-  in {
-    expr = {
-      origin = lib.hasInfix "'192.168.50.0/24'" (allowedOf fabricZone);
-      plainZone = lib.hasInfix "'192.168.50.0/24'" (allowedOf d71Router);
-      notDefault = lib.hasInfix "'192.168.50.0/24'" (defaultOf fabricZone);
-      # DP-K13: the defaults are the pod CIDRs, no member by name
-      defaults = defaultOf fabricZone;
-      # DP-F21: a `client` and an `admin` leaf of the fabric may be named
-      # by a Service; a `member` leaf never
-      leaves = map (address: lib.hasInfix "'${address}/32'" (allowedOf withLeaves)) ["10.42.0.21" "10.42.0.22" "10.42.0.23"];
-      leafNotDefault = lib.hasInfix "10.42.0.21" (defaultOf withLeaves);
-    };
-    expected = {
-      origin = true;
-      plainZone = false;
-      notDefault = false;
-      defaults = "[JSONPatch{op: 'add', path: '/spec/loadBalancerSourceRanges', value: ['10.1.0.0/16', 'fd10:1::/56']}]";
-      # client, admin, member
-      leaves = [true true false];
-      leafNotDefault = false;
-    };
-  };
-
-  # DP-K1, DP-F21 (owner 2026-12-05, "admin reaches all"): the pod
-  # guard admits the `admin` leaves of the fabric by exact address, and
-  # the destination guard ahead of Cilium lets only them reach the
-  # Service CIDRs, on the fabric links and the outside links. A
-  # `client` and a `member` leaf stay refused.
-  test_adminReachesAll = let
-    leaf = last: access: {
-      settings = {
-        ipv4 = "10.42.0.${toString last}";
-        ipv6 = "fd10:42::${toString last}";
-        mtu = 1400;
-        asn = 4200000000 + last;
-        inherit access;
-      };
-    };
-    evaled = mkEvaled (lib.recursiveUpdate d71Inventory {
-      instances.fabric.roles.node.machines = {
-        laptop = leaf 21 "client";
-        ops = leaf 22 "admin";
-        guest = leaf 23 "member";
-      };
-    });
-    alpha = evaled.config.nixosConfigurations.alpha.config;
-    objs = builtins.fromJSON alpha.clan.kubeClusters.k3s-a.bundleJson;
-    policy = lib.findFirst (o: o.kind == "CiliumClusterwideNetworkPolicy" && o.metadata.name == "clan-outside-to-pods") null objs;
-    inherit (alpha.clanServices.guards.rendered.filter) guard;
-  in {
-    expr = {
-      except = map (set: set.except) (builtins.head policy.spec.ingressDeny).fromCIDRSet;
-      inherit (guard) destinations sources;
-      # inside links only: the outside links carry the source deny
-      fabricLinks = guard.links != [] && lib.all (link: !(lib.elem link alpha.clanServices.guards.sourceFilter.links)) guard.links;
-      unit = alpha.systemd.services ? clan-source-filter;
-    };
-    expected = {
-      except = [["10.42.0.22/32"] ["fd10:42::22/128"]];
-      destinations = ["10.2.0.0/16" "fd10:2::/112"];
-      sources = ["10.42.0.22/32" "fd10:42::22/128"];
-      fabricLinks = true;
-      unit = true;
     };
   };
 
@@ -1118,7 +875,7 @@ in {
       routing = "native";
       autoDirect = "false";
       ciliumIptables = "true";
-      directDevice = "fk-alpha-1";
+      directDevice = "tailscale0";
     };
   };
 
@@ -1128,10 +885,9 @@ in {
   };
 
   test_ciliumValuesMtu = {
-    # DP-F16: 16 bytes under the cluster-wide minimum interface MTU
-    # (the fake links are 1500 and 1400).
+    # DP-F16: 16 bytes under the tailnet's MTU, 1360.
     expr = ciliumConfigData."mtu";
-    expected = "1384";
+    expected = "1344";
   };
 
   test_ciliumValuesApiViaLocalHaproxy = {
@@ -1142,19 +898,6 @@ in {
     expected = {
       host = "kubeapi-k3s.clan";
       port = "7443";
-    };
-  };
-
-  test_ciliumValuesClusterCidrs = {
-    expr = let
-      pool = findObj "CiliumPodIPPool" "default";
-    in {
-      v4 = pool.spec.ipv4.cidrs;
-      v6 = pool.spec.ipv6.cidrs;
-    };
-    expected = {
-      v4 = ["10.1.0.0/16"];
-      v6 = ["fd10:1::/56"];
     };
   };
 
@@ -1399,32 +1142,15 @@ in {
   };
 
   test_haproxyBackendsAllServers = {
-    # alpha (server) lists itself plain and beta as backup, both families,
-    # targeting the real apiserver port 6443.
-    expr = {
-      # every connection leaves with this node's address (D76)
-      selfPlain = lib.hasInfix "server alpha-4 10.42.0.1:6443 source 10.42.0.1\n" alphaHaproxyConfig;
-      peerBackup = lib.hasInfix "server beta-4 10.42.0.2:6443 source 10.42.0.1 backup" alphaHaproxyConfig;
-      peerBackup6 = lib.hasInfix "server beta-6 [fd10:42::2]:6443 source [fd10:42::1] backup" alphaHaproxyConfig;
-    };
-    expected = {
-      selfPlain = true;
-      peerBackup = true;
-      peerBackup6 = true;
-    };
-  };
-
-  test_haproxyAgentBackupsPlain = {
-    # Agents list every server plain (no backup flag).
-    expr = {
-      alphaPlain = lib.hasInfix "server alpha-4 10.42.0.1:6443 source 10.42.0.3\n" gammaHaproxyConfig;
-      betaPlain = lib.hasInfix "server beta-4 10.42.0.2:6443 source 10.42.0.3\n" gammaHaproxyConfig;
-      noBackups = !(lib.hasInfix " backup" gammaHaproxyConfig);
-    };
-    expected = {
-      alphaPlain = true;
-      betaPlain = true;
-      noBackups = true;
+    # the servers are found at run time: the file holds the place of their
+    # lines, and no address (lib/kube-cluster/tailnet-node.py)
+    expr = map (config: {
+      place = lib.hasInfix "@SERVERS_api@" config;
+      address = builtins.match ".*\n *server [^\n]*" config != null;
+    }) [alphaHaproxyConfig gammaHaproxyConfig];
+    expected = lib.replicate 2 {
+      place = true;
+      address = false;
     };
   };
 
@@ -1475,7 +1201,7 @@ in {
   test_ciliumFirewallForwarding = {
     expr = {
       nftables = alphaTransport.networking.nftables.enable;
-      reversePathTransport = lib.hasInfix ''iifname "fk-alpha-1" accept'' alphaTransport.networking.firewall.extraReversePathFilterRules;
+      reversePathTransport = lib.hasInfix ''iifname "tailscale0" accept'' alphaTransport.networking.firewall.extraReversePathFilterRules;
       # DP-K27: only a proxy-marked packet on a transparent socket
       reversePathProxy = lib.hasInfix "meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept" alphaTransport.networking.firewall.extraReversePathFilterRules;
       inputProxy = lib.hasInfix "meta mark and 0x00000f00 == 0x00000200 socket transparent 1 accept" alphaTransport.networking.firewall.extraInputRules;
@@ -1494,50 +1220,6 @@ in {
 
   test_twoClusterInitAssertion = {
     expr = failedAssertion alphaDualInit "exactly one server must set clusterInit";
-    expected = true;
-  };
-
-  # D76, D162: a transport is required (manual addresses are gone), and a
-  # member outside the fabric instance is named by an assertion.
-  test_fabricRequired = {
-    # a cluster names a fabric or a site (specs/site.md §7): with
-    # neither, an assertion says so
-    expr =
-      failedAssertion
-      (mkEvaled {
-        instances = {
-          mesh = mkMesh ["alpha"];
-          k3s = {
-            module.name = "k3s";
-            module.input = "self";
-            roles.server.machines.alpha.settings.clusterInit = true;
-          };
-        };
-      }).config.nixosConfigurations.alpha.config "a cluster names a site, a fabric or a tailnet, exactly one";
-    expected = true;
-  };
-
-  # D166: only a cluster on a site names its mesh group; on a fabric the
-  # group is the fabric (D54)
-  test_meshGroupOnFabricRefused = {
-    expr =
-      failedAssertion
-      (mkEvaled {
-        instances = {
-          mesh = mkMesh ["alpha"];
-          k3s = {
-            module.name = "k3s";
-            module.input = "self";
-            roles.server = {
-              settings = {
-                network.fabric = "mesh";
-                mesh.group = "lab";
-              };
-              machines.alpha.settings.clusterInit = true;
-            };
-          };
-        };
-      }).config.nixosConfigurations.alpha.config "is set on a cluster of a fabric";
     expected = true;
   };
 
@@ -1628,15 +1310,12 @@ in {
       network = {
         podCIDRv4 = "10.1.0.0/16";
         podCIDRv6 = "fd10:1::/56";
-        # the published pod block (routed-fabric R11)
+        # the published pod block
         podMaskSizeV4 = 24;
         podMaskSizeV6 = 64;
         serviceCIDRv4 = "10.2.0.0/16";
         serviceCIDRv6 = "fd10:2::/112";
-        fabric = "mesh";
-        # null on a fabric (specs/site.md)
-        site = null;
-        # D49: the native-routing CIDRs, equal on one fabric
+        # D49: the native-routing CIDRs, equal in one clan
         nativeRoutingCIDRv4 = "10.0.0.0/8";
         nativeRoutingCIDRv6 = "fd10::/16";
       };
@@ -1646,24 +1325,15 @@ in {
         "gamma"
       ];
       alphaMember = {
-        ipv4 = "10.42.0.1";
+        ipv4 = null;
         server = true;
       };
       # DP-K21: no pool of node addresses; the fabric pool only
       poolNames = ["k3s-fabric"];
       fabricPool = {
-        owner = null;
         public = false;
         delivery = "shared-bgp";
       };
-    };
-  };
-
-  test_nodeBgpOwnerExported = {
-    expr = {inherit (ownedPoolExport) owner delivery;};
-    expected = {
-      owner = "beta";
-      delivery = "node-bgp";
     };
   };
 
@@ -1698,7 +1368,7 @@ in {
   # --- every member needs a fabric export (D76) ---------------------------------
 
   test_postureMissingMemberRejected = {
-    expr = failedAssertion postureEvaled.config.nixosConfigurations.alpha.config "no node_transport export from network.fabric";
+    expr = failedAssertion postureEvaled.config.nixosConfigurations.alpha.config "are no client of network.tailnet";
     expected = true;
   };
 
@@ -1711,64 +1381,60 @@ in {
 
   # --- phase 5: BGP / fabric / BIRD (D9/D10/D19/D22) ---------------------------
 
-  # The native third-party transport renders the BGP v2 resource set.
+  # D276: one BGP object set for every node; Cilium announces the public
+  # pools to the FRR of its own node in one session for both families, and
+  # listens on no port. Without a public pool there is none.
   test_bgpResourcesInBundle = {
     expr = let
-      find = kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null fakeBundleObjs;
-      ccAlpha = find "CiliumBGPClusterConfig" "k3s-a-alpha";
-      ccBeta = find "CiliumBGPClusterConfig" "k3s-a-beta";
-      ccGamma = find "CiliumBGPClusterConfig" "k3s-a-gamma";
-      pc = find "CiliumBGPPeerConfig" "k3s-a-alpha-frr";
-      adv = find "CiliumBGPAdvertisement" "k3s-a-alpha-service-vips";
-      podAdv = find "CiliumBGPAdvertisement" "k3s-a-alpha-pod-pools";
-      instance = builtins.head ccAlpha.spec.bgpInstances;
-      fabricPool = find "CiliumLoadBalancerIPPool" "k3s-a-fabric";
+      instance = builtins.head (poolFind "CiliumBGPClusterConfig" "k3s-node").spec.bgpInstances;
+      peer = builtins.head instance.peers;
+      config = (poolFind "CiliumBGPPeerConfig" "k3s-node").spec;
     in {
-      perNode = ccAlpha != null && ccBeta != null && ccGamma == null;
-      selector = ccAlpha.spec.nodeSelector.matchLabels."kubernetes.io/hostname";
       asns = {
         local = instance.localASN;
-        peer = (builtins.head instance.peers).peerASN;
+        peer = peer.peerASN;
       };
-      dialOut = (builtins.head instance.peers).peerAddress;
-      noListener = !(instance ? localPort);
-      podAdvType = (builtins.head podAdv.spec.advertisements).advertisementType;
-      podAdvSelector = (builtins.head podAdv.spec.advertisements).selector.matchLabels;
-      timers = pc.spec.timers;
-      advPools = (builtins.head adv.spec.advertisements).selector.matchExpressions;
-      fabricBlocks = fabricPool.spec.blocks;
-      # D13 default off for ClusterIPs; pod-pool advertisement is
-      # always on (native routing, D49).
-      noClusterIpAdvert = find "CiliumBGPAdvertisement" "k3s-a-alpha-cluster-ips" == null;
+      inherit (peer) peerAddress;
+      listener = instance ? localPort;
+      families = map (family: family.afi) config.families;
+      inherit (config) timers gracefulRestart;
+      announced =
+        map (one: {
+          inherit (one) advertisementType;
+          pools = map (match: match.values) one.selector.matchExpressions;
+        })
+        (poolFind "CiliumBGPAdvertisement" "k3s-node").spec.advertisements;
+      privateBlocks = (poolFind "CiliumLoadBalancerIPPool" "k3s-fabric").spec.blocks;
+      withoutPool = lib.any (o: lib.hasPrefix "CiliumBGP" o.kind) bundleObjs;
     };
     expected = {
-      perNode = true;
-      selector = "alpha";
       asns = {
-        local = 4255026608;
-        peer = 4258224172;
+        local = 4240343820;
+        peer = 4209999001;
       };
-      dialOut = "::1";
-      noListener = true;
-      podAdvType = "CiliumPodIPPool";
-      podAdvSelector."clan.lol/cluster" = "k3s-a";
+      peerAddress = "::1";
+      listener = false;
+      families = ["ipv4" "ipv6"];
       timers = {
         holdTimeSeconds = 9;
         keepAliveTimeSeconds = 3;
         connectRetryTimeSeconds = 5;
       };
-      advPools = [
+      gracefulRestart = {
+        enabled = true;
+        restartTimeSeconds = 300;
+      };
+      announced = [
         {
-          key = "clan.lol/pool";
-          operator = "In";
-          values = ["k3s-a-fabric"];
+          advertisementType = "Service";
+          pools = [["web"]];
         }
       ];
-      fabricBlocks = [
+      privateBlocks = [
         {cidr = "172.16.1.0/24";}
         {cidr = "fd11:1::/120";}
       ];
-      noClusterIpAdvert = true;
+      withoutPool = false;
     };
   };
 
@@ -1788,77 +1454,11 @@ in {
     expected = true;
   };
 
-  # D9 (round 22 PR review): a routed-fabric node ASN equal to the cluster's
-  # Cilium ASN would make the Cilium→FRR `::1` session accidental iBGP. The
-  # default fake fleet's allocations are disjoint and no host pin is set.
-  test_bgpAsnCollisionSilentByDefault = {
-    expr = {
-      collision = failedAssertion alphaFake "accidental iBGP";
-    };
-    expected = {
-      collision = false;
-    };
-  };
-
-  # A Cilium/host collision offers only remedies that change one side of the
-  # real FRR session: a different Cilium ASN or a regenerated fabric ASN.
-  test_bgpAsnCollisionCiliumPinRejected = {
-    expr = let
-      bad = mkEvaled (
-        lib.recursiveUpdate fakeInventory {
-          instances.k3s-a.roles.server.settings.bgp.ciliumASN = 4258224173;
-        }
-      );
-      badAlpha = bad.config.nixosConfigurations.alpha.config;
-    in {
-      fired = failedAssertion badAlpha "accidental iBGP";
-      namesCluster = failedAssertion badAlpha "kube-cluster/k3s-a";
-      namesAsn = failedAssertion badAlpha "4258224173";
-      namesMachine = failedAssertion badAlpha "machine(s) beta";
-      namesCiliumPinFix = failedAssertion badAlpha "bgp.ciliumASN";
-      namesRegenerateFix = failedAssertion badAlpha "clan vars generate beta --generator routed-fabric-fabric-asn --regenerate";
-    };
-    expected = {
-      fired = true;
-      namesCluster = true;
-      namesAsn = true;
-      namesMachine = true;
-      namesCiliumPinFix = true;
-      namesRegenerateFix = true;
-    };
-  };
-
-  # D19 revised: the Cilium side dials the node-local FRR at `::1` in ONE
-  # dual-AF session (no localPort) — the rendered bundle carries no
-  # Cilium-to-Cilium peering and no per-cluster listener port.
-  test_localFrrSessionShape = {
-    expr = let
-      find = kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null fakeBundleObjs;
-      instance = builtins.head (find "CiliumBGPClusterConfig" "k3s-a-alpha").spec.bgpInstances;
-      peer = builtins.head instance.peers;
-      pc = find "CiliumBGPPeerConfig" "k3s-a-alpha-frr";
-    in {
-      inherit (peer) peerASN peerAddress;
-      noLocalPort = !(instance ? localPort);
-      peerRef = peer.peerConfigRef.name;
-      bothFamilies = map (f: f.afi) pc.spec.families;
-      timers = pc.spec.timers;
-    };
-    expected = {
-      peerASN = 4258224172;
-      peerAddress = "::1";
-      noLocalPort = true;
-      peerRef = "k3s-a-alpha-frr";
-      bothFamilies = [
-        "ipv4"
-        "ipv6"
-      ];
-      timers = {
-        holdTimeSeconds = 9;
-        keepAliveTimeSeconds = 3;
-        connectRetryTimeSeconds = 5;
-      };
-    };
+  # D9: the ASN of a node's own FRR is refused for Cilium: the session
+  # between the two would be iBGP.
+  test_bgpAsnCollisionRefused = {
+    expr = map (settings: failedAssertion (poolEvaledWith settings) "would be iBGP, not eBGP") [{} {bgp.ciliumASN = 4209999001;}];
+    expected = [false true];
   };
 
   # A local-router transport renders the pod-route BGP plane and the
@@ -1881,45 +1481,14 @@ in {
     };
   };
 
-  # --- D58: generic node_transport consumption (third-party overlay) -------
+  # --- ClusterMesh between two clusters of one tailnet (D60) ---------------
 
-  test_fakeTransportNodeAddresses = {
-    # k3s takes its node addresses from the fake provider's node_transport
-    # export — no provider-name branching anywhere.
-    expr = alphaFake.services.k3s.nodeIP;
-    expected = "192.168.77.1,fd77::1";
-  };
-
-  test_fakeTransportDerivedProfile = {
+  test_clustermeshVips = {
     expr = {
-      routing = fakeCiliumConfigData."routing-mode";
-      autoDirect = fakeCiliumConfigData."auto-direct-node-routes";
-      directDevice = fakeCiliumConfigData."direct-routing-device";
-      devices = fakeCiliumConfigData."devices";
-      # The minimum interface MTU wins (1400 < 1500).
-      mtu = fakeCiliumConfigData."mtu";
-      # Cluster-wide: the smallest member MTU (beta's 1400 underlay).
-    };
-    expected = {
-      routing = "native";
-      autoDirect = "false";
-      directDevice = "fk-alpha-1";
-      # Devices cover EVERY member's datapath interfaces (one cilium-config
-      # serves all nodes); the MTU is the cluster-wide minimum (beta's
-      # 1400-underlay link is 1300), minus 16 (DP-F16).
-      devices = "fk-alpha-1 fk-alpha-2 fk-beta-1 fk-beta-2";
-      mtu = "1284";
-    };
-  };
-
-  test_fakeTransportExportFacts = {
-    expr = {
-      aFabric = (fakeExportOf "k3s-a").network.fabric;
       aExposure = (fakeExportOf "k3s-a").mesh.exposure;
       bExposure = (fakeExportOf "k3s-b").mesh.exposure;
     };
     expected = {
-      aFabric = "fabric";
       aExposure.vip4 = "172.16.1.79";
       bExposure.vip4 = "172.16.2.79";
     };
@@ -1939,10 +1508,6 @@ in {
       class = fakeApiserverSvc.spec.loadBalancerClass;
       lbipam = fakeApiserverSvc.metadata.annotations."lbipam.cilium.io/ips";
       users = fakeUsers;
-      peersKeyPresent = fakeClustermeshSecret != null;
-      # K5: `data` (base64), never `stringData`
-      peersEndpoints = fakeClustermeshSecret.data."k3s-b" or null;
-      peersStringData = fakeClustermeshSecret ? stringData;
     };
     expected = {
       replicas = 2;
@@ -1958,32 +1523,8 @@ in {
       etp = "Local";
       class = "io.cilium/bgp-control-plane";
       lbipam = "172.16.1.79";
-      users = "users:\n- name: remote-k3s-b\n  role: remote\n";
-      peersKeyPresent = true;
-      # base64 of "endpoints:\n- https://172.16.2.79:2379\n…" (coreutils base64)
-      peersEndpoints = "ZW5kcG9pbnRzOgotIGh0dHBzOi8vMTcyLjE2LjIuNzk6MjM3OQp0cnVzdGVkLWNhLWZpbGU6IC92YXIvbGliL2NpbGl1bS9jbHVzdGVybWVzaC9jb21tb24tZXRjZC1jbGllbnQtY2EuY3J0CmtleS1maWxlOiAvdmFyL2xpYi9jaWxpdW0vY2x1c3Rlcm1lc2gvY29tbW9uLWV0Y2QtY2xpZW50LmtleQpjZXJ0LWZpbGU6IC92YXIvbGliL2NpbGl1bS9jbHVzdGVybWVzaC9jb21tb24tZXRjZC1jbGllbnQuY3J0";
-      peersStringData = false;
-    };
-  };
-
-  # The reverse direction: cluster b's bundle points at a's VIP.
-  test_clustermeshReverseBundleRendering = {
-    expr = let
-      objs = builtins.fromJSON gammaFake.clan.kubeClusters.k3s-b.bundleJson;
-      secret = lib.findFirst (o: o.kind == "Secret" && o.metadata.name == "cilium-clustermesh") null objs;
-      users =
-        (lib.findFirst (
-            o: o.kind == "ConfigMap" && o.metadata.name == "clustermesh-remote-users"
-          )
-          null
-          objs).data."users.yaml";
-    in {
-      endpoints = secret.data."k3s-a" or null;
-      inherit users;
-    };
-    expected = {
-      endpoints = "ZW5kcG9pbnRzOgotIGh0dHBzOi8vMTcyLjE2LjEuNzk6MjM3OQp0cnVzdGVkLWNhLWZpbGU6IC92YXIvbGliL2NpbGl1bS9jbHVzdGVybWVzaC9jb21tb24tZXRjZC1jbGllbnQtY2EuY3J0CmtleS1maWxlOiAvdmFyL2xpYi9jaWxpdW0vY2x1c3Rlcm1lc2gvY29tbW9uLWV0Y2QtY2xpZW50LmtleQpjZXJ0LWZpbGU6IC92YXIvbGliL2NpbGl1bS9jbHVzdGVybWVzaC9jb21tb24tZXRjZC1jbGllbnQuY3J0";
-      users = "users:\n- name: remote-k3s-a\n  role: remote\n";
+      # no peer: nothing is connected over the tailnet yet
+      users = "users:\n";
     };
   };
 
@@ -2022,21 +1563,11 @@ in {
     expected = true;
   };
 
-  # D69: NodePorts answer on the members' node addresses only, as host
-  # prefixes, never on another address of a `devices` link.
-  test_nodePortAddresses = let
-    entries = lib.splitString "," fakeCiliumConfigData."nodeport-addresses";
-  in {
-    expr = {
-      hostPrefixes = lib.all (entry: lib.hasSuffix "/32" entry || lib.hasSuffix "/128" entry) entries;
-      alpha = lib.elem "192.168.77.1/32" entries && lib.elem "fd77::1/128" entries;
-      perMember = builtins.length entries / 2 >= 2;
-    };
-    expected = {
-      hostPrefixes = true;
-      alpha = true;
-      perMember = true;
-    };
+  # D69: NodePorts answer on the nodes' tailnet addresses only, never on
+  # another address of a `devices` link.
+  test_nodePortAddresses = {
+    expr = fakeCiliumConfigData."nodeport-addresses";
+    expected = "100.64.0.0/10,fd7a:115c:a1e0::/48";
   };
 
   # D290: the server with the cluster's CA declares the certificate of a
@@ -2480,10 +2011,7 @@ in {
   test_d71RenderedDevices = {
     expr = lib.splitString " " d71Devices;
     expected = [
-      "fk-alpha-1"
-      "fk-alpha-2"
-      "fk-beta-1"
-      "fk-beta-2"
+      "tailscale0"
       "eno1"
       "wlp2s0"
     ];
@@ -2506,11 +2034,9 @@ in {
   # specs/gateway.md §16.3 items 1, 4, 5, 7, 12, 13
   test_g10Hardening = {
     expr = let
-      peerConfig = lib.findFirst (o: o.kind == "CiliumBGPPeerConfig") null bundleObjs;
       agents = findObj "DaemonSet" "cilium";
       guard = alphaTransport.systemd.services."k3s-k3s-init-guard";
     in {
-      ciliumGracefulRestart = peerConfig.spec.gracefulRestart;
       configHash = builtins.stringLength agents.spec.template.metadata.annotations."clan.lol/cilium-config-hash" > 0;
       rollout = agents.spec.updateStrategy.rollingUpdate.maxUnavailable;
       operators = (findObj "Deployment" "cilium-operator").spec.replicas;
@@ -2523,10 +2049,6 @@ in {
       tunnel = lib.hasInfix "timeout tunnel  1h" alphaHaproxyConfig;
     };
     expected = {
-      ciliumGracefulRestart = {
-        enabled = true;
-        restartTimeSeconds = 300;
-      };
       configHash = true;
       rollout = 1;
       operators = 2;
@@ -2554,7 +2076,7 @@ in {
     };
   };
   test_d71VpnLinkRefused = {
-    expr = failedAssertion d71Vpn.config.nixosConfigurations.alpha.config "'tailscale0' is a VPN link";
+    expr = failedAssertion d71Vpn.config.nixosConfigurations.alpha.config "'wg9' is a VPN link";
     expected = true;
   };
   test_d71NoVpnByDefault = {
@@ -2605,16 +2127,16 @@ in {
     agent = gammaTransport.networking.firewall.extraInputRules;
   in {
     expr = {
-      api = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2, 10.42.0.3, 10.1.0.0/16 } tcp dport { 6443 } accept" server;
-      api6 = lib.hasInfix "ip6 saddr { fd10:42::1, fd10:42::2, fd10:42::3, fd10:1::/56 } tcp dport { 6443 } accept" server;
-      kubelet = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2 } tcp dport { 10250 } accept" server;
-      health = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2, 10.42.0.3 } tcp dport { 4240 } accept" server;
-      etcd = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2 } tcp dport { 2379, 2380 } accept" server;
+      api = lib.hasInfix "ip saddr { 100.64.0.0/10, 10.1.0.0/16 } tcp dport { 6443 } accept" server;
+      api6 = lib.hasInfix "ip6 saddr { fd7a:115c:a1e0::/48, fd10:1::/56 } tcp dport { 6443 } accept" server;
+      kubelet = lib.hasInfix "ip saddr { 100.64.0.0/10 } tcp dport { 10250 } accept" server;
+      health = lib.hasInfix "ip saddr { 100.64.0.0/10 } tcp dport { 4240 } accept" server;
+      etcd = lib.hasInfix "ip saddr { 100.64.0.0/10 } tcp dport { 2379, 2380 } accept" server;
       noFront = !(lib.hasInfix "7443" server || lib.hasInfix "8443" server || lib.hasInfix "7443" agent || lib.hasInfix "8443" agent);
       no2381 = !(lib.hasInfix "2381" server);
       agentNoApi = !(lib.hasInfix "6443" agent || lib.hasInfix "2379" agent || lib.hasInfix "9345" agent);
-      agentKubelet = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2 } tcp dport { 10250 } accept" agent;
-      guard = lib.hasInfix ''iifname { "fk-gamma-1", "fk-gamma-2", "lxc*", "cilium*" } ip saddr'' agent;
+      agentKubelet = lib.hasInfix "ip saddr { 100.64.0.0/10 } tcp dport { 10250 } accept" agent;
+      guard = lib.hasInfix ''iifname { "tailscale0", "lxc*", "cilium*" } ip saddr'' agent;
       noBlanketPodAccept = !(lib.hasInfix ''iifname { "cilium*", "lxc*" } accept'' server);
       trusted = alphaTransport.networking.firewall.trustedInterfaces;
     };
@@ -2641,20 +2163,19 @@ in {
         instances.k3s.roles.server.settings.firewall.kubeletFromPods = true;
       })).config.nixosConfigurations.alpha.config.networking.firewall.extraInputRules;
   in {
-    expr = lib.hasInfix "ip saddr { 10.0.0.1, 10.0.0.2, 10.1.0.0/16 } tcp dport { 10250 } accept" rules;
+    expr = lib.hasInfix "ip saddr { 100.64.0.0/10, 10.1.0.0/16 } tcp dport { 10250 } accept" rules;
     expected = true;
   };
 
-  # L1 (specs/kube.md): on a fabric, a pod or Service
-  # address is reached only over the fabric links, the pod links and
-  # loopback; any other link is dropped and counted. Every member has
-  # fabric links (D76), so every member renders the table.
+  # L1 (specs/kube.md): a pod or Service address is reached only over the
+  # tailnet, the pod links and loopback; any other link is dropped and
+  # counted.
   test_kubeIngressTable = let
     content = gammaTransport.networking.nftables.tables."kube-k3s".content;
   in {
     expr = {
       hook = lib.hasInfix "type filter hook prerouting priority raw; policy accept;" content;
-      inside = lib.hasInfix ''iifname { "fk-gamma-1", "fk-gamma-2", "lo", "cilium*", "lxc*" } accept'' content;
+      inside = lib.hasInfix ''iifname { "tailscale0", "lo", "cilium*", "lxc*" } accept'' content;
       drop4 = lib.hasInfix ''ip daddr { 10.1.0.0/16, 10.2.0.0/16 } counter drop comment "outside to the cluster's pods and Services"'' content;
       drop6 = lib.hasInfix ''ip6 daddr { fd10:1::/56, fd10:2::/112 } counter drop comment "outside to the cluster's pods and Services"'' content;
       everyMember = alphaPair.networking.nftables.tables ? "kube-k3s";
@@ -2696,27 +2217,18 @@ in {
         alphaTransport
         gammaTransport
       ];
-      beaconRow = lib.hasInfix "ip saddr { 10.42.0.1, 10.42.0.2 } tcp dport { 9443 } accept" gammaTransport.networking.firewall.extraInputRules;
+      beaconRow = lib.hasInfix "ip saddr { 100.64.0.0/10 } tcp dport { 9443 } accept" gammaTransport.networking.firewall.extraInputRules;
     };
     expected = {
       afterFabric = true;
-      INIT_GUARD_PEERS = "10.42.0.2 10.42.0.3";
+      INIT_GUARD_PEERS = "";
       INIT_GUARD_BEACON_PORT = "9443";
       INIT_GUARD_FOUND = "/var/lib/rancher/k3s/server/allow-new-cluster-k3s";
       INIT_GUARD_REJOIN_MARK = "/var/lib/rancher/k3s/server/rejoin-k3s";
       INIT_GUARD_REJOIN_DROPIN = "/etc/rancher/k3s/config.yaml.d/90-rejoin-k3s.yaml";
       INIT_GUARD_JOIN_URL = "https://kubeapi-k3s.clan:7443";
       onInitOnly = true;
-      beacon = [
-        [
-          "10.42.0.1:9443"
-          "[fd10:42::1]:9443"
-        ]
-        [
-          "10.42.0.3:9443"
-          "[fd10:42::3]:9443"
-        ]
-      ];
+      beacon = ["[::]:9443" "[::]:9443"];
       beaconRow = true;
     };
   };
@@ -2759,7 +2271,7 @@ in {
           module.input = "self";
           roles.server = {
             settings = {
-              network.fabric = fakeFabric;
+              network.tailnet = tailnet;
               cilium.id = 1;
             };
             machines.alpha.settings = {
@@ -2793,8 +2305,7 @@ in {
       auditFlag = refused {apiServer.args.audit-log-maxage = "1";};
     };
     expected = {
-      # the service's own node address flag first (DP-K16), then the operator's
-      kubelet = ["node-ip=10.0.0.1,fd00::1" "max-pods=200"];
+      kubelet = ["max-pods=200"];
       configOverrides = true;
       distroDefaults = true;
       readOnlyPort = true;
@@ -2944,114 +2455,22 @@ in {
     };
   };
 
-  # specs/ingress.md §10.2: two instances read the cluster. `front` is on
-  # delta and epsilon, `side` on epsilon, and on gamma, a node: Cilium
-  # knows a node by its identity, so it gets no rule by address.
-  test_ingressInstances = let
-    entry = namespace: machines: {
-      module.name = "fake-ingress";
-      module.input = "self";
-      roles.entry = {
-        settings = {inherit namespace;};
-        machines = lib.genAttrs machines (_: {});
-      };
-    };
-    evaluated =
+  # An `ingress` entry machine in front of a cluster is not built on the
+  # tailnet: it is refused by name, not rendered half.
+  test_ingressEntryRefused = {
+    expr =
+      failedAssertion
       (mkEvaled (lib.recursiveUpdate transportInventory {
-        instances = {
-          mesh.roles.node.machines = {
-            delta.settings = {
-              ipv4 = "10.42.0.4";
-              ipv6 = "fd10:42::4";
-              asn = 4258224175;
-            };
-            epsilon.settings = {
-              ipv4 = "10.42.0.5";
-              ipv6 = "fd10:42::5";
-              asn = 4258224176;
-            };
+        instances.front = {
+          module.name = "fake-ingress";
+          module.input = "self";
+          roles.entry = {
+            settings.namespace = "web";
+            machines.gamma = {};
           };
-          front = entry "web" ["delta" "epsilon"];
-          side = lib.recursiveUpdate (entry "tenant" ["epsilon" "gamma"]) {roles.entry.settings.dnsToken = true;};
         };
-      })).config.nixosConfigurations;
-    alpha = evaluated.alpha.config;
-    gamma = evaluated.gamma.config;
-    objects = builtins.fromJSON alpha.clan.kubeClusters.k3s.bundleJson;
-    find = kind: name: lib.findFirst (o: o.kind == kind && o.metadata.name == name) null objects;
-    keysOf = name: lib.unique (map (e: lib.removePrefix "io.cilium.k8s.namespace.labels." e.key) (find "CiliumClusterwideNetworkPolicy" name).spec.endpointSelector.matchExpressions);
-    denied = name: (builtins.head (find "CiliumClusterwideNetworkPolicy" name).spec.ingressDeny).fromCIDR;
-    unit = alpha.systemd.services.k3s-ingress-tokens;
-    gateway = find "Gateway" "ingress-front";
-    args = cfg: cfg.clan.kubeClusters.k3s.renderedDistroConfig.kube-apiserver-arg or [];
-  in {
-    expr = {
-      # the entry machine of two instances opens the pods of both
-      gate = {
-        delta = keysOf "clan-ingress-delta";
-        epsilon = keysOf "clan-ingress-epsilon";
-        epsilonAddresses = denied "clan-ingress-epsilon";
-        node = find "CiliumClusterwideNetworkPolicy" "clan-ingress-gamma";
-        # and the rule for everybody outside leaves them out
-        holes = (builtins.head (builtins.head (find "CiliumClusterwideNetworkPolicy" "clan-outside-to-pods").spec.ingressDeny).fromCIDRSet).except;
-      };
-      # neither is ever pruned: it would take what is inside
-      namespaceLabels = removeAttrs (find "Namespace" "web").metadata.labels ["clan.lol/config-hash"];
-      crdsInTheTree = find "CustomResourceDefinition" "gateways.gateway.networking.k8s.io";
-      gateway = {
-        inherit (gateway.metadata) namespace;
-        listeners = map (l: [l.name l.port l.protocol]) gateway.spec.listeners;
-      };
-      bindings = map (o: [o.metadata.namespace (builtins.head o.subjects).name]) (builtins.filter (o: o.kind == "RoleBinding" && lib.hasPrefix "clan-ingress-" o.metadata.name) objects);
-      # no instance reads Nodes or Ingress objects (D257)
-      readsNodes = map (name: lib.any (r: lib.elem "nodes" r.resources) (find "ClusterRole" name).rules) ["clan-ingress-front" "clan-ingress-side"];
-      ingressClasses = map (o: o.metadata.name) (builtins.filter (o: o.kind == "IngressClass") objects);
-      # every kind an instance reads has its rule, bound to its namespaces
-      admission = {
-        kinds = map (o: lib.removePrefix "clan-ingress-side-" o.metadata.name) (builtins.filter (o: o.kind == "ValidatingAdmissionPolicy" && lib.hasPrefix "clan-ingress-side-" o.metadata.name) objects);
-        bound = lib.unique (map (o: [o.spec.validationActions o.spec.matchResources.namespaceSelector.matchLabels]) (builtins.filter (o: o.kind == "ValidatingAdmissionPolicyBinding" && lib.hasPrefix "clan-ingress-front-" o.metadata.name) objects));
-      };
-      # their values are on the init server only
-      secretVars = map (cfg: builtins.filter (lib.hasSuffix "-cluster-dns") (builtins.attrNames cfg.clan.core.vars.generators)) [alpha evaluated.beta.config gamma];
-      secretsUnit = map (cfg: cfg.systemd.services ? k3s-k3s-ingress-secrets) [alpha evaluated.beta.config gamma];
-      tokens = {
-        flag = lib.elem "token-auth-file=/run/clan-k3s-tokens/ingress.csv" (args alpha);
-        inherit (unit) before requiredBy;
-        onAgent = gamma.systemd.services ? k3s-ingress-tokens;
-        agentHasNoToken = !(gamma.clan.core.vars.generators ? ingress-front-token);
-      };
-    };
-    expected = {
-      gate = {
-        delta = ["clan.lol/outside" "clan.lol/ingress-front"];
-        epsilon = ["clan.lol/outside" "clan.lol/ingress-front" "clan.lol/ingress-side"];
-        epsilonAddresses = ["10.42.0.5/32" "fd10:42::5/128"];
-        node = null;
-        holes = ["10.42.0.4/32" "10.42.0.5/32"];
-      };
-      namespaceLabels."clan.lol/ingress-front" = "allow";
-      crdsInTheTree = null;
-      gateway = {
-        namespace = "web";
-        listeners = [["http" 18000 "HTTP"] ["own" 18443 "TLS"] ["wild" 18443 "HTTPS"]];
-      };
-      bindings = [["web" "clan-ingress-front"] ["tenant" "clan-ingress-side"]];
-      readsNodes = [false false];
-      ingressClasses = [];
-      admission = {
-        kinds = ["gateways" "grpcroutes" "httproutes" "ingressroutes" "ingressroutetcps" "ingressrouteudps" "listenersets" "middlewares" "tlsoptions" "tlsroutes" "tlsstores" "traefikservices"];
-        bound = [[["Deny"] {"clan.lol/ingress-front" = "allow";}]];
-      };
-      secretVars = [["ingress-side-cluster-dns"] [] []];
-      secretsUnit = [true false false];
-      tokens = {
-        flag = true;
-        before = ["k3s.service"];
-        requiredBy = ["k3s.service"];
-        onAgent = false;
-        agentHasNoToken = true;
-      };
-    };
+      })).config.nixosConfigurations.alpha.config "is not built for a cluster on the tailnet yet (front)";
+    expected = true;
   };
 
   # specs/topolvm.md: TopoLVM through the whole service. alpha (the

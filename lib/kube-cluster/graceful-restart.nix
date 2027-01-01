@@ -8,6 +8,6 @@
 # 300: an rke2 server's agent needed 117 s to bring its session back in
 # an upgrade (`rke2-cilium-upgrade`). Keeping the routes is safe: the
 # peer is the node's own agent, and its pods forward without it (eBPF).
-# When the node dies its FRR dies too, and the fabric sessions withdraw
-# the routes.
+# When the node dies its FRR dies too, and the entries' sessions
+# withdraw the routes.
 300

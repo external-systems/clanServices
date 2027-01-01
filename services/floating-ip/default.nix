@@ -1,5 +1,5 @@
 # The `floating-ip` clan service (specs/floating-ip.md; DP-K22): move a
-# provider's floating address to a healthy border, so a public Service
+# provider's floating address to a healthy entry, so a public Service
 # keeps one address when a node dies.
 #
 # Two parts. The DECIDER (this service): a Kubernetes Lease as the lock,
@@ -9,14 +9,9 @@
 #
 # One role, `candidate`: a machine that may hold the address. A candidate
 # is a node of a cluster (the Lease lives there; the node's own kubelet
-# identity reads and updates exactly that Lease) and a border of the
-# `edge` instance that holds the entry: the decider tells the border
-# when it holds the entry (`edge-entry hold`, `release`).
-#
-# An instance may also, or only, move the gateway of a cloud site
-# (`gateway`, specs/site.md §5, D163): the provider's routes for the
-# linked sites' ranges are moved as the addresses are, and the holder is
-# told to hold the site's links.
+# identity reads and updates exactly that Lease) and an entry of the
+# `edge` instance of that cluster: the decider tells the entry when it
+# holds the address (`edge-entry hold`, `release`).
 {clanLib, ...}: {lib, ...}: let
   inherit (lib) mkOption types;
   cidr = import ../../lib/kube-cluster/cidr.nix {inherit lib;};
@@ -53,7 +48,7 @@ in {
   _class = "clan.service";
   manifest = {
     name = "floating-ip";
-    description = "Moves a provider's floating address to a healthy edge border: a Lease lock, health, fail static, a pluggable provider";
+    description = "Moves a provider's floating address to a healthy entry: a Lease lock, health, fail static, a pluggable provider";
     categories = ["Network"];
     readme = builtins.readFile ./README.md;
     exports = {
@@ -63,28 +58,13 @@ in {
   };
 
   roles.candidate = {
-    description = "A border that may hold the floating address";
+    description = "An entry that may hold the floating address";
     interface = {
       options = {
         entry = mkOption {
-          type = types.nullOr (types.strMatching "[A-Za-z0-9_-]+");
-          default = null;
-          description = "The `floating` entry of the machine's edge instance that this address is. On an entry of a cluster on the tailnet: the cluster's instance. Null: the instance moves no address, only a site's gateway (`gateway`).";
-        };
-        gateway = mkOption {
-          type = types.nullOr types.str;
-          default = null;
-          example = "cloud";
-          description = ''
-            The `site` instance of kind `hcloud` whose links to other
-            sites this instance's holder holds (specs/site.md §5, D163).
-            The candidates are the site's gateways. The ranges of the
-            linked sites are moved like addresses: the provider is asked
-            `holder <range>` and `move <range> <target>`, a route of the
-            site's private network to the holder. Only a
-            `provider.command` knows routes today: with a built-in
-            provider it is an evaluation error. Null: no gateway moves.
-          '';
+          type = types.strMatching "[A-Za-z0-9_-]+";
+          example = "prod";
+          description = "The cluster whose public addresses move: the `cluster` of the machine's `edge` instance.";
         };
         addresses = mkOption {
           type = types.nullOr (types.listOf types.str);
@@ -193,13 +173,11 @@ in {
       lease = "floating-ip-${instanceName}";
       edgeOf = name:
         map (value: value.edge) (
-          builtins.filter (value: (value.edge or null) != null && ((value.edge.border or false) || value.edge.cluster or null != null)) (
+          builtins.filter (value: (value.edge or null) != null && value.edge.cluster or null != null) (
             builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "edge" && scope.machineName == name) exports)
           )
         );
-      ownEdge = lib.optionals (settings.entry != null) (edgeOf machine.name);
-      # an entry of a cluster on the tailnet (specs/tailnet-services.md §6)
-      onTailnet = ownEdge != [] && (builtins.head ownEdge).cluster or null != null;
+      ownEdge = edgeOf machine.name;
       entry =
         if ownEdge == []
         then null
@@ -249,7 +227,6 @@ in {
         floating_ip = {
           schemaVersion = 1;
           inherit lease candidates;
-          inherit (settings) gateway;
         };
       };
 
@@ -258,19 +235,9 @@ in {
         pkgs,
         ...
       }: let
-        # specs/site.md §5: what `site` set on this machine for the
-        # gateway this instance moves
-        site =
-          if settings.gateway == null
-          then null
-          else config.clanServices.siteGateway.${settings.gateway} or null;
-        routes = lib.optionals (site != null) site.routes;
-        moved = addresses ++ routes;
         # the holder's own reads: one per address every `verifyEvery`
-        verifyReads = builtins.length moved * ((3600 + settings.verifyEvery - 1) / settings.verifyEvery);
-        actions = action:
-          lib.optional (settings.entry != null) ["edge-entry" action settings.entry]
-          ++ lib.optional (site != null) [site.hook action];
+        verifyReads = builtins.length addresses * ((3600 + settings.verifyEvery - 1) / settings.verifyEvery);
+        action = name: [["edge-entry" name settings.entry]];
         program = name: file:
           pkgs.writers.writePython3Bin name {
             flakeIgnore = ["E501" "E731" "W503"];
@@ -305,9 +272,6 @@ in {
             client-key = "kube-key";
             certificate-authority = "kube-ca";
           };
-        gateways =
-          lib.optional (v4Prefixes != [] && ownEdge != [] && (builtins.head ownEdge).gateway4 != null) (builtins.head ownEdge).gateway4
-          ++ lib.optional (v6Prefixes != [] && ownEdge != [] && (builtins.head ownEdge).gateway6 != null) (builtins.head ownEdge).gateway6;
         # written while this machine shuts down (D247)
         leaving = "/run/${unitName}-leaving";
         # A planned reboot moves the address first (D247). The inhibitor
@@ -343,24 +307,8 @@ in {
           inherit leaving;
           metrics = "/run/${unitName}/metrics.prom";
           node = machine.name;
-          addresses = moved;
-          # null: the decider reads the uplink's default routes
-          gateways =
-            if onTailnet
-            then null
-            else gateways;
+          inherit addresses;
           inherit (settings) target entry;
-          # `local`: the holder serves with its own pods and no FRR runs
-          # for the entry, so the decider does not ask it. `none`: no
-          # entry moves, only a site's gateway.
-          entry_kind =
-            if settings.entry == null
-            then "none"
-            else if ownEdge == []
-            then "ecmp"
-            else if onTailnet
-            then "tailnet"
-            else (builtins.head ownEdge).kind;
           # asked when `target` is null (hcloud only, asserted below)
           target_url =
             if settings.target == null
@@ -374,12 +322,6 @@ in {
             if entry == null
             then []
             else entry.addresses;
-          # Only logged: a deploy that moves the entry's anchor changes
-          # this file, so the decider restarts and holds the new one.
-          anchors =
-            if entry == null
-            then []
-            else entry.anchors;
           provider = {
             command =
               if settings.provider.command != null
@@ -389,13 +331,12 @@ in {
             reads_per_hour = share "readsPerHour";
             moves_per_hour = share "movesPerHour";
           };
-          # each a list of commands: the entry's anchor, the site's links
-          hold = actions "hold";
-          stage = actions "stage";
-          release = actions "release";
-          # the old holder's, until the new one has the address: only an
-          # `edge` entry knows it (D235)
-          yield = lib.optional (settings.entry != null) ["edge-entry" "yield" settings.entry];
+          # each a list of commands
+          hold = action "hold";
+          stage = action "stage";
+          release = action "release";
+          # the old holder's, until the new one has the address (D235)
+          yield = action "yield";
           lease = {
             namespace = "kube-system";
             name = lease;
@@ -416,36 +357,21 @@ in {
           builtins.filter (name: let
             other = roles.candidate.machines.${name}.settings;
           in
-            other.provider != settings.provider || other.entry != settings.entry || other.gateway != settings.gateway || other.addresses != settings.addresses || other.lease != settings.lease)
+            other.provider != settings.provider || other.entry != settings.entry || other.addresses != settings.addresses || other.lease != settings.lease)
           candidates;
       in {
-        imports = [../../lib/site-gateway-hook.nix];
-
         assertions = [
           {
-            assertion = settings.entry != null || settings.gateway != null;
-            message = "floating-ip/${instanceName}: '${machine.name}' names no 'entry' and no 'gateway': the instance would move nothing";
-          }
-          {
-            assertion = settings.gateway == null || site != null;
-            message = "floating-ip/${instanceName}: 'gateway' names '${toString settings.gateway}', and '${machine.name}' is no gateway of a `site` instance of that name with kind `hcloud` that is linked to another site (specs/site.md §5): give the machine the site's role `gateway`, or remove 'gateway'";
-          }
-          {
-            # step 7 fills this with the cloud's own route API
-            assertion = settings.gateway == null || settings.provider.command != null;
-            message = "floating-ip/${instanceName}: 'gateway' is set with the built-in provider '${settings.provider.kind}', which moves addresses and no routes yet (specs/site.md §10 step 7). Name a 'provider.command' that answers `holder <range>` and `move <range> <target>` for a route of the site's network";
-          }
-          {
-            assertion = settings.entry == null || ownEdge != [];
-            message = "floating-ip/${instanceName}: '${machine.name}' is a candidate and no border or entry of an edge instance. A floating address is an edge entry: that machine spreads it (specs/edge-ecmp.md, specs/tailnet-services.md §6)";
+            assertion = ownEdge != [];
+            message = "floating-ip/${instanceName}: '${machine.name}' is a candidate and no entry of an edge instance. The machine that holds a floating address spreads it over the cluster's nodes (specs/tailnet-services.md §6)";
           }
           {
             assertion = ownEdge == [] || (entry != null && entry.kind == "floating" && lib.elem machine.name entry.candidates);
-            message = "floating-ip/${instanceName}: '${toString settings.entry}' is no 'floating' entry of the edge border '${machine.name}'. On an entry of a cluster on the tailnet it is the cluster's name";
+            message = "floating-ip/${instanceName}: '${settings.entry}' is no 'floating' entry of '${machine.name}': name the cluster of its `edge` instance";
           }
           {
             assertion = differing == [];
-            message = "floating-ip/${instanceName}: the candidates ${lib.concatStringsSep ", " differing} differ from '${machine.name}' in 'provider', 'entry', 'gateway', 'addresses' or 'lease'. Set them on the role: one instance has one provider and one address set";
+            message = "floating-ip/${instanceName}: the candidates ${lib.concatStringsSep ", " differing} differ from '${machine.name}' in 'provider', 'entry', 'addresses' or 'lease'. Set them on the role: one instance has one provider and one address set";
           }
           {
             assertion = settings.target != null || targetUrls ? ${kind};
@@ -456,13 +382,13 @@ in {
             message = "floating-ip/${instanceName}: 'lease.renewDeadline' must be below 'lease.duration': a holder must stop acting before another may take over";
           }
           {
-            assertion = moved != [] || (settings.entry == null && site == null);
+            assertion = addresses != [];
             message = "floating-ip/${instanceName}: 'addresses' is empty";
           }
           {
-            # R16: the floating address is the entry the border steers
+            # R16: the floating address is one the entry steers
             assertion = entry == null || outside == [];
-            message = "floating-ip/${instanceName}: ${lib.concatStringsSep ", " outside} lies outside the entry '${toString settings.entry}' (${lib.concatStringsSep ", " prefixes}): the provider would move an address no border steers. An IPv4 address lies in an entry prefix, an IPv6 address's /64 overlaps one";
+            message = "floating-ip/${instanceName}: ${lib.concatStringsSep ", " outside} lies outside the entry '${settings.entry}' (${lib.concatStringsSep ", " prefixes}): the provider would move an address no machine steers. An IPv4 address lies in an entry prefix, an IPv6 address's /64 overlaps one";
           }
           {
             assertion = kind != "hrobot" || timeout >= robotTimeout;
@@ -470,7 +396,7 @@ in {
           }
           {
             assertion = verifyReads <= share "readsPerHour";
-            message = "floating-ip/${instanceName}: the holder's own reads (${toString verifyReads} an hour: ${toString (builtins.length moved)} address(es) every ${toString settings.verifyEvery} s) exceed a candidate's share of 'provider.readsPerHour' (${toString (share "readsPerHour")}): raise 'verifyEvery'";
+            message = "floating-ip/${instanceName}: the holder's own reads (${toString verifyReads} an hour: ${toString (builtins.length addresses)} address(es) every ${toString settings.verifyEvery} s) exceed a candidate's share of 'provider.readsPerHour' (${toString (share "readsPerHour")}): raise 'verifyEvery'";
           }
         ];
 
@@ -515,13 +441,11 @@ in {
             Restart = "always";
             RestartSec = 5;
             DynamicUser = true;
-            # vtysh: FRR's health and drain (no FRR runs for an entry
-            # of the kind `local`)
-            SupplementaryGroups =
-              lib.optional (settings.entry != null && (ownEdge == [] || (builtins.head ownEdge).kind != "local")) "frrvty";
+            # vtysh: FRR's health and drain
+            SupplementaryGroups = ["frrvty"];
             RuntimeDirectory = unitName;
             # `edge-entry` writes who holds the addresses there
-            ReadWritePaths = lib.optional onTailnet "/run/public-entry";
+            ReadWritePaths = ["/run/public-entry"];
             AmbientCapabilities = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
             CapabilityBoundingSet = ["CAP_NET_ADMIN" "CAP_NET_RAW"];
             NoNewPrivileges = true;
@@ -550,7 +474,7 @@ in {
           };
           unitConfig.StartLimitIntervalSec = 0;
         };
-        systemd.services."${unitName}-leave" = lib.mkIf (settings.entry != null) {
+        systemd.services."${unitName}-leave" = {
           description = "floating-ip ${instanceName}: move the address before a planned shutdown (a delay inhibitor, D247)";
           wantedBy = ["multi-user.target"];
           serviceConfig = {

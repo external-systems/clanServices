@@ -28,11 +28,9 @@
       clanLib.selectExports (scope: scope.serviceName == service && scope.machineName == machineName) exports
     );
 
-  # The uplinks of a member that is an edge border with the entry kind
-  # `ecmp` (specs/edge-ecmp.md §4 item 1): never a Cilium device. With
-  # the kind `local` the uplink is one (D172).
+  # The uplink of a member that is an entry (`edge`): never a Cilium device.
   edgeUplinksOf = clanLib: exports: machineName:
-    lib.concatMap (value: lib.optional ((value.edge.uplink or null) != null && (value.edge.kind or "ecmp") == "ecmp") value.edge.uplink) (exportsOf clanLib exports "edge" machineName);
+    lib.concatMap (value: lib.optional ((value.edge.uplink or null) != null) value.edge.uplink) (exportsOf clanLib exports "edge" machineName);
 
   # One member's extra devices, with where each came from.
   memberDevices = clanLib: exports: machineName: let
@@ -43,13 +41,9 @@
     defaults = map (link: link.interface) (
       builtins.filter (link: (link.gatewayInMain or false) && (link.interface or null) != null && !(lib.elem (link.zone or null) vpnZones)) netifLinks
     );
-    # Edge ECMP (specs/edge-ecmp.md §4): a backend's edge tunnels and a
-    # border's self link are devices; a border's uplink never is.
-    edges = exportsOf clanLib exports "edge" machineName;
     edgeUplinks = edgeUplinksOf clanLib exports machineName;
   in
-    lib.concatMap (value: value.edge.ciliumLinks or []) edges
-    ++ lib.subtractLists edgeUplinks (
+    lib.subtractLists edgeUplinks (
       defaults
       # the WAN, and the links of the zones with `fabric = true`
       # (DP-K23): Cilium serves a LoadBalancer address only for traffic
@@ -93,16 +87,10 @@ in {
     members,
     # [ "<v4 cidr>" "<v6 cidr>" ]
     nativeRoutingCidrs,
-    # The ranges of an `hcloud` site whose senders the provider vouches
-    # for (specs/site.md §6): a pod reaches an address inside them with
-    # its own address on purpose, and the provider's route per node
-    # brings the answer back. Empty on a fabric and on a `lan` site.
-    insideRanges ? [],
   }: let
     isV6 = lib.hasInfix ":";
-    vouched = address: lib.any (range: isV6 range == isV6 address && cidr.contains range address) insideRanges;
     inside = address:
-      lib.optionals (!vouched address) (builtins.filter (range: isV6 range == isV6 address && cidr.overlap range address) nativeRoutingCidrs);
+      builtins.filter (range: isV6 range == isV6 address && cidr.overlap range address) nativeRoutingCidrs;
   in
     lib.concatMap (
       member:
@@ -137,70 +125,30 @@ in {
     )
     members;
 
-  # Names in `devices` that are the uplink of a member that is an edge
-  # border: a list of messages. Cilium on a border's uplink would serve
-  # an entry there, on the one machine, and the border would spread
-  # nothing (specs/edge-ecmp.md §4 item 1).
+  # Names in `devices` that are the uplink of a member that is an entry: a
+  # list of messages. Cilium on an entry's uplink would serve the address
+  # there, on the one machine, and the entry would spread nothing.
   edgeViolations = {
     clanLib,
     exports,
     members,
     devices,
-    # { <member> = [ <transport link> ]; }: on a site a transport link
-    # (the public one of an `hcloud` node) is a border's uplink, and
-    # `edgeUplinks` takes its name out of `devices` for every member
-    transportLinks ? {},
   }:
     lib.concatMap (
       member:
-        map (name: "'${name}' is the uplink of the edge border '${member}' and also a Cilium device (another member's default-route link has that name). Give the border's uplink a name of its own (netif 'match.mac')") (
+        map (name: "'${name}' is the uplink of the entry '${member}' and also a Cilium device (another member's default-route link has that name). Give the entry's uplink a name of its own (netif 'match.mac')") (
           builtins.filter (name: lib.elem name devices) (edgeUplinksOf clanLib exports member)
-        )
-    )
-    members
-    ++ lib.concatMap (
-      member: let
-        uplinks = lib.unique (lib.concatMap (edgeUplinksOf clanLib exports) members);
-      in
-        map (name: "'${name}' is a transport link of '${member}', which is no edge border, and the uplink of an edge border of the cluster: it is no Cilium device on any member, so '${member}' would lose it. Make '${member}' a border too, or give the borders' uplink a name of its own (netif 'match.mac')") (
-          builtins.filter (name: lib.elem name uplinks && !(lib.elem name (edgeUplinksOf clanLib exports member))) (transportLinks.${member} or [])
         )
     )
     members;
 
-  # The uplinks of the members that are edge borders with the entry
-  # kind `ecmp`: a sorted, unique list of names. On a site they are
-  # transport links, and the cluster takes them out of `devices`.
+  # The uplinks of the members that are entries: sorted, unique names.
   edgeUplinks = {
     clanLib,
     exports,
     members,
   }:
     lib.sort builtins.lessThan (lib.unique (lib.concatMap (edgeUplinksOf clanLib exports) members));
-
-  # Edge backends whose BGP instance is the `edge` service's (a node of
-  # a site): { <member> = <AS number>; }. The member's Cilium dials it.
-  edgeAsns = {
-    clanLib,
-    exports,
-    members,
-  }:
-    lib.listToAttrs (lib.concatMap (
-        member:
-          map (value: lib.nameValuePair member value.edge.backendAsn) (
-            lib.take 1 (builtins.filter (value: (value.edge.backendAsn or null) != null) (exportsOf clanLib exports "edge" member))
-          )
-      )
-      members);
-
-  # Who speaks BGP and BFD to a member on its edge tunnels: a list of
-  # addresses.
-  edgeSessionSources = {
-    clanLib,
-    exports,
-    machineName,
-  }:
-    lib.unique (lib.concatMap (value: value.edge.sessionSources or []) (exportsOf clanLib exports "edge" machineName));
 
   # The links by which a member's pods leave to the outside; empty when no
   # export names one.

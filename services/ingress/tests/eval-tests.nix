@@ -274,7 +274,6 @@
       ipv4 = "10.1.0.${toString n}";
       interfaces.lan0.mtu = 1500;
       directRoutingDevice = "lan0";
-      site.kind = "lan";
     };
   });
   mesh = interface: net:

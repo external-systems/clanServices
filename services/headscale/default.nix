@@ -4,8 +4,8 @@
 # (`tls.mode = "nginx"`, D128): Headscale on loopback, nginx on 80/443
 # beside the machine's other sites; or an `ingress` instance does, on
 # this machine or another (`tls.mode = "ingress"`, D212). A client
-# may be a subnet router into guard groups it names (the fabric), so an
-# admin reaches fabric-only services without SSH tunnels. A client-only
+# may be a subnet router into guard groups it names, so an admin reaches
+# services inside without SSH tunnels. A client-only
 # instance logs in to a server of another clan (`loginServer`).
 # The tailnet is also a clan network (D147): the clan CLI reaches a
 # machine at its MagicDNS name before any other address.
@@ -108,7 +108,7 @@ in {
               type = types.nullOr types.str;
               default = null;
               example = "home";
-              description = "ingress: The network an entry machine on another machine comes over, by the name of its instance: a `site`, a fabric, a VPN. Null: the one both are in.";
+              description = "ingress: The network an entry machine on another machine comes over, by the name of its instance: a LAN or a VPN. Null: the one both are in.";
             };
             stun = {
               ipv4 = mkOption {
@@ -174,7 +174,7 @@ in {
               value = "fd00::1";
             }
           ];
-          description = "MagicDNS records beside the nodes (a fabric-only service's address).";
+          description = "MagicDNS records beside the nodes (a service's address).";
         };
         users = mkOption {
           type = types.listOf (types.strMatching "[a-z][a-z0-9-]*");
@@ -565,7 +565,7 @@ in {
           }
           {
             assertion = otherEntries == [] || proxies != [];
-            message = "headscale/${instanceName}: machine '${machine.name}': no address of the entry machines ${lib.concatStringsSep ", " otherEntries} is known, so their forwarded client addresses cannot be believed: put them in a `site` with this machine";
+            message = "headscale/${instanceName}: machine '${machine.name}': no address of the entry machines ${lib.concatStringsSep ", " otherEntries} is known, so their forwarded client addresses cannot be believed: put them in one tailnet with this machine";
           }
           {
             assertion = otherEntries == [] || config.networking.nftables.enable;
@@ -1064,7 +1064,7 @@ in {
         forwardTo = mkOption {
           type = types.listOf types.str;
           default = [];
-          example = ["fabric"];
+          example = ["lan"];
           description = "Guard groups (lib/guards) the routed traffic may enter: one forward pair tailscale -> group each. Nothing else is forwarded.";
         };
         tags = mkOption {

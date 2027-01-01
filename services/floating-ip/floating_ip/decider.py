@@ -5,9 +5,8 @@
 config.json:
   {"instance": "web", "node": "beta", "target": "102", "target_url": null,
    "addresses": ["203.0.113.10"],
-   "entry": "web", "entry_kind": "ecmp", "entry_prefixes": ["203.0.113.10/32"],
-   "anchors": ["10.251.3.7", "fd00:251::3:7"],
-   "uplink": "up0", "gateways": ["203.0.113.1"],
+   "entry": "web", "entry_prefixes": ["203.0.113.10/32"],
+   "uplink": "up0",
    "provider": {"command": ["/nix/store/...-floating-ip-hcloud/bin/floating-ip-hcloud"],
                 "timeout": 30, "reads_per_hour": 600, "moves_per_hour": 60},
    "hold": ["edge-entry", "hold", "web"], "stage": ["edge-entry", "stage", "web"],
@@ -20,9 +19,8 @@ config.json:
    "release_after": 10, "healthy_for": 4, "takeover_grace": 60,
    "leaving": "/run/floating-ip-web-leaving", "metrics": "/run/floating-ip-web/metrics.prom"}
 
-Every key is written by the service: none has a default here. `anchors`
-is only logged: it is in the file so that a deploy that moves the
-entry's anchor restarts the decider. `kube_credentials` names the files
+Every key is written by the service: none has a default here.
+`kube_credentials` names the files
 of $CREDENTIALS_DIRECTORY kubectl reads (each a flag of that name).
 The provider's budget is this candidate's share of the instance's.
 `target` may be null: the decider then asks `target_url` (the provider's
@@ -35,7 +33,7 @@ Rules:
   its last successful renew (self-fencing: a holder that lost the API
   never acts on a stale view). An unhealthy holder never moves.
 - A candidate takes the Lease only when it is healthy (its node is Ready
-  and the entry has at least one path in the border's edge table) and
+  and FRR has at least one path for the entry) and
   the Lease is free or expired. A holder that turns unhealthy releases
   the Lease.
 - Clocks: every interval is measured on this machine's monotonic clock.
@@ -43,12 +41,9 @@ Rules:
   (resource version, holder, renew time) for `duration` seconds; the
   holder's own timestamps are never compared with our clock.
 - Health: the node is Ready, FRR is not drained (`bgp graceful-shutdown`
-  in its running config), the provider's gateway on the uplink has a
-  neighbour entry, and the entry has a path in the border's edge table.
-  With `entry_kind` "local" (the holder serves the entry with its own
-  pods, no FRR runs for it) FRR is not asked: the node is Ready and the
-  gateway answers. Whether a pod of the entry's Service is ready on the
-  node is not part of it.
+  in its running config), the gateway of the uplink's default route has a
+  neighbour entry (for each family of the entry), and FRR has a path for
+  the entry: a node of the cluster has a ready pod of a public Service.
 - The provider is the truth: read `holder` at takeover, then every
   verify_every seconds; `move` only when it differs from our target.
   One extra read at provider timeout + RECHECK_MARGIN after acquiring
@@ -75,7 +70,7 @@ Rules:
   read the lock for `duration` seconds without a failure: a live holder
   renews in that time, so an API outage moves nothing. It waits
   `takeover_grace` seconds more than the lock's duration at most.
-- The entry's anchor follows the provider (specs/edge-ecmp.md section 5):
+- The entry's anchor follows the provider (specs/tailnet-services.md section 6):
   this border holds the entry (`hold`) while the provider points at it,
   and releases it once the Lease says the provider points elsewhere.
   Before its own move it STAGES the anchor (`stage`: announced with a
@@ -102,8 +97,6 @@ import sys
 import time
 import urllib.request
 
-# The edge service's VRF: its name is fixed (services/edge).
-VRF = "edge"
 # A fenced border asks the provider first after this many seconds, then
 # twice as long each time, up to FENCED_CHECK_MAX (two fenced candidates
 # of a Robot account stay far below its 100 reads an hour).
@@ -228,15 +221,14 @@ class System:
         return run(["kubectl", "--request-timeout=5s", *self.kube_flags, *args], stdin=stdin)
 
     def entry_paths(self):
-        """How many routes FRR holds for the entry in the border's edge
-        table: a backend somewhere announces an address of it. FRR is
+        """How many routes FRR holds for the entry: a node somewhere
+        announces an address of it. FRR is
         asked, not the kernel: zebra leaves its routes in the kernel while
         it is stopped, and a border whose routing daemon is down delivers
         nothing new."""
         found = 0
         for family in ("ip", "ipv6"):
-            where = "" if self.cfg["entry_kind"] == "tailnet" else f" vrf {VRF}"
-            code, out, _ = run(["vtysh", "-c", f"show {family} route{where} bgp json"])
+            code, out, _ = run(["vtysh", "-c", f"show {family} route bgp json"])
             if code != 0:
                 return 0
             try:
@@ -283,8 +275,7 @@ class System:
 
     def default_gateways(self):
         """{family of the entry: the gateway of the uplink's default route,
-        or None}. An entry on the tailnet names none: the machine has them
-        from its provider."""
+        or None}: the machine has them from its provider."""
         found = {}
         for version in sorted({prefix.version for prefix in self.prefixes}):
             code, out, _ = run(["ip", "-j", f"-{version}", "route", "show", "default", "dev", self.cfg["uplink"]])
@@ -300,24 +291,16 @@ class System:
         ready, why = self.node_ready()
         if not ready:
             return False, f"node not Ready ({why})"
-        # `local`: no FRR runs for the entry. `none`: the instance moves
-        # no entry at all, only a site's gateway (specs/site.md §5).
-        ecmp = self.cfg["entry_kind"] not in ("local", "none")
-        if ecmp and self.drained():
+        if self.drained():
             return False, "drained (bgp graceful-shutdown)"
-        gateways = self.cfg["gateways"]
-        if gateways is None:
-            found = self.default_gateways()
-            for version, gateway in found.items():
-                if gateway is None:
-                    return False, f"no IPv{version} default route on {self.cfg['uplink']}"
-            gateways = list(found.values())
-        for gateway in gateways:
+        for version, gateway in self.default_gateways().items():
+            if gateway is None:
+                return False, f"no IPv{version} default route on {self.cfg['uplink']}"
             states = self.gateway_state(gateway)
             if not GATEWAY_GOOD.intersection(states):
                 return False, f"the gateway {gateway} on {self.cfg['uplink']} does not answer ({','.join(states) or 'no neighbour'})"
-        if ecmp and self.entry_paths() == 0:
-            return False, "no backend announces the entry to this border"
+        if self.entry_paths() == 0:
+            return False, "no node announces an address of the entry"
         return True, "ok"
 
     def leaving(self):
@@ -377,7 +360,7 @@ class System:
 
     def anchor(self, action):
         """Run what the holder does for `action`: one command, or a list
-        of commands (an edge entry and a site's gateway links move with
+        of commands (more than one thing may move with
         one instance). The first that fails is the answer."""
         commands = self.cfg[action]
         if commands and isinstance(commands[0], str):
@@ -738,7 +721,7 @@ def main():
         sys.exit(1)
     decider = Decider(cfg, system)
     system.log(
-        f"start: target {cfg['target']} addresses {cfg['addresses']} anchors {cfg.get('anchors')} "
+        f"start: target {cfg['target']} addresses {cfg['addresses']} "
         f"(release after {cfg['release_after']} s, healthy for {cfg['healthy_for']} s, takeover grace {cfg['takeover_grace']} s)"
     )
     while True:
