@@ -775,14 +775,16 @@ in {
               };
             };
             # Grafana at the machine's own name in the tailnet too: a machine
-            # that accepts no routes knows no way to the declared address
+            # that accepts no routes knows no way to the declared address.
+            # An `ingress` on the same machine redirects the whole port at
+            # dstnat - 10, and the first NAT rule wins: go before it
             networking.nftables = lib.mkIf settings.grafana.enable {
               enable = true;
               tables."monitoring-${instanceName}-grafana" = {
                 family = "inet";
                 content = ''
                   chain prerouting {
-                    type nat hook prerouting priority dstnat; policy accept;
+                    type nat hook prerouting priority dstnat - 20; policy accept;
                     iifname "${tailnetLink}" fib daddr type local tcp dport ${toString grafanaPort.asked} dnat ip to ${own.ipv4}:${toString grafanaPort.served}
                     iifname "${tailnetLink}" fib daddr type local tcp dport ${toString grafanaPort.asked} dnat ip6 to [${own.ipv6}]:${toString grafanaPort.served}
                   }
