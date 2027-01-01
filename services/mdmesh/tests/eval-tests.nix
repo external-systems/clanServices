@@ -7,7 +7,6 @@
   exportInterfaces,
   ingress,
   netif,
-  site,
   ...
 }: let
   names = ["apps" "gate"];
@@ -25,7 +24,8 @@
       machines = lib.genAttrs names (_: {nixpkgs.hostPlatform = "x86_64-linux";});
       modules = {
         mdmesh = module;
-        inherit ingress netif site;
+        inherit ingress netif;
+        lan-network = lib.modules.importApply ../../../tests/lan-network.nix {inherit clanLib;};
       };
       inventory.instances =
         lib.mapAttrs (_: i: {
@@ -73,11 +73,10 @@
                 names);
             };
             home = {
-              service = "site";
+              service = "lan-network";
               roles.host = {
                 settings = {
-                  kind = "lan";
-                  links.node = "lan";
+                  link = "lan";
                 };
                 machines = lib.genAttrs names (_: {});
               };

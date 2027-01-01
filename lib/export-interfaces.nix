@@ -8,7 +8,7 @@
 # services register.
 {
   edge = ../services/edge/edge-interface.nix;
-  fabric_origin = ../services/routed-fabric/fabric-origin-interface.nix;
+  fabric_origin = ./fabric-origin-interface.nix;
   floating_ip = ../services/floating-ip/floating-ip-interface.nix;
   host_service = ./host-service-interface.nix;
   ingress = ../services/ingress/ingress-interface.nix;
@@ -19,6 +19,5 @@
   node_transport = ./node-transport-interface.nix;
   private_network = ./private-network-interface.nix;
   router = ../services/router/router-interface.nix;
-  site_gateway = ./site-gateway-interface.nix;
   tailnet = ./tailnet-interface.nix;
 }

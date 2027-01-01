@@ -25,13 +25,9 @@
     "lib/tailnet-peers/tests/vm/default.nix" = {
       "D271" = ["TP01" "TP02" "TP03" "TP04" "TP05" "TP06"];
     };
-    "lib/kube-cluster/tests/vm/hostile.nix" = {
-      "DP-H4" = ["HT30"];
-      "DP-K6" = ["K01" "K02" "K03" "K04" "K08" "K09" "K10" "K13" "K20" "K21" "K22" "K23" "K24" "K27" "K41" "K42"];
-      "DP-K1" = ["K05" "K06" "K11" "K80" "K81" "K82"];
-      "DP-K5" = ["K07" "K40"];
-      "DP-F21" = ["AL01" "AL02" "AL03" "K113"];
-      "DP-K3" = ["K17" "K18" "K55" "K61"];
+    "lib/kube-cluster/tests/vm/guards.nix" = {
+      "DP-K6" = ["K20" "K21" "K22" "K23" "K24" "K27" "K41" "K42"];
+      "DP-K3" = ["K18" "K55" "K61"];
       "DP-K2" = ["K60"];
       "DP-K4" = ["K58" "K62"];
       "DP-S4" = ["K57" "K63"];
@@ -40,27 +36,24 @@
       "DP-K13" = ["K59" "K68"];
       "DP-K11" = ["K69"];
       "DP-K15" = ["K72"];
-      "DP-S1" = ["K73" "K74" "K105"];
-      "DP-S5" = ["K75"];
-      "DP-F4" = ["K14" "K15" "K16" "K43"];
       "DP-K14" = ["K28"];
-      "D63" = ["K44"];
       "D78" = ["K25" "K26" "K34" "K50" "K53" "K54"];
       "D35" = ["K30" "K31" "K32" "K33"];
-      "DP-K20" = ["H01" "H02" "H03" "H04" "H05"];
-      "DP-K24" = ["H10" "H12" "H13" "H14" "H20" "H21"];
-      "DP-K25" = ["H11"];
       "DP-K27" = ["K35" "K36"];
       "D96" = ["K29" "K107"];
-      "DP-K29" = ["K106"];
       "DP-K30" = ["K108" "K109" "K110"];
     };
     "lib/kube-cluster/tests/vm/tailnet-join.nix" = {
-      "D272" = ["KT01" "KT04" "KT05" "KT07" "KT08"];
-      "D273" = ["KT02" "KT03" "KT06"];
+      "D272" = ["KT01" "KT04" "KT07" "KT08"];
+      "DP-K25" = ["KT05"];
+      "D273" = ["KT02" "KT03"];
+      "DP-K1" = ["KT06"];
     };
     "lib/kube-cluster/tests/vm/tailnet-hostile.nix" = {
-      "D273" = ["KH01" "KH02" "KH03" "KH04" "KH05" "KH06" "KH07" "KH08"];
+      "D273" = ["KH03" "KH05" "KH06" "KH07" "KH08"];
+      "DP-S1" = ["KH01"];
+      "DP-K1" = ["KH02"];
+      "DP-K17" = ["KH04"];
       "D272" = ["KH09"];
     };
     "lib/kube-cluster/tests/vm/tailnet-l7.nix" = {
@@ -68,7 +61,8 @@
       "D303" = ["KL09" "KL10" "KL11"];
     };
     "lib/kube-cluster/tests/vm/tailnet-entry-hostile.nix" = {
-      "D275" = ["EH00" "EH01" "EH02" "EH03" "EH04" "EH05" "EH06" "EH07"];
+      "DP-K29" = ["EH01"];
+      "D275" = ["EH00" "EH02" "EH03" "EH04" "EH05" "EH06" "EH07"];
     };
     "lib/kube-cluster/tests/vm/tailnet-entry-node-hostile.nix" = {
       "D278" = ["EN00" "EN01" "EN02" "EN03" "EN04" "EN05" "EN06" "EN07" "EN08"];
@@ -76,27 +70,9 @@
     "lib/kube-cluster/tests/vm/tailnet-ha.nix" = {
       "D272" = ["KA01" "KA02" "KA03" "KA04"];
     };
-    "lib/kube-cluster/tests/vm/native-hostile-lan.nix" = {
-      "D178" = ["NS01" "NS02" "NS03" "NS04" "NS05" "NS06" "NS07" "NS08" "NS09" "NS10"];
-    };
-    "lib/kube-cluster/tests/vm/native-hostile-hcloud.nix" = {
-      "D178" = ["NH01" "NH02" "NH03" "NH04" "NH05" "NH06" "NH07" "NH08" "NH09" "NH10" "NH11" "NH13" "NH14" "NH15"];
-      "D232" = ["NH12"];
-      "D260" = ["NH16" "NH17"];
-    };
-    "lib/kube-cluster/tests/vm/data-plane.nix" = {
-      "DP-K28" = ["K100" "K101" "K102" "K103"];
-      "DP-F5" = ["K104"];
-      "DP-H4" = ["HT30"];
-      "DP-K17" = ["K70"];
-      "DP-F15" = ["K97"];
-      "DP-F19" = ["K93"];
-      "DP-K9" = ["K99"];
-    };
-    "lib/kube-cluster/tests/vm/selective.nix" = {
-      "DP-K8" = ["CM01" "CM02" "CM03" "CM04"];
-      "D12" = ["CM05"];
-      "D96" = ["CM06"];
+    "lib/kube-cluster/tests/vm/decider.nix" = {
+      "DP-K10" = ["K87" "K88" "K89"];
+      "DP-K30" = ["K111"];
     };
     "lib/kube-cluster/tests/vm/single.nix" = {
       "DP-K16" = ["K90" "K91" "K92"];
@@ -104,10 +80,6 @@
       "DP-F15" = ["K95"];
       "DP-K10" = ["K96"];
       "D96" = ["K37"];
-    };
-    "lib/kube-cluster/tests/vm/ha.nix" = {
-      "DP-K30" = ["K111"];
-      "DP-K10" = ["K87" "K88" "K89"];
     };
     "services/host-tuning/tests/vm/default.nix" = {
       "DP-H4" = ["HT01" "HT02" "HT03" "HT04" "HT05" "HT06" "HT07" "HT08" "HT09" "HT10" "HT11" "HT12" "HT13" "HT20"];
@@ -117,10 +89,6 @@
       "DP-B1" = ["B10" "B11"];
       "DP-B3" = ["B20" "B21" "B22"];
       "DP-B4" = ["B07" "B08" "B09"];
-    };
-    "services/floating-ip/tests/vm/default.nix" = {
-      "DP-K22" = ["F01" "F02" "F03" "F04" "F10" "F20" "F21" "F30" "F31" "F32" "F40" "F50" "F51" "F52" "F60"];
-      "DP-F24" = ["F33"];
     };
     "services/attic/tests/vm/default.nix" = {
       "D121" = ["AT01" "AT02" "AT03" "AT04" "AT10"];
@@ -165,16 +133,6 @@
       "D285" = ["HF07" "HF08" "HF09" "HF10" "HF12" "HF13"];
       "D286" = ["HF11" "HF14"];
     };
-    "services/ingress/tests/vm/gitops.nix" = {
-      "D221" = ["IO01" "IO02" "IO03" "IO04" "IO07" "IO08" "IO09" "IO10" "IO11" "IO12"];
-      "D204" = ["IO13"];
-      "D222" = ["IO05" "IO06"];
-    };
-    "services/wireguard-mesh/tests/vm/default.nix" = {
-      "D223" = ["WM06"];
-      "D226" = ["WM01" "WM02" "WM03" "WM04" "WM05" "WM07"];
-      "D227" = ["WM08"];
-    };
     "services/ingress/tests/vm/networks.nix" = {
       "D218" = ["IW03"];
       "D223" = ["IW01" "IW02" "IW04" "IW05"];
@@ -200,44 +158,9 @@
       "D195" = ["IC09" "IC11" "IC13" "IC14" "IC15" "IC16"];
       "D285" = ["IC27" "IC28"];
     };
-    "services/ingress/tests/vm/cluster-logs.nix" = {
-      "D249" = ["IY04" "IY11" "IY13" "IY15" "IY16"];
-      "D253" = ["IY01" "IY02" "IY03" "IY05" "IY06" "IY07" "IY08" "IY09" "IY10" "IY12" "IY14"];
-    };
     "services/ingress/tests/vm/cdn.nix" = {
       "D187" = ["IX04" "IX05" "IX07" "IX14" "IX15"];
       "D194" = ["IX01" "IX02" "IX03" "IX06" "IX08" "IX09" "IX10" "IX11" "IX12" "IX13" "IX16" "IX17"];
-    };
-    "services/ingress/tests/vm/clusters.nix" = {
-      "D208" = ["IK01" "IK02" "IK03" "IK04" "IK05" "IK13" "IK14" "IK16"];
-      "D215" = ["IK06" "IK07" "IK08" "IK09" "IK10" "IK11" "IK12" "IK15"];
-    };
-    "services/ingress/tests/vm/certs.nix" = {
-      "D210" = ["IR01" "IR07"];
-      "D211" = ["IR02" "IR03" "IR04" "IR05" "IR06"];
-      "D229" = ["IR08" "IR09"];
-    };
-    "services/ingress/tests/vm/edge.nix" = {
-      "D232" = ["IB05" "IB06" "IB07"];
-      "D256" = ["IB01" "IB02" "IB03" "IB04" "IB09" "IB10"];
-    };
-    "services/ingress/tests/vm/mtls.nix" = {
-      "D194" = ["IM01" "IM04" "IM08"];
-      "D198" = ["IM05" "IM06" "IM07"];
-      "D205" = ["IM02" "IM03"];
-    };
-    "services/ingress/tests/vm/entry.nix" = {
-      "D186" = ["IE08" "IE09" "IE10"];
-      "D198" = ["IE24" "IE25" "IE29"];
-      "D213" = ["IE20" "IE21" "IE23"];
-      "D257" = ["IE22"];
-      "D214" = ["IE18" "IE19"];
-      "D232" = ["IE30"];
-      "D193" = ["IE06" "IE07" "IE12"];
-      "D206" = ["IE04"];
-      "D208" = ["IE01" "IE02" "IE03" "IE11" "IE13" "IE14" "IE15" "IE16" "IE17"];
-      "D210" = ["IE05" "IE26" "IE28"];
-      "D211" = ["IE27"];
     };
     "services/ingress/tests/vm/l4.nix" = {
       "D206" = ["IL09" "IL10" "IL16"];
@@ -245,23 +168,6 @@
     };
     "services/ingress/tests/vm/instances.nix" = {
       "D203" = ["II01" "II02" "II03" "II04" "II05" "II06" "II07" "II08" "II09" "II10" "II11"];
-    };
-    "services/monitoring/tests/vm/default.nix" = {
-      "DP-K20" = ["M01" "M13"];
-      "DP-K24" = ["M02" "M03" "M10" "M11" "M12" "M14" "M15" "M16"];
-      "D97" = ["M20" "M21" "M22" "M23" "M24" "M25"];
-    };
-    "lib/kube-cluster/tests/vm/edge.nix" = {
-      "DP-H4" = ["HT30"];
-      "DP-F23" = ["E01" "E02" "E03"];
-      "DP-F24" = ["E10" "E11" "E12" "E13" "E14"];
-      "DP-F25" = ["E20"];
-      "DP-S6" = ["E30" "E31"];
-      "DP-F26" = ["E32" "E70" "E71" "E72" "E73"];
-      "DP-F27" = ["E40"];
-      "DP-F28" = ["E50" "E51"];
-      "DP-F29" = ["E60" "E61" "E62"];
-      "DP-K29" = ["E80" "E81"];
     };
     "services/netif/tests/vm/guard.nix" = {
       "DP-N1" = ["H21" "H22"];
@@ -279,27 +185,6 @@
       "N53" = ["H19"];
       "N55" = ["H25"];
     };
-    "services/routed-fabric/tests/vm/hostile.nix" = {
-      "D63" = ["F01" "F02" "F03" "F04" "F23" "F24" "F34"];
-      "DP-F1" = ["F05" "F06" "F07" "F08" "F09" "F11" "F17" "F18" "F19" "F25" "C01" "C02" "C03" "C04"];
-      "D77" = ["F10" "P3" "Z1" "Z2" "Z3"];
-      "DP-F4" = ["F12" "F13" "F14" "F15" "F16" "F22" "F31"];
-      "DP-F2" = ["F30"];
-      "DP-F5" = ["F32"];
-      "D75" = ["F20"];
-      "DP-F3" = ["F21"];
-      "DP-F12" = ["F26"];
-      "DP-H3" = ["F27" "F28" "F29"];
-      "DP-F11" = ["S01"];
-      "DP-F18" = ["S02"];
-      "DP-F16" = ["S03"];
-    };
-    "services/routed-fabric/tests/vm/suite.nix" = {
-      "DP-F13" = ["F40"];
-      "DP-F18" = ["F41" "F42"];
-      "DP-F10" = ["F43"];
-      "DP-F22" = ["F44" "F45"];
-    };
     "services/router/tests/vm/default.nix" = {
       "G29" = ["R01" "R02" "R03" "R04" "R17" "R19" "R20"];
       "DP-G6" = ["R05" "R06" "R07" "R08" "R10" "R11" "R12" "R14"];
@@ -312,6 +197,5 @@
 
   pendingControls = {
     "services/netif/tests/vm/hostile.nix" = ["H13"];
-    "services/routed-fabric/tests/vm/hostile.nix" = ["C01" "C02" "C03" "C04" "F04" "F27" "Z1" "Z3"];
   };
 }

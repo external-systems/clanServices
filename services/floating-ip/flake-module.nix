@@ -13,7 +13,7 @@
     node_transport = ../../lib/node-transport-interface.nix;
     kube_cluster = ../../lib/kube-cluster/kube-cluster-interface.nix;
     tailnet = ../../lib/tailnet-interface.nix;
-    fabric_origin = ../routed-fabric/fabric-origin-interface.nix;
+    fabric_origin = ../../lib/fabric-origin-interface.nix;
   };
 in {
   clan = {
@@ -47,19 +47,5 @@ in {
       } ''
         python3 ${./floating_ip/decider_test.py} ${./floating_ip} | tee $out
       '';
-  };
-
-  # DP-K22 on real machines, with the mock provider: a rollout and an
-  # outage of the cluster or the provider move nothing; an unhealthy or
-  # dead holder loses the address to a healthy candidate.
-  clanTests.floating-ip = {
-    imports = [./tests/vm/default.nix];
-    clan = {
-      modules = {
-        inherit (self.clan.modules) k3s netif edge;
-        floating-ip = module;
-      };
-      inherit exportInterfaces;
-    };
   };
 }

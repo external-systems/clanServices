@@ -236,7 +236,7 @@ in {
     import json
 
 
-    # a boot link of the VM that no instance declares (specs/routed-fabric.md
+    # a boot link of the VM that no instance declares (the old routed-fabric spec, in git,
     # residual, closed by the transaction: N51)
     UNDECLARED_AT_BOOT = "eth0"
 
@@ -685,7 +685,7 @@ in {
         verdict("H20 no redirect and no source route on any link (declared, guest port, hot-plug, veth, bridge, WireGuard)", bad == "", f"links: {' '.join(links)}; not 0: {bad}")
         # I8: router advertisements only where declared. Allowed: `ral`,
         # hot-plug links, and links that exist before systemd-sysctl runs
-        # and that nobody declares (the measured residual of specs/routed-fabric.md:
+        # and that nobody declares (the measured residual of the old routed-fabric spec, in git:
         # `default` cannot reach them and the RA keys have no glob). `all`
         # has no effect on a link for IPv6.
         taking = {}

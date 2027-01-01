@@ -39,7 +39,8 @@ in {
         inherit (self.lib) exportInterfaces;
         modules = {
           ingress = module;
-          inherit (self.clan.modules) edge headscale k3s netif site;
+          inherit (self.clan.modules) headscale k3s netif;
+          lan-network = lib.modules.importApply ../../tests/lan-network.nix {clanLib = inputs.clan-core.lib;};
         };
       };
     };
@@ -51,27 +52,11 @@ in {
     ingress-instances = suite ./tests/vm/instances.nix;
     # and CrowdSec over two entry machines, its Local API on a third
     ingress-crowdsec = suite ./tests/vm/crowdsec.nix;
-    # and with Envoy in a cluster, read from a machine outside it (D253)
-    ingress-cluster-logs = suite ./tests/vm/cluster-logs.nix;
-    # and with that cluster on the tailnet (D294)
+    # and with Envoy in a cluster on the tailnet (D253, D294)
     ingress-tailnet-logs = suite ./tests/vm/tailnet-logs.nix;
     # Step 7: TCP and UDP
     ingress-l4 = suite ./tests/vm/l4.nix;
-    # Step 8: a cluster, from a machine that is no node of it
-    ingress-entry = suite ./tests/vm/entry.nix;
-    # Domains, namespaces and routes from GitOps (D221, D222)
-    ingress-gitops = suite ./tests/vm/gitops.nix;
     # Step 10: as behind a CDN
-    ingress-mtls = suite ./tests/vm/mtls.nix;
     ingress-cdn = suite ./tests/vm/cdn.nix;
-    ingress-clusters = suite ./tests/vm/clusters.nix;
-    # beside `edge`, on the servers that are its borders (D256)
-    ingress-edge = suite ./tests/vm/edge.nix;
-    # Step 9: cert-manager in that cluster
-    ingress-certs = suite (import ./tests/vm/certs.nix {
-      certManager = inputs.org-pkgs.lib.cert-manager.manifest;
-      certManagerPins = (import (inputs.org-pkgs + "/pkgs/cert-manager/versions.nix")).images;
-      certManagerImages = pkgs: inputs.org-pkgs.packages.${pkgs.stdenv.hostPlatform.system}.${inputs.org-pkgs.lib.cert-manager.airgapPackageName};
-    });
   };
 }

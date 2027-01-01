@@ -2590,7 +2590,7 @@ in {
         schemaVersion = 2;
         entries.other.addresses = ["203.0.113.8/29"];
       };
-      "routed-fabric:mesh:leaf:b1".node_transport.schemaVersion = 1;
+      "transport:mesh:leaf:b1".node_transport.schemaVersion = 1;
     };
     clean = kube.mkFleetChecks clanLib {
       "edge:a:border:b1".edge = {
@@ -2611,9 +2611,9 @@ in {
       cleanVersions = clean.fleet-schema-versions.assertion;
       cleanOwners = clean.edge-entry-one-owner.assertion;
       # R27: an export without a version is wrong, not skipped
-      unversioned = (kube.mkFleetChecks clanLib {"routed-fabric:mesh:leaf:b1".fabric_origin.prefixes = ["192.0.2.0/24"];}).fleet-schema-versions.assertion;
+      unversioned = (kube.mkFleetChecks clanLib {"transport:mesh:leaf:b1".fabric_origin.prefixes = ["192.0.2.0/24"];}).fleet-schema-versions.assertion;
       # fabric_origin carries its version
-      originVersion = (lib.evalModules {modules = [../../../services/routed-fabric/fabric-origin-interface.nix];}).config.schemaVersion;
+      originVersion = (lib.evalModules {modules = [../../fabric-origin-interface.nix];}).config.schemaVersion;
     };
     expected = {
       versions = false;
@@ -3823,8 +3823,8 @@ in {
       clusterName = "k3s";
       members = ["alpha" "beta"];
       exports = {
-        "routed-fabric:mesh:leaf:mon".node_transport = transport 3;
-        "routed-fabric:mesh:spine:alpha".node_transport = transport 1;
+        "transport:mesh:leaf:mon".node_transport = transport 3;
+        "transport:mesh:spine:alpha".node_transport = transport 1;
         "app:apps:default:mon".host_service = {
           scrape = {
             clusters = ["k3s"];

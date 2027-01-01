@@ -15,26 +15,23 @@ Services may still be proposed upstream to `clan-community` as focused, reviewab
 - [k3s](services/k3s/README.md): k3s Kubernetes cluster
 - [rke2](services/rke2/README.md): RKE2 Kubernetes cluster
 - [netif](services/netif/README.md): inventory-owned, multi-instance host links and static routes rendered by IfState
-- [routed-fabric](services/routed-fabric/README.md): per-adjacency WireGuard + FRR
-  flat-L3 fabric with `leaf`/`spine` topology, orthogonal access
-  settings (no border: outside traffic enters by `edge`, D82), and dependency-free network facts; the native Cilium transport
 - [remote-builder](services/remote-builder/README.md): a Nix remote builder
   served over `ssh-ng`, with pinned host keys for its clients (D65)
 - [router](services/router/README.md): the edge of a LAN with one WAN: zones,
   NAT44, DHCPv4, router advertisements, a resolver per zone (`specs/gateway.md`)
 - [modes](services/modes/README.md): network modes per machine (`specs/netif.md` N24)
-- [edge](services/edge/README.md): public entry addresses spread by edge
-  ECMP over borders to the backends of a cluster (`specs/edge-ecmp.md`)
+- [edge](services/edge/README.md): public addresses on entry machines, spread
+  over the nodes of a cluster with the client's address kept
+  (`specs/tailnet-services.md` §6)
 - [floating-ip](services/floating-ip/README.md): moves a provider's
-  floating address to a healthy edge border (`specs/floating-ip.md`)
+  floating address to a healthy entry (`specs/floating-ip.md`)
 - [monitoring](services/monitoring/README.md): a metrics server and its
-  targets, fabric-wide (`specs/host-services.md`)
-- [headscale](services/headscale/README.md): self-hosted Tailscale, subnet
-  routers into guard groups and the CI tag (`specs/headscale.md`, D102, D121)
+  targets, over the tailnet (`specs/host-services.md`)
+- [headscale](services/headscale/README.md): the clan's tailnet, the one
+  network between its machines: self-hosted Tailscale, its relays, and a
+  policy made from the inventory (`specs/headscale.md`, `specs/tailnet.md`)
 - [attic](services/attic/README.md): a Nix binary cache on the tailnet only,
   for CI and the fleet (`specs/attic.md`, D122)
-- [wireguard-mesh](services/wireguard-mesh/README.md): a private network
-  between hosts at different places (`specs/wireguard-mesh.md`, D226)
 - [mdmesh](services/mdmesh/README.md): an Android device manager for tests
   and demos, behind `ingress` (`specs/mdmesh.md`, D212)
 - [host-tuning](services/host-tuning/README.md): sysctls, IRQs, governor
@@ -48,9 +45,10 @@ design of each area is one file under `specs/`; history is in
 git (git commit `07b4427` holds the old files). `documentation/` (the MkDocs site and the deck) is the
 human record; edit both together.
 
-The data plane is FRR, one WireGuard link per adjacency and native
-multi-pool Cilium on `routed-fabric` (D72). Static host networking is
-rendered by IfState 2.5.x through `netif` and reconciles without a reboot.
+The machines of a clan reach each other over its tailnet (`headscale`,
+D300). Cilium routes pods natively over it, without a tunnel of its own.
+Static host networking is rendered by IfState 2.5.x through `netif` and
+reconciles without a reboot.
 
 Breaking renames and renderer changes ship without migration shims — there are no external
 consumers or deployments. Round 13's scope remains: everything else in-cluster is a documented
@@ -91,11 +89,7 @@ clan.inventory.instances.<instance-name> = {
 };
 ```
 
-Run `clan vars generate <machine>` after changing routed-fabric
-membership. Their addresses, ASNs, and adjacency ports are
-committed public allocations, not name-derived values. Renaming a machine
-creates a new clan identity and requires new vars; no migration shim reuses
-the old machine's allocations.
+Run `clan vars generate <machine>` after adding a machine to an instance.
 
 ## Development
 

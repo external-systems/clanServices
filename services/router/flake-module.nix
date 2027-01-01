@@ -8,9 +8,10 @@
 in {
   clan = {
     modules.router = module;
-    # fabric_origin, which the router also exports, is registered by
-    # routed-fabric's flake module
-    exportInterfaces.router = ./router-interface.nix;
+    exportInterfaces = {
+      router = ./router-interface.nix;
+      fabric_origin = ../../lib/fabric-origin-interface.nix;
+    };
   };
 
   perSystem = _: {
@@ -21,7 +22,7 @@ in {
       exportInterfaces = {
         netif = ../netif/netif-interface.nix;
         router = ./router-interface.nix;
-        fabric_origin = ../routed-fabric/fabric-origin-interface.nix;
+        fabric_origin = ../../lib/fabric-origin-interface.nix;
       };
     };
   };
@@ -39,7 +40,7 @@ in {
       exportInterfaces = {
         netif = ../netif/netif-interface.nix;
         router = ./router-interface.nix;
-        fabric_origin = ../routed-fabric/fabric-origin-interface.nix;
+        fabric_origin = ../../lib/fabric-origin-interface.nix;
       };
     };
   };

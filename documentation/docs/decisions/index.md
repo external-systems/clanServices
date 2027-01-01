@@ -82,9 +82,8 @@ Rules:
 ### The direction (planned, 2026-12-15)
 
 Decided by the owner, not built. The elastic part was a proposal; for
-Hetzner Cloud native sites replaced it
-([`specs/native-sites.md`](https://github.com/external-systems/clanServices/blob/main/specs/native-sites.md)).
-Its text is in git (D161).
+Hetzner Cloud native sites replaced it, and the tailnet replaced those
+(D300). The texts are in git (D161).
 
 | Id | In plain words |
 | --- | --- |

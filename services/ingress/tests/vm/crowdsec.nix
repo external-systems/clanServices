@@ -124,12 +124,11 @@ in {
             });
           };
           home = {
-            module.name = "site";
+            module.name = "lan-network";
             module.input = "self";
             roles.host = {
               settings = {
-                kind = "lan";
-                links.node = "lan";
+                link = "lan";
               };
               machines = lib.genAttrs (["api"] ++ entries) (_: {});
             };

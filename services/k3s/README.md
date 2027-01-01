@@ -19,18 +19,31 @@ networking invariants, and delivery plan, see [SPEC.md](../../SPEC.md).
 ```nix
 {
   instances = {
-    # A one-machine fabric: routed-fabric is the only transport (D72),
-    # and the cluster takes its node addresses from it.
-    fabric = {
-      module.name = "routed-fabric";
+    # The clan's tailnet: the machines reach each other over it.
+    tailnet = {
+      module.name = "headscale";
       module.input = "self";
-      roles.spine.machines.alpha = {};
+      roles.server.machines.alpha.settings = {
+        serverUrl = "https://hs.example.org";
+        baseDomain = "tail.example.org";
+      };
+      roles.client.machines.alpha = {};
+    };
+    # The machine's own network: the cluster asks which link is its uplink.
+    wan = {
+      module.name = "netif";
+      module.input = "self";
+      roles.default.machines.alpha.settings.links.wan = {
+        interface = "eth0";
+        static.ipv4 = ["192.0.2.2/24"];
+        gateway.ipv4 = "192.0.2.1";
+      };
     };
     kube = {
       module.name = "k3s";
       module.input = "self";
       roles.server = {
-        settings.network.fabric = "fabric";
+        settings.network.tailnet = "tailnet";
         machines.alpha.settings.clusterInit = true;
       };
     };
@@ -38,9 +51,10 @@ networking invariants, and delivery plan, see [SPEC.md](../../SPEC.md).
 }
 ```
 
-A cluster always rides a fabric: its node addresses, links and MTU come
-from the fabric's `node_transport` export (SPEC.md D72, D76). One machine
-is a one-machine fabric, as above. `module.input = "self"` names the flake
+The nodes reach each other over the clan's tailnet (`specs/tailnet.md`):
+their node addresses come from it, at run time. The one machine above runs
+Headscale and the cluster; a fleet puts Headscale on a machine outside
+every cluster. `module.input = "self"` names the flake
 that holds the services; use its input name in your clan. A nix-unit test
 (`test_readmeQuickStart`) evaluates this inventory and expects no failed
 assertion (H7).
@@ -50,16 +64,11 @@ set it; joining servers and agents use `server` through their local haproxy.
 
 ## Node addressing
 
-A cluster names its transport, exactly one: `settings.network.fabric`,
-the `routed-fabric` instance (or any transport that implements the
-neutral `node_transport` schemaVersion 1, D58), or
-`settings.network.site`, a `site` instance (schemaVersion 2; pods are
-then routed natively on the site's own network, without a fabric: see
-the `site` service). Its export gives every member its node addresses. The service never
-branches on provider service names (SPEC.md D58). Every member must be in
-that instance; a member without an export is an eval error. There are no
-per-machine address options: manual addresses were removed in round 67
-(D76).
+`settings.network.tailnet` names the `headscale` instance. Every member
+must be a client of it. Headscale assigns the addresses when a machine
+joins, so no configuration holds one: a node reads its own and finds its
+peers by tag (`specs/tailnet-services.md` §3.2). There are no per-machine
+address options.
 
 ## Who reaches what
 

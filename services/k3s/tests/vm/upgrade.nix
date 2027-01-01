@@ -3,7 +3,6 @@
 {
   lib,
   inputs,
-  ...
 }:
 import ../../../../lib/kube-cluster/tests/vm/upgrade.nix {
   inherit lib inputs;

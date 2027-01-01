@@ -37,7 +37,7 @@
         fake-ingress = fakeIngressModule;
         k3s = k3sModule;
         modes = ../../modes/default.nix;
-        inherit (self.clan.modules) edge floating-ip headscale monitoring netif router routed-fabric;
+        inherit (self.clan.modules) edge floating-ip headscale monitoring netif router;
       };
       machines = machineConfigs;
       inherit inventory;

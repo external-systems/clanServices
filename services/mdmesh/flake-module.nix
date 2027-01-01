@@ -12,7 +12,7 @@ in {
     nix-unit.tests.mdmesh = import ./tests/eval-tests.nix {
       inherit module lib;
       inherit (self.lib) exportInterfaces;
-      inherit (self.clan.modules) ingress netif site;
+      inherit (self.clan.modules) ingress netif;
       clanLib = inputs.clan-core.lib;
     };
   };
@@ -24,7 +24,8 @@ in {
       inherit (self.lib) exportInterfaces;
       modules = {
         mdmesh = module;
-        inherit (self.clan.modules) ingress netif site;
+        inherit (self.clan.modules) ingress netif;
+        lan-network = lib.modules.importApply ../../tests/lan-network.nix {clanLib = inputs.clan-core.lib;};
       };
     };
   };
