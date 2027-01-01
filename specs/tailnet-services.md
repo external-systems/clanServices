@@ -149,8 +149,11 @@ The shape is the one that ran on servers.
   cluster takes part because it is one. Today's role `backend` goes.
 - **An entry serves one cluster** (Q16). It accepts only the addresses in that
   cluster's public pools, each as a single address.
-- **The flow keeper** (Q10): FRR decides who is a next hop; the keeper copies that
-  list into one resilient nexthop group and edits it in place. Shown: 0 of 40
+- **The flow keeper** (Q10, D298): FRR decides who is a next hop; the keeper gives
+  each address 256 slots in one resilient nexthop group and edits them in place.
+  Which node a slot names comes from the nodes' tailnet addresses alone, and every
+  entry hashes with the same seed, so a move of the address leaves a connection on
+  its node. Shown: 0 of 40
   long connections of healthy workers lost on a join, against 18.
   - Python, in `services/edge`, beside the tests it needs.
   - It listens to route events; it does not poll.

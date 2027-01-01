@@ -404,6 +404,15 @@ Evidence: `specs/evidence/2026-12-01/` (`run-g.md`, `run-h.md`,
 - With `fib_multipath_hash_policy = 1` an ICMP error is hashed on its
   outer addresses and protocol: every error for one destination takes
   one path. Policy 0 hashes an error on the inner addresses (H6).
+- No command places a bucket of a resilient nexthop group: the kernel has
+  `get` and `list` only. A member is replaced in place, and its buckets
+  stay with it (6.18, D298).
+- A route shows all members of its nexthop group. Above about 100 of them
+  it fits no message, and a dump of the routes ends early with no error.
+  `net.ipv4.nexthop_compat_mode = 0` shows the group's number only.
+- `net.ipv4.fib_multipath_hash_seed` counts for IPv6 too. Policy 1 takes
+  a hash that the network card or receive steering made before; policy 3
+  never does.
 - A UDP socket bound to every address answers from the address the
   route picks, not from the address it was asked on (H1b).
 - `notrack` in an own table at priority raw works beside Cilium's

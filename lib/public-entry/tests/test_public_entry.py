@@ -118,6 +118,29 @@ class PublicEntry(unittest.TestCase):
         self.assertNotIn("@", both)
         self.assertIn("router bgp 4220000001\n metric 10\n", both)
 
+    def test_a_drain_marks_only_what_the_machine_sends(self):
+        sent = "route-map TO-ENTRY permit 10\n match as-path OWN\nexit\n"
+        own = "route-map OWN permit 10\n match ip address prefix-list PUBLIC4\nexit\n"
+        template = "route-map FROM-ENTRY permit 10\nexit\n" + sent + own + "router bgp 1\n bgp router-id @ROUTER_ID@\n@ENTRIES@\nexit\n"
+        plain, drained = (program.frr_config(template, NODE, "100.64.0.1", [E1], "unset", drained) for drained in (False, True))
+        self.assertNotIn("graceful-shutdown", plain)
+        # the same lines as in the running configuration, or a reload undoes it
+        marked = plain.replace("TO-ENTRY permit 10\n", "TO-ENTRY permit 10\n set community graceful-shutdown additive\n")
+        self.assertEqual(drained, marked.replace("OWN permit 10\n", "OWN permit 10\n set local-preference 0\n"))
+
+    def test_a_drain_outlives_a_reload(self):
+        with tempfile.TemporaryDirectory() as place:
+            settings = {"vtysh": "vtysh", "drained": f"{place}/drained", "frrConfig": f"{place}/frr.conf"}
+            pathlib.Path(settings["frrConfig"]).write_text("route-map TO-ENTRY permit 10\nexit\n")
+            with unittest.mock.patch.object(program.subprocess, "run") as run:
+                run.return_value.returncode = 0
+                self.assertTrue(program.drain(settings))
+            said = run.call_args.args[0][2::2]
+            self.assertEqual(said[1:3], ["route-map TO-ENTRY permit 10", program.DRAIN["TO-ENTRY"]])
+            self.assertIn("clear bgp ipv6 unicast * soft out", said)
+            self.assertNotIn("clear bgp ipv6 unicast ::1 soft in", said)
+            self.assertTrue(pathlib.Path(settings["drained"]).exists())
+
     def test_the_nodes_are_told_at_once(self):
         """After the metric, in the same call, FRR is made to send it."""
         with unittest.mock.patch.object(program.subprocess, "run") as run:

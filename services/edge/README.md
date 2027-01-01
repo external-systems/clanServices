@@ -17,6 +17,47 @@ Contract: `specs/edge-ecmp.md`, clauses DP-F23 to DP-F29 and DP-S6 of
 A border that is a kube node holds both roles. Its own pods join its
 ECMP set over a self link.
 
+## On the tailnet: `entry`
+
+For a cluster with `network.tailnet`. The machine takes the cluster's
+public addresses and spreads each connection over the nodes with a ready
+pod, over the tailnet (`specs/tailnet-services.md` §6). It may be a node
+itself, and a cluster may have several; `floating-ip` moves the addresses
+between them.
+
+A Service takes public traffic with four things:
+
+```yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  labels: {clan.lol/pool: public} # a pool with `public = true`
+spec:
+  type: LoadBalancer
+  loadBalancerClass: io.cilium/bgp-control-plane
+  externalTrafficPolicy: Local
+  loadBalancerSourceRanges: ["0.0.0.0/0", "::/0"] # who may ask
+  selector: {app: web} # pods with the label clan.lol/outside=allow
+  ports: [{port: 443}]
+```
+
+**Without `loadBalancerSourceRanges` only the cluster's own pods get in:**
+the cluster fills it with their ranges, and a client outside times
+out. Name fewer ranges to open a Service to some networks only.
+
+### Long connections
+
+A connection belongs to one node, and every entry of the cluster knows the
+same one: a move of the addresses leaves it where it is (D298). What still
+breaks:
+
+- connections to a node that goes;
+- some older ones after a node came back: its share moves to it when that
+  share is idle for 20 seconds, and the entry that carries the traffic may
+  wait longer than the others. An address that moves in that time can take
+  those connections to another node.
+
 ## Without a fabric: a site
 
 A backend is a `routed-fabric` member or a node of a `site`

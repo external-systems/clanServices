@@ -1,5 +1,6 @@
 # `floating-ip` moves the public addresses of a cluster on the tailnet
 # (specs/tailnet-services.md §6): `alpha` and `beta` are nodes and entries,
+# `gamma` is a node only, so a move leaves nodes that keep their connections,
 # `client` is also the provider, with its API, its routes and its rule to
 # take an address from its holder only.
 {
@@ -8,12 +9,12 @@
 }: let
   base = import ./tailnet-entry-base.nix {
     inherit lib distro;
-    workers = ["beta"];
+    workers = ["beta" "gamma"];
     entries = ["alpha" "beta"];
   };
   inherit (base) vip4 vip6;
   port = 8090;
-  # by the order of the names: alpha, beta, client, head
+  # by the order of the names: alpha, beta, client, gamma, head
   servers = {
     "101" = "192.168.1.1";
     "102" = "192.168.1.2";
@@ -159,6 +160,30 @@ in {
           alpha.succeed(f"systemctl start {UNIT}")
           settled("beta", ["alpha", "beta"], 60)
 
+      def hold():
+          """40 long connections, 20 per family, made while every entry has
+          dealt its slots out: a slot in use waits for its connection."""
+          client.execute("systemctl stop holding; pkill -f cgi-bin/stream; true")
+          client.succeed("sleep 30")
+          client.succeed("systemd-run --unit=holding --collect hold-all; sleep 6")
+          found = held()
+          print(f"held: { {pod: sum(1 for p, _ in found.values() if p == pod) for pod in {p for p, _ in found.values()}} }")
+          assert len(found) == 40, found
+          return found
+
+      def kept(what, before, gone=None):
+          """Every connection runs that is not on `gone`, the pod of the node
+          that went (a node that restarts gets a pod with a new name)."""
+          lost = broken()
+          assert gone is None or gone in {pod for pod, _ in before.values()}, f"no connection on {gone}"
+          there = {n for n, (pod, _) in before.items() if pod != gone}
+          print(f"FINDING {what}: {len(lost & there)} of {len(there)} long connections to other nodes lost, {len(lost - there)} of {len(before) - len(there)} to the node that went")
+          families = {n: "IPv6" if int(n) % 2 == 0 else "IPv4" for n in lost & there}
+          if lost & there:
+              problems.append((what, families))
+
+      problems = []
+
       def outage(failed):
           """From the first failed request to the last one, in seconds."""
           return round(failed[-1][0] - failed[0][0] + 2, 1) if failed else 0
@@ -209,10 +234,23 @@ in {
           assert len(moves()) == before, moves()
           answered("after the reapply")
 
+      with subtest("the addresses move between two entries that live (D298)"):
+          if first == "beta":
+              beta.succeed(f"systemctl stop {UNIT}")
+              settled_alpha = time.monotonic()
+              while set(dict(moves()).values()) != {"alpha"}:
+                  assert time.monotonic() - settled_alpha < 90, moves()
+                  time.sleep(1)
+              beta.succeed(f"systemctl start {UNIT}")
+              settled("alpha", both, 60)
+          before = hold()
+          to_beta()
+          client.succeed("sleep 5")
+          kept("a move between two entries", before)
+
       with subtest("a planned shutdown moves the addresses first"):
-          if first != "beta":
-              to_beta()
           answered("beta holds")
+          before_shutdown, gone = hold(), pods(alpha)["beta"][0]
           before = len(moves())
           start_asking()
           client.succeed("sleep 5")
@@ -225,6 +263,7 @@ in {
           if outage(failed) > 5:
               report(["alpha"])
           assert outage(failed) <= 5, failed
+          kept("a planned shutdown", before_shutdown, gone)
           answered("alpha holds")
 
       with subtest("the machine is back and takes nothing"):
@@ -240,6 +279,7 @@ in {
       with subtest("the holder dies: the other takes the addresses by itself"):
           to_beta()
           answered("beta holds again")
+          before_crash, gone = hold(), pods(alpha)["beta"][0]
           start_asking()
           client.succeed("sleep 5")
           beta.crash()
@@ -250,7 +290,11 @@ in {
           if outage(failed) > 45:
               report(["alpha"])
           assert outage(failed) <= 45, failed
+          # a sender that waited through the outage tries again late
+          client.succeed("sleep 40")
+          kept("the holder dies", before_crash, gone)
           answered("alpha holds after the crash")
+      assert not problems, problems
       print("TAILNET_FLOATING_IP_OK")
     '';
 }
