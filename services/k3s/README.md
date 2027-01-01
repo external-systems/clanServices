@@ -175,6 +175,32 @@ most 1024 addresses per family, and its public pools together at most
 1024 too (eval error otherwise; the default fabric blocks are a /24 and
 a /120, DP-F5).
 
+### Services for the people of the tailnet
+
+`privatePool.enable = true` (D302). Every user of the tailnet then reaches a
+Service with this label, and nobody else does:
+
+```yaml
+metadata:
+  labels:
+    clan.lol/pool: private
+spec:
+  type: LoadBalancer
+  loadBalancerClass: io.cilium/bgp-control-plane
+```
+
+- Its pods, or their namespace, need `clan.lol/outside: tailnet`. That value
+  lets in the tailnet's addresses only, also behind a public Service. `allow`
+  lets in everybody the Service lets in. The pod's own label wins.
+- Without `loadBalancerSourceRanges` the Service answers the whole tailnet.
+  A narrower range inside it is fine, a wider one is refused.
+- The pod sees the device's own address. Login is the app's job.
+- The address is `10.<128+id>.…` and `fd12:<id>::…`. Cluster ids above 63 set
+  `privatePool.ipv4Block`.
+- A Linux client needs `tailscale set --accept-routes`.
+- One replica: the address follows the pod. Two on different nodes: another
+  node takes the address when one is gone.
+
 The ClusterMesh API Service is type LoadBalancer with source ranges: the members of every cluster on the same fabric and
 their pod CIDRs. The mesh checks read `kvstoremesh-dbg status` in every
 `clustermesh-apiserver` replica and `cilium clustermesh status` (DP-K8).

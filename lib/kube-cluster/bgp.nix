@@ -99,6 +99,32 @@ in rec {
     owner = null;
   };
 
+  # The pool of the tailnet's people (D302). It rides no BGP session: each
+  # node announces its addresses to the tailnet (./private-routes.py).
+  # Cluster ids 1 to 63 have a /16 above the ids' pod and Service ranges.
+  privatePoolName = "private";
+  privatePoolMaxId = 63;
+  mkPrivatePool = {
+    ciliumId,
+    settings,
+  }: {
+    name = privatePoolName;
+    blocks = [
+      (
+        if settings.privatePool.ipv4Block != null
+        then settings.privatePool.ipv4Block
+        # an id without a range of its own is an eval error (assertions.nix)
+        else "10.${toString (128 + lib.min ciliumId privatePoolMaxId)}.0.0/16"
+      )
+      (
+        if settings.privatePool.ipv6Block != null
+        then settings.privatePool.ipv6Block
+        else "fd12:${toString ciliumId}::/112"
+      )
+    ];
+    delivery = "tailnet";
+  };
+
   # One configuration for every node of the cluster, whatever its name: a
   # node outside the inventory gets its session too. Each node's own FRR
   # (lib/public-entry) takes the public addresses and nothing else.

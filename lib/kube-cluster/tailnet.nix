@@ -88,8 +88,13 @@ in {
     resolvedCidrs,
     # the groups of people that reach the API (D301)
     people ? [],
+    # D302: the private pool's blocks; null: none
+    privateBlocks ? null,
+    # the people who reach it
+    privateSources ? ["autogroup:member"],
   }: let
     nodes = lib.attrValues tags;
+    private = lib.optionals (privateBlocks != null) privateBlocks;
     pods = [resolvedCidrs.podCIDRv4 resolvedCidrs.podCIDRv6];
     tcp = map (port: "tcp:${toString port}");
   in {
@@ -143,8 +148,15 @@ in {
           dst = pods;
           ip = ["*"];
         }
-      ];
-    routes = lib.genAttrs pods (_: nodes);
+      ]
+      # D302: every person's device, and no tagged machine: a node and a pod
+      # reach a Service inside their own node
+      ++ lib.optional (private != [] && privateSources != []) {
+        src = privateSources;
+        dst = private;
+        ip = ["*"];
+      };
+    routes = lib.genAttrs (pods ++ private) (_: nodes);
   };
 
   guardTable = mkGuardTable;
@@ -171,23 +183,29 @@ in {
     people ? [],
     nodeName,
     dataDir,
+    # D302: the private pool's blocks; null: none
+    privateBlocks ? null,
   }: let
+    # Two writers of the announced routes: each reads and writes under the
+    # lock.
+    hasPrivate = privateBlocks != null;
+    routesLock = "/run/lock/${name}-routes";
     # The node's pod blocks become its subnet routes: Kubernetes gives the
     # blocks, tailscaled carries them, Headscale's policy approves them.
     # Other routes the machine announces stay. The blocks are kept on disk:
     # a node that boots while the API is down is reachable at once.
     podRoutes = pkgs.writeShellApplication {
       name = "${name}-pod-routes";
-      runtimeInputs = [pkgs.kubectl pkgs.jq pkgs.coreutils config.services.tailscale.package];
+      runtimeInputs = [pkgs.kubectl pkgs.jq pkgs.coreutils config.services.tailscale.package] ++ lib.optional hasPrivate pkgs.util-linux;
       text = ''
         kept=/var/lib/${name}-pod-routes/blocks.json
         announce() {
-          local routes
+          local routes${lib.optionalString hasPrivate "\n          exec 9>${routesLock}\n          flock -w 30 9"}
           # the routes that are no pod block of this cluster, and the blocks
           routes=$(tailscale debug prefs | jq -r --argjson blocks "$1" --argjson old "$2" \
             '((.AdvertiseRoutes // []) - $old + $blocks) | unique | join(",")')
           tailscale set --advertise-routes="$routes" --accept-routes --snat-subnet-routes=false
-          echo "announced: $routes"
+          echo "announced: $routes"${lib.optionalString hasPrivate "\n          exec 9>&-"}
         }
         old='[]'
         if [ -s "$kept" ]; then
@@ -300,6 +318,31 @@ in {
           StateDirectory = "${name}-pod-routes";
           Restart = "on-failure";
           RestartSec = 5;
+        };
+      };
+      # D302: the private Services with a pod on this node. A server also
+      # announces the whole pool, so a packet for an address nobody serves
+      # ends here and never leaves a client by its own uplink.
+      "${name}-private-routes" = lib.mkIf hasPrivate {
+        description = "Announce the private Services of this node on the tailnet";
+        wantedBy = ["multi-user.target"];
+        after = ["tailscaled.service" "tailscaled-set.service" "${name}-pod-routes.service" runtimeUnit];
+        # a reboot moves the pods away first, and this unit follows them
+        before = ["${name}-drain.service"];
+        # as the pod routes above
+        partOf = ["tailscaled.service" "tailscaled-set.service"];
+        path = [pkgs.kubectl config.services.tailscale.package config.systemd.package];
+        environment = {
+          KUBECONFIG = "${dataDir}/agent/kubelet.kubeconfig";
+          LOCK = routesLock;
+          BLOCKS = lib.concatStringsSep "," privateBlocks;
+          WHOLE_POOL = lib.optionalString isServer "1";
+        };
+        serviceConfig = {
+          ExecStart = "${pkgs.writers.writePython3 "private-routes" {flakeIgnore = ["E501"];} (builtins.readFile ./private-routes.py)} \"${nodeName}\"";
+          Restart = "always";
+          RestartSec = 2;
+          TimeoutStopSec = 20;
         };
       };
       # a load makes the table anew, with empty sets. At boot there is no

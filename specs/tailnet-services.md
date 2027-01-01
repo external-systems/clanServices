@@ -170,6 +170,52 @@ The shape is the one that ran on servers.
   tunnel, on the servers measured. More workers add up. A pod on the entry has no
   such limit.
 
+## 6a. Private Services (D302)
+
+`privatePool.enable = true` gives the cluster LoadBalancer addresses for the
+people of the tailnet.
+
+- **Blocks:** `10.<128+id>.0.0/16` and `fd12:<id>::/112`, for cluster ids 1 to
+  63. A higher id sets `privatePool.ipv4Block`. No private block may meet a
+  range of any other cluster of the clan (fleet check).
+- **Who announces:** each node whose pod of the Service is ready announces that
+  address (`/32` and `/128`), `lib/kube-cluster/private-routes.py`. Headscale
+  sends every client to one of them, and to another when it is gone. The servers
+  announce the whole pool, so a packet for an unused address ends at the cluster.
+- **Why not one route for the pool:** the machine that gets the packet needs the
+  pod. Forwarding to another node would replace the sender with the node (DP-K2),
+  and the pod gate takes a node for a friend. Direct server return does not work
+  on a tailnet: a client takes an address only from the machine its route names.
+- **A reboot:** the node withdraws its addresses as its pods leave, before the
+  runtime stops. After a boot it announces nothing until a pod is ready. While
+  the API is away nothing changes.
+- **Measured** (`k3s-tailnet-private`, two runs, five new requests a second,
+  both families). The pod sees the device's own address in every case.
+
+  | What happens | The address is away |
+  |---|---|
+  | The pod moves to another node | at most 1 request of 62 failed |
+  | Two pods, the announcing node is shut down | 0 to 1.3 s |
+  | Two pods, the announcing node dies without a word | 11 to 17 s, until Headscale gives the address to the other node |
+  | One pod, tailscaled restarts on its node | 33 s on a worker, 39 s on a server |
+
+  The last is mostly Cilium compiling for the new link: a restart of tailscaled
+  makes a new `tailscale0`, and a Service address answers once Cilium's programs
+  are on it. The routes are back after about 4 s. A restart with a second pod on
+  another node is not measured. With one pod, the loss of its node lasts until
+  Kubernetes starts another.
+- **Who may come:** every group of the headscale server's `people` (D301) by name,
+  every port. So who leaves the groups loses the pool, also with a device that is
+  still registered. Without `people`: `autogroup:member`. Tagged machines get
+  nothing.
+- **A start of tailscaled** empties the announced routes (D303). The unit goes
+  again after it, as the one of the pod routes does. Both write one list: each
+  reads and writes it under one lock.
+- **Three locks on a Service:** the policy, its source ranges (the tailnet's by
+  default) and the pod's label `clan.lol/outside`, `tailnet` or `allow`.
+- **Size:** each Service in use is one route per family in every client's map.
+  Hundreds are measured nowhere here.
+
 ## 7. Two clusters
 
 - Pod ranges are unique in the clan, so pods of two clusters reach each other

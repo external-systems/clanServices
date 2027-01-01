@@ -551,6 +551,18 @@
         != [])
       members;
     publicBlocks = lib.concatMap (pool: dp.effectivePools.${pool}.blocks) publicBgpPools;
+    # D302: everybody on the tailnet. With `people` (D301) that is each of
+    # its groups by name: who leaves them loses the pool, and their devices
+    # may still be registered
+    privateSources =
+      if peopleOf == {}
+      then ["autogroup:member"]
+      else map (group: "group:${group}") (lib.attrNames (lib.filterAttrs (_: users: users != []) peopleOf));
+    # null or the blocks of the pool `private`
+    privateBlocks =
+      if dp.privatePool == null
+      then null
+      else dp.privatePool.blocks;
     bgpBundle =
       if onTailnet
       then
@@ -577,7 +589,7 @@
 
     resolvedPools = kube.render.resolvePools {
       inherit settings;
-      extraPools = {${dp.fabricPool.name} = dp.fabricPool;};
+      extraPools = dp.derivedPools;
     };
 
     # The cluster's transport view (D58): the first member's facts; the
@@ -677,7 +689,7 @@
       } = kube.tailnet.export {
         tags = tailnetTags;
         isServer = (roles.server.machines or {}) ? ${machine.name};
-        inherit kubeapiPort beaconPort resolvedCidrs;
+        inherit kubeapiPort beaconPort resolvedCidrs privateBlocks privateSources;
         inherit (settings.network) people;
         supervisorPort =
           if distro.supervisor
@@ -1204,6 +1216,10 @@
         # reach a pod as the cluster's own do; their machines do not
         adminSources = adminSources ++ siteRemote.pods;
         hostEndpoints = builtins.filter (endpoint: endpoint.address != null) hostServices.endpoints;
+        tailnetRanges =
+          if privateBlocks == null
+          then null
+          else lib.attrValues kube.tailnet.ranges;
       };
 
       # The kubenix bootstrap bundle (D26 layer 2, D40). Evaluated only
@@ -1228,6 +1244,7 @@
         k8sServicePort = haproxyKubeapiPort;
         bgp = bgpBundle;
         mesh = meshResolved;
+        privateRoutes = privateBlocks != null;
         inherit guardPolicies;
         inherit (ciliumLib) staticPolicyPath;
         # specs/topolvm.md §4.2: TopoLVM's objects, Nix-owned like
@@ -1340,6 +1357,13 @@
         in {
           inherit defaults;
           allowed = lib.unique (defaults ++ members ++ leafSources ++ fabricOrigins ++ meshResolved.sourceRanges ++ settings.serviceSources.allowed);
+          private =
+            if privateBlocks == null
+            then null
+            else {
+              pool = dp.privatePool.name;
+              ranges = lib.attrValues kube.tailnet.ranges;
+            };
         };
         # DP-K21: a requested address lies in the pool the Service names
         admissionPools =
@@ -1911,6 +1935,10 @@
             ]
             ++ [
               {
+                assertion = onTailnet || !settings.privatePool.enable;
+                message = "${name}/${instanceName}: privatePool needs network.tailnet: its addresses are routes of the tailnet (D302)";
+              }
+              {
                 assertion = onTailnet || settings.network.people == [];
                 message = "${name}/${instanceName}: network.people needs network.tailnet: people come over the tailnet";
               }
@@ -2302,13 +2330,15 @@
                 content = let
                   inside = lib.unique (transportInterfaces ++ ["lo" "cilium*" "lxc*"] ++ config.clan.networkFacts.fabricInside);
                   names = lib.concatMapStringsSep ", " (name: ''"${name}"'') inside;
+                  # D302: an outside host never routes into the private pool
+                  ofPrivate = v6: builtins.filter (cidr: lib.hasInfix ":" cidr == v6) (lib.optionals (privateBlocks != null) privateBlocks);
                   set = cidrs: "{ ${lib.concatStringsSep ", " (lib.filter (cidr: cidr != null) cidrs)} }";
                 in ''
                   chain ingress {
                     type filter hook prerouting priority raw; policy accept;
                     iifname { ${names} } accept
-                    ip daddr ${set [resolvedCidrs.podCIDRv4 resolvedCidrs.serviceCIDRv4]} counter drop comment "outside to the cluster's pods and Services"
-                    ip6 daddr ${set [resolvedCidrs.podCIDRv6 resolvedCidrs.serviceCIDRv6]} counter drop comment "outside to the cluster's pods and Services"
+                    ip daddr ${set ([resolvedCidrs.podCIDRv4 resolvedCidrs.serviceCIDRv4] ++ ofPrivate false)} counter drop comment "outside to the cluster's pods and Services"
+                    ip6 daddr ${set ([resolvedCidrs.podCIDRv6 resolvedCidrs.serviceCIDRv6] ++ ofPrivate true)} counter drop comment "outside to the cluster's pods and Services"
                   }
                 '';
               };
@@ -2483,7 +2513,7 @@
         # Its addresses, API servers and guard, found at run time
         (lib.mkIf (modeActive && onTailnet) (
           kube.tailnet.mkNode {
-            inherit config pkgs instanceName isServer podSources dataDir;
+            inherit config pkgs instanceName isServer podSources dataDir privateBlocks;
             nodeName = nodeNameInShell;
             distroName = name;
             runtimeUnit =
