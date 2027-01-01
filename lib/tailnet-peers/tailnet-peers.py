@@ -4,12 +4,13 @@ file, and a command run when they change (specs/tailnet-services.md §3.2).
     tailnet-peers <config.json>
 
 The config: {"socket": path, "state": dir, "runtime": dir, "resync":
-seconds, "retry": seconds, "queries": {name: {"tags": [tag], "run":
-command or null, "required": bool, "details": bool}}}. The service is ready
+seconds, "retry": seconds, "queries": {name: {"tags": [tag], "users": [user],
+"run": command or null, "required": bool, "details": bool}}}. The service is ready
 when every required query is settled.
 
 It asks this machine's tailscaled, never the network. Tags come from
-Headscale; a name is the peer's own choice, so it decides nothing. For
+Headscale, and so does the user who owns a machine without a tag; a name
+is the peer's own choice, so it decides nothing. For
 each query it writes <runtime>/<name>.json:
 
     {"self": {"ipv4": ..., "ipv6": ...},
@@ -22,6 +23,7 @@ offline stays in: who is reachable is for BFD and health checks to say.
 
 The last answer is also kept in <state>. It stands while tailscaled does
 not run, and when no peer is left: an empty answer never replaces peers.
+With `users` it does: a person who is gone must not stay let in.
 The command gets the path of the file. It runs when the file changes and
 once after a start, and again every `retry` seconds until it succeeds.
 """
@@ -74,27 +76,36 @@ def machine(node, details):
     return found
 
 
-def answer(status, tags, details=False):
+def owned(peer, users, profiles):
+    """Whether the peer is a device of one of these users. A machine with a
+    tag belongs to nobody."""
+    if peer.get("Tags"):
+        return False
+    return (profiles.get(str(peer.get("UserID"))) or {}).get("LoginName") in users
+
+
+def answer(status, tags, details=False, users=()):
     """The file of one query, or None while tailscaled knows nothing."""
     if status.get("BackendState") != "Running" or not status.get("Self"):
         return None
     own = machine(status["Self"], details)
     if not own["ipv4"] and not own["ipv6"]:
         return None
+    profiles = status.get("User") or {}
     peers = [
         machine(peer, details)
         for peer in (status.get("Peer") or {}).values()
-        if set(tags) & set(peer.get("Tags") or [])
+        if set(tags) & set(peer.get("Tags") or []) or owned(peer, users, profiles)
     ]
     peers = [peer for peer in peers if peer["ipv4"] or peer["ipv6"]]
     return {"self": own, "peers": sorted(peers, key=lambda p: (p["ipv6"] or "", p["ipv4"] or ""))}
 
 
-def merge(new, old):
-    """What to write: the last peers stand when none is left."""
+def merge(new, old, keep=True):
+    """What to write: the last peers stand when none is left (`keep`)."""
     if new is None:
         return old
-    if old and old["peers"] and not new["peers"]:
+    if keep and old and old["peers"] and not new["peers"]:
         return {"self": new["self"], "peers": old["peers"]}
     return new
 
@@ -127,6 +138,7 @@ def notify(text):
 class Query:
     def __init__(self, name, spec, config):
         self.name, self.tags, self.run = name, spec["tags"], spec["run"]
+        self.users = spec.get("users", [])
         self.file = os.path.join(config["runtime"], name + ".json")
         self.saved = os.path.join(config["state"], name + ".json")
         self.retry = config["retry"]
@@ -137,8 +149,8 @@ class Query:
         self.due = 0.0
 
     def update(self, status):
-        new = answer(status, self.tags, self.details) if status else None
-        value = merge(new, self.value)
+        new = answer(status, self.tags, self.details, self.users) if status else None
+        value = merge(new, self.value, keep=not self.users)
         if new is not None and value["peers"] != new["peers"]:
             log(f"{self.name}: no peer carries {' '.join(self.tags)}; the last {len(value['peers'])} stand")
         if value is None or value == self.written:

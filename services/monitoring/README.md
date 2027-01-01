@@ -115,6 +115,42 @@ tailnet), and with a watched cluster **Kubernetes**, **Cilium** and
 Grafana: save a copy there. Grafana's plugins come from Nix: it installs
 none by itself; add one with `services.grafana.declarativePlugins`. `grafana.dashboards = false` leaves them out.
 
+## Grafana by name
+
+Over the tailnet, with a certificate browsers know, and no login to type:
+
+```nix
+roles.server.machines.mon.settings.grafana.https = {
+  hostname = "grafana.tail.infra.example.org";
+  roles = { super-admin = "Admin"; developer = "Viewer"; };   # groups of `people`
+};
+# the name, on the headscale server
+names.grafana = ["mon"];
+# on `mon`
+security.acme = { acceptTerms = true; defaults.email = "admin@example.org"; };
+```
+
+- **Who you are** is the owner of your device: nginx asks the machine's own
+  tailscaled (`services.nginx.tailscaleAuth`) and tells Grafana. The role
+  comes from the person's group. A person without a role and every tagged
+  machine get 403.
+- **Where it answers:** port 443 of the machine's tailnet addresses. nginx
+  listens on the declared addresses only, and no port opens on the public
+  link; the certificate needs none, it comes by DNS-01. Another web server
+  may have 443 on the other addresses. Port 3000 is closed.
+- **Nobody fakes the header:** Grafana listens on a socket only nginx and
+  root may open, so a user of the machine cannot send it either.
+- **Token:** `clan vars generate mon` asks for what the DNS provider reads,
+  for Cloudflare `CLOUDFLARE_DNS_API_TOKEN=...`, a token that edits the DNS
+  of that one zone.
+- **When nginx or the helper fails**, Grafana's own `admin` login is left,
+  for who is root on the machine:
+  `ssh -N -L 3000:/run/grafana/grafana.sock root@mon`, then
+  <http://localhost:3000>.
+
+A `Viewer` reads every dashboard and the logs. An `Editor` also makes alert
+contact points, and with them the server sends requests where the editor says.
+
 ## What is open
 
 Everything is closed until a row names it.
@@ -220,6 +256,8 @@ Without one the alerts show in Alertmanager and go nowhere. More rules:
 
 - Grafana's admin password and secret key: clan vars of the instance
   (`monitoring-<instance>-grafana`).
+- With `grafana.https`: the DNS provider's token
+  (`monitoring-<instance>-acme-dns`), asked for once.
 - Tier B, per watched cluster: the client certificate, its key and the
   cluster's server CA (`monitoring-<instance>-kube-<cluster>`, from the
   cluster's `kube-pki-<cluster>`). Valid 365 days. Renew with

@@ -851,4 +851,136 @@ in {
       }).hs.config);
     expected = true;
   };
+
+  # D301: with `people` nobody reaches everything but who may, a tagged
+  # client reaches the machines, and the services' own rows stay. Without
+  # it the policy is the one it was (test_policyCiTagReachesCacheOnly).
+  test_people = let
+    people = {
+      super-admin = {
+        users = ["ann"];
+        reach = ["*"];
+      };
+      developer = {
+        users = ["dan"];
+        reach = ["machines:22" "tag:web:443"];
+      };
+      later = {};
+    };
+    with' = server: client:
+      (fleetWith machines {
+        tailnet = {
+          inherit (instances.tailnet) module;
+          roles = {
+            server.machines.hs.settings = lib.recursiveUpdate (removeAttrs instances.tailnet.roles.server.machines.hs.settings ["users"] // {inherit people;}) server;
+            client.machines = {
+              hs.settings.tags = ["tag:cache"];
+              laptop.settings = client;
+            };
+          };
+        };
+      }).hs.config;
+    laptop =
+      (fleetWith machines {
+        tailnet = {
+          inherit (instances.tailnet) module;
+          roles = {
+            server.machines.hs.settings = server // {inherit people;};
+            client.machines.laptop.settings.user = "ann";
+          };
+        };
+      }).laptop.config;
+    config = with' {} {user = "ann";};
+    p = builtins.fromJSON config.environment.etc."headscale/tailnet-policy.json".text;
+    refused = text: server: client: lib.any (lib.hasInfix text) (failed (with' server client));
+  in {
+    expr = {
+      inherit (p) acls groups tagOwners;
+      served = p ? tests;
+      users = lib.hasInfix "for user in tailnet dan ann; do" config.systemd.services.headscale-tailnet-users.script;
+      checked = lib.any (check: lib.getName check == "headscale-tailnet-people") config.system.checks;
+      unchecked = lib.any (check: lib.getName check == "headscale-tailnet-people") (cfg "hs").system.checks;
+      key = lib.mapAttrs (_: g: g.share) (lib.filterAttrs (n: _: lib.hasPrefix "headscale-" n) laptop.clan.core.vars.generators);
+      clean = lib.filter (lib.hasPrefix "headscale/") (failed config);
+      lonely = refused "reaches nothing: laptop" {} {};
+      nobody = refused "names nobody of `people`: eve" {} {user = "eve";};
+      users' = refused "the users home reach nothing" {users = ["home"];} {user = "ann";};
+      policy = refused "set one of them" {policy = {};} {user = "ann";};
+      owner = refused "no person" {people.later.users = ["tailnet"];} {user = "ann";};
+    };
+    expected = {
+      acls = [
+        {
+          action = "accept";
+          src = ["group:developer"];
+          dst = ["tag:cache:22" "tag:web:443"];
+        }
+        {
+          action = "accept";
+          src = ["group:super-admin"];
+          dst = ["*:*"];
+        }
+        {
+          action = "accept";
+          src = ["tag:cache"];
+          dst = ["tag:cache:*"];
+        }
+        {
+          action = "accept";
+          src = ["tag:ci"];
+          dst = ["tag:cache:8080"];
+        }
+      ];
+      groups = {
+        "group:developer" = ["dan@"];
+        "group:later" = [];
+        "group:super-admin" = ["ann@"];
+      };
+      tagOwners = {
+        "tag:cache" = ["tailnet@"];
+        "tag:ci" = ["tailnet@"];
+        "tag:web" = ["tailnet@"];
+      };
+      served = false;
+      users = true;
+      checked = true;
+      unchecked = false;
+      key.headscale-tailnet-machine-authkey = false;
+      clean = [];
+      lonely = true;
+      nobody = true;
+      users' = true;
+      policy = true;
+      owner = true;
+    };
+  };
+
+  # D301: names found at run time take the fixed records with them, for
+  # Headscale has one place for records
+  test_names = let
+    with' = names: (variant {tailnet.roles.server.machines.hs.settings = {inherit names;};}).hs.config;
+    config = with' {api = ["hs"];};
+    refused = text: names: lib.any (lib.hasInfix text) (failed (with' names));
+  in {
+    expr = {
+      dns = lib.getAttrs ["extra_records_path"] config.services.headscale.settings.dns;
+      fixed = lib.elem (config.services.headscale.settings.dns.extra_records or null) [null []];
+      without = lib.elem (hsSettings.dns.extra_records_path or null) [null ""];
+      unit = config.systemd.services ? headscale-tailnet-names;
+      unitWithout = (cfg "hs").systemd.services ? headscale-tailnet-names;
+      clean = lib.filter (lib.hasPrefix "headscale/") (failed config);
+      untagged = refused "no client with a tag" {api = ["laptop"];};
+      own = refused "a machine's own name" {laptop = ["hs"];};
+    };
+    expected = {
+      dns.extra_records_path = "/var/lib/headscale/tailnet-records.json";
+      fixed = true;
+      without = true;
+      unit = true;
+      unitWithout = false;
+      clean = [];
+      untagged = true;
+      own = true;
+    };
+  };
 }

@@ -45,7 +45,7 @@ in {
     constraints.roles.server.maxMachines = 1;
     exports = {
       inputs = ["ingress" "netif" "node_transport" "private_network" "tailnet"];
-      out = ["networking" "peer" "ingress_backend" "private_network"];
+      out = ["networking" "peer" "ingress_backend" "private_network" "tailnet"];
     };
   };
 
@@ -176,10 +176,46 @@ in {
           ];
           description = "MagicDNS records beside the nodes (a fabric-only service's address).";
         };
+        names = mkOption {
+          type = types.attrsOf (types.nonEmptyListOf types.str);
+          default = {};
+          example = {kube-prod = ["node-0" "node-1" "node-2"];};
+          description = "Names in `baseDomain` that stand for one of some machines, found at run time: `<name>.<baseDomain>` has the addresses of the first machine of the list that is connected to Headscale, and keeps them while that one is. The machines are tagged clients of the instance.";
+        };
         users = mkOption {
           type = types.listOf (types.strMatching "[a-z][a-z0-9-]*");
           default = [];
           description = "Headscale users beside the instance's own (named like the instance), e.g. `home` for another clan's clients.";
+        };
+        people = mkOption {
+          type = types.attrsOf (types.submodule {
+            options = {
+              users = mkOption {
+                type = types.listOf (types.strMatching "[a-z][a-z0-9-]*");
+                default = [];
+                example = ["ann"];
+                description = "Headscale users, made when they are missing. A person's devices join with a key of their user (`headscale auth keys create <user>`).";
+              };
+              reach = mkOption {
+                type = types.listOf (types.strMatching "\\*|(machines|tag:[a-z0-9-]+):([0-9]+|\\*)");
+                default = [];
+                example = ["machines:22"];
+                description = "What the group's devices reach: `*` is everything, the other people's devices too; `machines:<port>` every tagged machine of the instance; `tag:<name>:<port>` the machines with that tag. A service adds what it offers a group by its own setting (`network.people` of `k3s` and `rke2`).";
+              };
+            };
+          });
+          default = {};
+          example = {
+            super-admin = {
+              users = ["ann"];
+              reach = ["*"];
+            };
+            developer = {
+              users = ["dan"];
+              reach = ["machines:22"];
+            };
+          };
+          description = "People in groups (`group:<name>` in the policy). Once set, the generated policy has no rule by which the instance's own users reach everything: a device reaches what its owner's groups name. A tagged machine never reaches a person's device by the instance's own rules. While the system builds, Headscale's own checker proves that a person without `*` reaches nobody else's device.";
         };
         derp = {
           enable = mkOption {
@@ -283,17 +319,21 @@ in {
       otherEntries = lib.optionals viaIngress entry.others;
       inherit (entry) proxies;
     in {
-      exports = mkExports (lib.optionalAttrs viaIngress {
-        ingress_backend = {
-          opensPorts = true;
-          endpoints."headscale-${instanceName}" = {
-            hostnames = [(hostOf settings.serverUrl)];
-            port = settings.tls.backendPort;
-            healthPath = "/health";
-            inherit (wanted) instance tag network;
+      exports = mkExports (lib.optionalAttrs (settings.people != {}) {
+          # for the services whose own gate admits a group
+          tailnet.people = lib.mapAttrs (_: group: group.users) settings.people;
+        }
+        // lib.optionalAttrs viaIngress {
+          ingress_backend = {
+            opensPorts = true;
+            endpoints."headscale-${instanceName}" = {
+              hostnames = [(hostOf settings.serverUrl)];
+              port = settings.tls.backendPort;
+              healthPath = "/health";
+              inherit (wanted) instance tag network;
+            };
           };
-        };
-      });
+        });
       nixosModule = {
         config,
         lib,
@@ -302,6 +342,21 @@ in {
       }: let
         host = hostOf settings.serverUrl;
         users = lib.unique ([instanceName] ++ settings.users);
+        withPeople = settings.people != {};
+        people = lib.unique (lib.concatMap (group: group.users) (lib.attrValues settings.people));
+        # who reaches everything, by any of their groups
+        superUsers = lib.unique (lib.concatMap (group: lib.optionals (lib.elem "*" group.reach) group.users) (lib.attrValues settings.people));
+        # the tags of the inventory's machines
+        machineTags = lib.unique (lib.concatLists (lib.attrValues taggedClients));
+        reachOf = group:
+          if lib.elem "*" group.reach
+          then ["*:*"]
+          else
+            lib.unique (lib.concatMap (to:
+                if lib.hasPrefix "machines:" to
+                then map (tag: tag + lib.removePrefix "machines" to) machineTags
+                else [to])
+              group.reach);
         clients = lib.attrValues (roles.client.machines or {});
         routes = lib.unique (lib.concatMap (m: m.settings.advertiseRoutes or []) clients);
         # the tags of the instance's clients; a restricted tag (CI's
@@ -324,22 +379,40 @@ in {
         restricted =
           lib.optionalAttrs settings.ci.enable {${settings.ci.tag}.reach = settings.ci.reach;}
           // settings.restrictedTags;
-        tags = lib.unique (clientTags ++ lib.concatLists (lib.mapAttrsToList (t: r: [t] ++ reachTags r.reach) restricted));
+        tags = lib.unique (clientTags
+          ++ lib.concatLists (lib.mapAttrsToList (t: r: [t] ++ reachTags r.reach) restricted)
+          ++ lib.concatMap (group: reachTags (lib.filter (lib.hasPrefix "tag:") group.reach)) (lib.attrValues settings.people));
         policy =
           if settings.policy != null
           then settings.policy
           else
             {
               acls =
-                [
-                  {
-                    # every node but CI's: users by name, tagged clients
-                    # by tag (a tagged node belongs to no user)
-                    action = "accept";
-                    src = map (u: "${u}@") users ++ clientTags;
-                    dst = ["*:*"];
-                  }
-                ]
+                (
+                  if withPeople
+                  then
+                    # D301: a person by their groups, a tagged client to
+                    # the machines only
+                    lib.mapAttrsToList (name: group: {
+                      action = "accept";
+                      src = ["group:${name}"];
+                      dst = reachOf group;
+                    }) (lib.filterAttrs (_: group: group.users != [] && reachOf group != []) settings.people)
+                    ++ lib.optional (clientTags != []) {
+                      action = "accept";
+                      src = clientTags;
+                      dst = map (tag: "${tag}:*") machineTags;
+                    }
+                  else [
+                    {
+                      # every node but CI's: users by name, tagged clients
+                      # by tag (a tagged node belongs to no user)
+                      action = "accept";
+                      src = map (u: "${u}@") users ++ clientTags;
+                      dst = ["*:*"];
+                    }
+                  ]
+                )
                 ++ lib.mapAttrsToList (t: r: {
                   action = "accept";
                   src = [t];
@@ -354,6 +427,9 @@ in {
                 }
               ];
             }
+            // lib.optionalAttrs withPeople {
+              groups = lib.mapAttrs' (name: group: lib.nameValuePair "group:${name}" (map (user: "${user}@") group.users)) settings.people;
+            }
             // lib.optionalAttrs (grants != []) {inherit grants;}
             // lib.optionalAttrs (tags != [] || exportedTags != []) {
               tagOwners = lib.genAttrs tags (_: ["${instanceName}@"]) // lib.genAttrs exportedTags (_: []);
@@ -367,6 +443,59 @@ in {
         taggedClients = lib.filterAttrs (_: own: own != []) (lib.mapAttrs (name: m: lib.unique ((m.settings.tags or []) ++ askedTagsOf exports name)) (roles.client.machines or {}));
         # in the store: `headscale check policy` runs while the system builds
         policyFile = pkgs.writeText "headscale-${instanceName}-policy.json" (builtins.toJSON policy);
+        clientSettings = lib.mapAttrs (_: m: m.settings) (roles.client.machines or {});
+        owners = lib.unique (lib.filter (user: user != null) (map (own: own.user or null) (lib.attrValues clientSettings)));
+        lonely = lib.attrNames (lib.filterAttrs (name: own: !(taggedClients ? ${name}) && (own.user or null) == null) clientSettings);
+        # The promises about people, run by Headscale's own checker while
+        # the system builds. They are no part of the served policy: there a
+        # user without a device yet would fail them.
+        peopleTests = let
+          devices = users: map (user: "${user}@:22") users;
+          machines = port: map (tag: "${tag}:${port}") machineTags;
+        in
+          map (user:
+            if lib.elem user superUsers
+            then {
+              src = "${user}@";
+              accept = devices people ++ machines "22" ++ machines "443";
+            }
+            else let
+              groups = lib.filter (group: lib.elem user group.users) (lib.attrValues settings.people);
+            in {
+              src = "${user}@";
+              accept = map (lib.replaceStrings [":*"] [":22"]) (lib.concatMap reachOf groups);
+              deny = devices (lib.remove user people);
+            })
+          people
+          ++ map (tag: {
+            src = tag;
+            deny = devices people;
+          }) (lib.unique (machineTags ++ lib.attrNames restricted));
+        peopleCheck =
+          pkgs.runCommand "headscale-${instanceName}-people" {
+            nativeBuildInputs = [config.services.headscale.package];
+            policy = builtins.toJSON (policy // {tests = lib.filter (test: (test.accept or []) ++ (test.deny or []) != []) peopleTests;});
+            passAsFile = ["policy"];
+          } ''
+            headscale check policy "$policyPath" | tee $out
+          '';
+        # <name>.<baseDomain>: one machine of a list, found at run time
+        recordsFile = "${stateDir}/${instanceName}-records.json";
+        firstRecords = pkgs.writeText "headscale-${instanceName}-records.json" (builtins.toJSON settings.extraRecords);
+        namesConfig = pkgs.writeText "headscale-${instanceName}-names.json" (builtins.toJSON {
+          inherit headscale;
+          file = recordsFile;
+          records = settings.extraRecords;
+          interval = 10;
+          names =
+            lib.mapAttrs' (name: machines:
+              lib.nameValuePair "${name}.${settings.baseDomain}" (map (machine: {
+                  name = machine;
+                  tags = taggedClients.${machine} or [];
+                })
+                machines))
+            settings.names;
+        });
         viaNginx = settings.tls.mode == "nginx";
         behindProxy = viaNginx || viaIngress;
         # On another machine than its entry, STUN needs a name of its own
@@ -540,6 +669,39 @@ in {
             message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"files\" needs tls.certFile and tls.keyFile";
           }
           {
+            assertion = !withPeople || settings.policy == null;
+            message = "headscale/${instanceName}: `policy` replaces the whole policy, `people` is a part of the generated one: set one of them";
+          }
+          {
+            assertion = lib.all (name: builtins.match "[a-z][a-z0-9-]*" name != null) (lib.attrNames (settings.people // settings.names));
+            message = "headscale/${instanceName}: a group of `people` and a name of `names` is small letters, digits and dashes";
+          }
+          {
+            assertion = !withPeople || lib.subtractLists people settings.users == [];
+            message = "headscale/${instanceName}: with `people` the users ${lib.concatStringsSep ", " (lib.subtractLists people settings.users)} reach nothing: put them in a group";
+          }
+          {
+            assertion = !(lib.elem instanceName people);
+            message = "headscale/${instanceName}: '${instanceName}' is the user that owns the tags, no person: give people users of their own";
+          }
+          {
+            # it would be a device of the instance's user, which is in no group
+            assertion = !withPeople || lonely == [];
+            message = "headscale/${instanceName}: with `people` a machine without a tag and without `user` reaches nothing: ${lib.concatStringsSep ", " lonely}";
+          }
+          {
+            assertion = !withPeople || lib.subtractLists people owners == [];
+            message = "headscale/${instanceName}: `user` of a client names nobody of `people`: ${lib.concatStringsSep ", " (lib.subtractLists people owners)}";
+          }
+          {
+            assertion = lib.all (machine: taggedClients ? ${machine}) (lib.concatLists (lib.attrValues settings.names));
+            message = "headscale/${instanceName}: `names` lists a machine that is no client with a tag: a name is only believed with a tag";
+          }
+          {
+            assertion = lib.intersectLists (lib.attrNames settings.names) (lib.attrNames (roles.client.machines or {})) == [];
+            message = "headscale/${instanceName}: a name of `names` is a machine's own name";
+          }
+          {
             assertion = !viaNginx || settings.port == 443;
             message = "headscale/${instanceName}: machine '${machine.name}': tls.mode = \"nginx\" serves on 443; leave `port` at 443 (Headscale itself listens on tls.backendPort)";
           }
@@ -602,13 +764,19 @@ in {
                 mode = "file";
                 path = "${policyFile}";
               };
-              dns = {
-                magic_dns = true;
-                base_domain = settings.baseDomain;
-                override_local_dns = settings.overrideLocalDns;
-                nameservers.global = settings.nameservers;
-                extra_records = settings.extraRecords;
-              };
+              dns =
+                {
+                  magic_dns = true;
+                  base_domain = settings.baseDomain;
+                  override_local_dns = settings.overrideLocalDns;
+                  nameservers.global = settings.nameservers;
+                }
+                # Headscale takes the one or the other
+                // (
+                  if settings.names == {}
+                  then {extra_records = settings.extraRecords;}
+                  else {extra_records_path = recordsFile;}
+                );
               node.ephemeral.inactivity_timeout = settings.ephemeralTimeout;
               derp = {
                 server = {
@@ -683,7 +851,47 @@ in {
         # Headscale writes its private key at the first start and does not
         # sync it: a power cut soon after leaves an empty file, and a
         # server that refuses to start.
-        systemd.services.headscale.serviceConfig.ExecStartPost = ["${lib.getExe' pkgs.coreutils "sync"} -f /var/lib/headscale"];
+        systemd.services.headscale.serviceConfig = {
+          ExecStartPost = ["${lib.getExe' pkgs.coreutils "sync"} -f /var/lib/headscale"];
+          # without the file it does not start
+          ExecStartPre = lib.mkIf (settings.names != {}) [
+            (pkgs.writeShellScript "headscale-${instanceName}-records" ''
+              [ -s ${recordsFile} ] || cp --no-preserve=mode ${firstRecords} ${recordsFile}
+            '')
+          ];
+        };
+        system = {
+          checks = lib.mkIf withPeople [peopleCheck];
+          # Headscale's own check before a switch reads every file the
+          # configuration names, and runs before anything new is started:
+          # the file must be there. These checks run in the order of names.
+          preSwitchChecks.clan-headscale-records = lib.mkIf (settings.names != {}) ''
+            if [ -d ${stateDir} ] && [ ! -s ${recordsFile} ]; then
+              ${lib.getExe' pkgs.coreutils "install"} -m 0644 -o headscale -g headscale ${firstRecords} ${recordsFile}
+            fi
+          '';
+        };
+
+        systemd.services."headscale-${instanceName}-names" = lib.mkIf (settings.names != {}) {
+          description = "Names of the ${instanceName} tailnet that stand for one of some machines";
+          wantedBy = ["multi-user.target"];
+          after = ["headscale.service"];
+          serviceConfig = {
+            ExecStart = "${lib.getExe pkgs.python3} -I ${./names.py} ${namesConfig}";
+            User = "headscale";
+            Group = "headscale";
+            Restart = "always";
+            RestartSec = "5s";
+            CapabilityBoundingSet = "";
+            NoNewPrivileges = true;
+            PrivateDevices = true;
+            PrivateTmp = true;
+            ProtectHome = true;
+            ProtectSystem = "strict";
+            ReadWritePaths = [stateDir];
+            RestrictAddressFamilies = ["AF_UNIX"];
+          };
+        };
 
         systemd.services."headscale-${instanceName}-users" = {
           description = "Headscale users of the ${instanceName} instance";
@@ -698,7 +906,7 @@ in {
             Group = "headscale";
           };
           script = ''
-            for user in ${lib.escapeShellArgs users}; do
+            for user in ${lib.escapeShellArgs (lib.unique (users ++ people))}; do
               if ! ${headscale} users list -o json | jq -e --arg u "$user" 'any(.[]?; .name == $u)' >/dev/null; then
                 ${headscale} users create "$user"
               fi
@@ -1073,6 +1281,12 @@ in {
           example = ["tag:cache"];
           description = "Tags the node carries. Headscale takes a node's tags from its pre-auth key only (it refuses `--advertise-tags` with a key): on the instance's server the key it makes carries them; elsewhere make the key with `--tags`. A tagged node belongs to no user; the generated policy lets the tags of the instance's clients reach every node.";
         };
+        user = mkOption {
+          type = types.nullOr (types.strMatching "[a-z][a-z0-9-]*");
+          default = null;
+          example = "ann";
+          description = "The person whose device this machine is, one of the server's `people`. Its key is that user's, and it reaches what their groups reach. Never beside a tag.";
+        };
         acceptRoutes = mkOption {
           type = types.bool;
           default = false;
@@ -1203,7 +1417,7 @@ in {
         selfKey = settings.authKeyFile == null && onServer;
         tags = lib.unique (settings.tags ++ askedTagsOf exports machine.name);
         keyVar =
-          if tags != []
+          if tags != [] || settings.user != null
           then "headscale-${instanceName}-machine-authkey"
           else "headscale-${instanceName}-authkey";
         selfKeyFile = "/run/headscale-${instanceName}/self-authkey";
@@ -1246,13 +1460,19 @@ in {
             assertion = settings.forwardTo == [] || router;
             message = "headscale/${instanceName}: client '${machine.name}' sets forwardTo without advertiseRoutes (D102)";
           }
+          {
+            assertion = settings.user == null || tags == [];
+            message = "headscale/${instanceName}: client '${machine.name}' has `user` and a tag (${lib.concatStringsSep ", " tags}): a tagged machine belongs to no person";
+          }
         ];
 
         clan.core.vars.generators.${keyVar} = lib.mkIf (settings.authKeyFile == null && !onServer && !settings.elastic) {
-          share = tags == [];
+          share = tags == [] && settings.user == null;
           prompts.authkey = {
             description =
-              if tags == []
+              if settings.user != null
+              then "Key of ${machine.name}, used once (on the server: headscale auth keys create ${settings.user} --expiry 1h)"
+              else if tags == []
               then "Reusable pre-auth key of the ${instanceName} user (headscale auth keys create ${instanceName} --reusable)"
               else "Key of ${machine.name}, used once (on the server: headscale-${instanceName}-key ${machine.name})";
             type = "hidden";
@@ -1319,6 +1539,8 @@ in {
                 lib.escapeShellArg (
                   if tags != []
                   then lib.concatStringsSep "," tags
+                  else if settings.user != null
+                  then settings.user
                   else instanceName
                 )
               } --expiry 1h > ${selfKeyFile}.tmp

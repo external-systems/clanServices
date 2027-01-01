@@ -10,7 +10,7 @@ Clan vars own the secrets a cluster needs to exist and be reached — nothing
 else:
 
 - cluster CAs and join tokens
-- admin kubeconfigs
+- admin kubeconfigs, and one for each name in `developers`
 - ClusterMesh CA and certificates
 - the Hubble CA (one per mesh group) and each cluster's Hubble
   certificates

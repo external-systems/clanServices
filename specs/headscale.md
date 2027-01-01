@@ -43,6 +43,8 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `nameservers` | Cloudflare's four | Resolvers handed to clients (when `overrideLocalDns`) |
 | `overrideLocalDns` | `true` | `false`: split DNS, only `baseDomain` goes to MagicDNS (D123) |
 | `extraRecords` | `[]` | MagicDNS records `{ name, type (A, AAAA), value }`, e.g. Grafana's fabric address |
+| `names.<name>` | `{}` | Machines a name stands for, one at a time, found at run time (§13) |
+| `people.<group>.users`, `.reach` | `{}` | People in groups and what their devices reach (§13) |
 | `users` | `[]` | Headscale users beside the instance's own (`<instance>`), e.g. `home` for another clan's clients |
 | `derp.enable` | `null` (while the instance has no `relay`) | Headscale's own DERP relay and STUN |
 | `derp.stunPort` | `3478` | STUN port (UDP) |
@@ -64,6 +66,7 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `loginServer` | `null` (the instance's server's `serverUrl`) | URL to log in to; required in a client-only instance |
 | `authKeyFile` | `null` (the instance's shared clan var; with tags, the machine's own; on the server, a key it makes itself) | A file holding the pre-auth key |
 | `tags` | `[]` | Tags the node carries (`tag:cache` on the attic server); they come from its pre-auth key (§4). Tags the clan's services export come on top (§5) |
+| `user` | `null` | The person whose device this is, one of the server's `people`; never beside a tag (§13) |
 | `mtu` | `1360` | MTU of `tailscale0`, the same on every machine of a clan; 1280 to 1420 |
 | `advertiseRoutes` | `[]` | Prefixes this machine routes into (a subnet router) |
 | `forwardTo` | `[]` | Guard groups the routed traffic may enter (§5) |
@@ -171,7 +174,7 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
   (`useRoutingFeatures = "server"`), and Tailscale masquerades what it
   forwards (its default `--snat-subnet-routes`), so replies come back to
   the router without a route on the far side.
-- The generated policy (D121):
+- The generated policy (D121), without `people` (with it: §13):
   - the instance's users (`<user>@`) and the tags of the instance's
     clients reach every node (admins only join: the keys are the gate). The rule
     names them and never `*`, so a CI node is not in it; a tagged node
@@ -213,7 +216,8 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 ## 6. DNS
 
 - MagicDNS on: clients resolve `<machine>.<baseDomain>` and the
-  `extraRecords` through Tailscale's resolver.
+  `extraRecords` through Tailscale's resolver. `names` (§13) are records
+  too, kept in a file Headscale reads again when it changes.
 - `baseDomain` must not be the server's host or a parent of it
   (Headscale refuses to start otherwise): an evaluation error here.
 
@@ -456,3 +460,57 @@ suite boots a deploy over the tailnet.
   answers 5xx in Headscale's place counts as no answer (D296): `derper`
   itself takes it as a no, so a small program on loopback asks for it.
 - Not on the server's machine: that machine is the one it stands in for.
+
+## 13. People and names (D301)
+
+Status: `proven` by the VM suite `tailnet-people`.
+
+People are Headscale users in groups, never tags: a tagged machine belongs
+to nobody, and a key belongs to a user or to tags.
+
+```nix
+people = {
+  super-admin = { users = ["ann"]; reach = ["*"]; };
+  developer = { users = ["dan"]; reach = ["machines:22" "tag:watch-server:443"]; };
+};
+```
+
+| `reach` | Means |
+| --- | --- |
+| `*` | Everything, the other people's devices too |
+| `machines:<port>` | Every tagged machine of the instance |
+| `tag:<name>:<port>` | The machines with that tag |
+
+- With `people` the rule that lets the instance's users reach everything is
+  gone. A client's own tags (`tags`) reach the tagged machines, no longer a
+  person's device. Exported tags, CI and restricted tags are as before.
+- Without `people` the policy is the same, byte for byte.
+- So a client without a tag must say whose it is (`user`), or evaluation
+  fails: it would reach nothing.
+- A service adds what it offers a group: `network.people` of a cluster
+  (`specs/kube.md` §11.1). The server exports the groups and their users
+  (`tailnet.people`), so the service's own gate and the policy come from one
+  setting.
+- **The promises are tested while the system builds**, by Headscale's own
+  checker (`headscale check policy` with `tests`): a person without `*`
+  reaches nobody else's device, a tagged machine no person's device, a
+  person with `*` all of them. A policy that breaks one does not build. The
+  tests are no part of the served policy: there a user without a device
+  would fail them.
+- A person's own devices reach each other only as far as the groups say;
+  Tailscale shows them to each other in any case.
+
+**Names.** `names.<name> = [machines]` is `<name>.<baseDomain>` with the
+addresses of one machine: the first of the list that is connected to
+Headscale, and then the same one while it stays connected. One, because
+MagicDNS answers with a single address of a name and Headscale keeps the
+records in no order. A program beside Headscale looks every 10 s; with no
+machine connected, and while Headscale starts, the last address stays.
+
+- A machine counts only with a tag of the inventory: a device may call
+  itself what it likes.
+- A device that calls itself like one of the `names` may take the name from
+  it. Use a name only where the other side proves itself: TLS, or an SSH host
+  key.
+- It follows the machine, not the service on it: an API server that is down
+  on a machine that runs keeps the name.

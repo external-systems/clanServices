@@ -201,6 +201,43 @@ in {
           default = true;
           description = "Give Grafana this service's dashboards: an overview, the servers, the network and, with a watched cluster, Kubernetes, Cilium and etcd. They cannot be changed in Grafana: save a copy.";
         };
+        grafana.https = {
+          hostname = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            example = "grafana.tail.infra.example.org";
+            description = "Serve Grafana at https://<hostname>, on port 443 of this machine's tailnet addresses, and nowhere else: port 3000 closes. Who opens it is signed in by the owner of their device (`roles`). The name is `<name>.<baseDomain>` of the tailnet (`names` of the headscale server). On tailscale0, port 443 of this machine is then Grafana's, whatever else serves 443 on its other links. Null: port 3000, with Grafana's own login.";
+          };
+          roles = mkOption {
+            type = types.attrsOf (types.enum ["Viewer" "Editor" "Admin"]);
+            default = {};
+            example = {
+              super-admin = "Admin";
+              developer = "Viewer";
+            };
+            description = "Groups of the headscale server's `people` and their role in Grafana. Who is in several has the highest. Everybody else, and every tagged machine, gets 403. The group must also reach port 443 of this machine (`reach`).";
+          };
+          certFile = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "The certificate chain (PEM), with `keyFile`. Null: a certificate from NixOS's ACME client by DNS-01, for a name of the tailnet answers nobody outside (the consumer sets `security.acme.acceptTerms` and `defaults.email`).";
+          };
+          keyFile = mkOption {
+            type = types.nullOr types.str;
+            default = null;
+            description = "The private key (PEM) of `certFile`.";
+          };
+          dnsProvider = mkOption {
+            type = types.str;
+            default = "cloudflare";
+            description = "ACME: the provider of the public zone, by lego's name. What it reads (for Cloudflare `CLOUDFLARE_DNS_API_TOKEN=...`, a token that may edit the DNS of that one zone) is asked for by `clan vars generate`.";
+          };
+          dnsResolver = mkOption {
+            type = types.str;
+            default = "1.1.1.1:53";
+            description = "ACME: who is asked whether the record is there. Not this machine's own resolver: MagicDNS answers for the tailnet's domain and knows no public record in it.";
+          };
+        };
         logs = {
           enable = mkOption {
             type = types.bool;
@@ -446,6 +483,33 @@ in {
           '';
         };
         secrets = "monitoring-${instanceName}-grafana";
+        # D301: Grafana's page by name, nginx on a port no other front has.
+        # Grafana believes the name in a header, so it listens on a socket
+        # that nginx alone may open: on loopback any user of this machine
+        # could send that header.
+        inherit (settings.grafana) https;
+        withHttps = settings.grafana.enable && https.hostname != null;
+        httpsPort = 3443;
+        # what a machine of the tailnet dials, and who listens for it
+        grafanaPort =
+          if withHttps
+          then {
+            asked = 443;
+            served = httpsPort;
+          }
+          else {
+            asked = 3000;
+            served = 3000;
+          };
+        withAcme = withHttps && https.certFile == null;
+        grafanaSocket = "/run/grafana/grafana.sock";
+        # the groups of the tailnet's own server, and the users of ours
+        knownPeople = lib.foldl' (found: value: found // (value.tailnet.people or {})) {} (lib.attrValues (clanLib.selectExports (scope: scope.serviceName == "headscale") exports));
+        # the last one written wins: the highest role
+        roleOf = lib.foldl' (found: role:
+          found
+          // lib.genAttrs (lib.concatMap (group: knownPeople.${group} or []) (lib.attrNames (lib.filterAttrs (_: given: given == role) https.roles))) (_: role)) {} ["Viewer" "Editor" "Admin"];
+        dnsSecret = "monitoring-${instanceName}-acme-dns";
         # R13: the cluster label of everything one cluster pushes
         relabel = cluster:
           pkgs.writeText "monitoring-push-${cluster}-relabel.json" (builtins.toJSON [
@@ -640,6 +704,26 @@ in {
                 message = "monitoring/${instanceName}: `logs.enable` needs `tailnetAddress`: the senders find the server on the tailnet";
               }
               {
+                assertion = https.hostname == null || (onTailnet && settings.grafana.enable);
+                message = "monitoring/${instanceName}: `grafana.https` needs Grafana and `tailnetAddress`: the page is for the tailnet";
+              }
+              {
+                assertion = !withHttps || (https.roles != {} && lib.all (group: knownPeople ? ${group}) (lib.attrNames https.roles));
+                message = "monitoring/${instanceName}: `grafana.https.roles` names the groups of `people` (headscale) that may open Grafana, at least one; unknown: ${lib.concatStringsSep ", " (lib.filter (group: !(knownPeople ? ${group})) (lib.attrNames https.roles))}";
+              }
+              {
+                assertion = !(roleOf ? admin);
+                message = "monitoring/${instanceName}: a person is called 'admin', as Grafana's own account: they would be signed in as it";
+              }
+              {
+                assertion = (https.certFile == null) == (https.keyFile == null);
+                message = "monitoring/${instanceName}: set grafana.https.certFile and grafana.https.keyFile together";
+              }
+              {
+                assertion = !withAcme || (config.security.acme.acceptTerms && config.security.acme.defaults.email != null);
+                message = "monitoring/${instanceName}: grafana.https gets its certificate by ACME: set security.acme.acceptTerms = true and security.acme.defaults.email on this machine";
+              }
+              {
                 assertion = settings.alertmanager.webhook.url == null || settings.alertmanager.webhook.urlFile == null;
                 message = "monitoring/${instanceName}: set alertmanager.webhook.url or alertmanager.webhook.urlFile, not both";
               }
@@ -698,8 +782,8 @@ in {
                 content = ''
                   chain prerouting {
                     type nat hook prerouting priority dstnat; policy accept;
-                    iifname "${tailnetLink}" fib daddr type local tcp dport 3000 dnat ip to ${own.ipv4}
-                    iifname "${tailnetLink}" fib daddr type local tcp dport 3000 dnat ip6 to ${own.ipv6}
+                    iifname "${tailnetLink}" fib daddr type local tcp dport ${toString grafanaPort.asked} dnat ip to ${own.ipv4}:${toString grafanaPort.served}
+                    iifname "${tailnetLink}" fib daddr type local tcp dport ${toString grafanaPort.asked} dnat ip6 to [${own.ipv6}]:${toString grafanaPort.served}
                   }
                 '';
               };
@@ -719,8 +803,8 @@ in {
                 cluster.sources)
               pushClusters
               ++ lib.optional settings.grafana.enable ''
-                iifname "${tailnetLink}" ip daddr ${own.ipv4} tcp dport 3000 accept
-                iifname "${tailnetLink}" ip6 daddr ${own.ipv6} tcp dport 3000 accept
+                iifname "${tailnetLink}" ip daddr ${own.ipv4} tcp dport ${toString grafanaPort.served} accept
+                iifname "${tailnetLink}" ip6 daddr ${own.ipv6} tcp dport ${toString grafanaPort.served} accept
               ''
             );
           })
@@ -744,6 +828,16 @@ in {
                     openssl rand -base64 24 | tr -d '\n' > "$out"/admin-password
                     openssl rand -hex 32 | tr -d '\n' > "$out"/secret-key
                   '';
+                };
+              }
+              // lib.optionalAttrs withAcme {
+                ${dnsSecret} = {
+                  prompts.environment = {
+                    description = "monitoring ${instanceName}: what the DNS provider '${https.dnsProvider}' reads for the certificate of ${https.hostname}, one NAME=value per line. A token for the one zone only";
+                    type = "multiline-hidden";
+                  };
+                  files.environment = {};
+                  script = ''cp "$prompts/environment" "$out/environment"'';
                 };
               }
               // lib.optionalAttrs settings.kubeMetrics (lib.listToAttrs (map (cluster:
@@ -836,9 +930,26 @@ in {
               declarativePlugins = [pkgs.grafanaPlugins.prometheus] ++ lib.optional withLogs pkgs.grafanaPlugins.loki;
               settings = {
                 # IPv6: a socket proxy on the fabric loopback (below)
-                server = {
-                  http_addr = own.ipv4;
-                  http_port = 3000;
+                server =
+                  if withHttps
+                  then {
+                    protocol = "socket";
+                    socket = grafanaSocket;
+                    socket_mode = "0660";
+                    domain = https.hostname;
+                    root_url = "https://${https.hostname}/";
+                  }
+                  else {
+                    http_addr = own.ipv4;
+                    http_port = 3000;
+                  };
+                # nginx says who it is, by the owner of the device
+                "auth.proxy" = lib.mkIf withHttps {
+                  enabled = true;
+                  header_name = "X-Webauth-User";
+                  header_property = "username";
+                  auto_sign_up = true;
+                  headers = "Name:X-Webauth-Name Role:X-Webauth-Role";
                 };
                 security = {
                   admin_password = "$__file{${config.clan.core.vars.generators.${secrets}.files.admin-password.path}}";
@@ -874,47 +985,117 @@ in {
               };
             };
 
+            # nginx may open Grafana's socket
+            users.users = lib.mkIf withHttps {${config.services.nginx.user}.extraGroups = ["grafana"];};
+
+            security.acme.certs = lib.mkIf withAcme {
+              ${https.hostname} = {
+                inherit (https) dnsProvider dnsResolver;
+                environmentFile = config.clan.core.vars.generators.${dnsSecret}.files.environment.path;
+                inherit (config.services.nginx) group;
+                reloadServices = ["nginx.service"];
+              };
+            };
+
             # R13: the push front. nginx knows the cluster by the pod's
             # source address and passes `POST /api/v1/write` only; every
             # other method and path is refused, and so is a source of no
             # watched cluster.
-            services.nginx = lib.mkIf (pushClusters != []) {
-              enable = true;
-              appendHttpConfig = ''
-                geo $monitoring_push {
-                  default "";
-                ${lib.concatMapStrings (cluster: lib.concatMapStrings (cidr: "  ${cidr} 127.0.0.1:${toString cluster.port};\n") cluster.sources) pushClusters}}
-                limit_req_zone $monitoring_push zone=monitoring_push:1m rate=${toString settings.push.rate}r/s;
-              '';
-              virtualHosts.monitoring-push = {
-                listen =
-                  [
-                    {
-                      addr = own.ipv4;
-                      inherit (settings.push) port;
-                    }
-                  ]
-                  ++ lib.optional ((own.ipv6 or null) != null) {
-                    addr = "[${own.ipv6}]";
-                    inherit (settings.push) port;
+            services.nginx = lib.mkMerge [
+              (lib.mkIf withHttps {
+                enable = true;
+                virtualHosts."monitoring-${instanceName}-grafana" = {
+                  serverName = https.hostname;
+                  onlySSL = true;
+                  listen = map (addr: {
+                    inherit addr;
+                    port = httpsPort;
+                    ssl = true;
+                  }) [own.ipv4 "[${own.ipv6}]"];
+                  useACMEHost = lib.mkIf withAcme https.hostname;
+                  sslCertificate = lib.mkIf (!withAcme) https.certFile;
+                  sslCertificateKey = lib.mkIf (!withAcme) https.keyFile;
+                  locations = {
+                    # The helper compares it with what it cuts from the name
+                    # of the device, and Headscale ends that with a dot.
+                    # Not `tailscaleAuth.expectedTailnet`: NixOS sends that
+                    # to the page, and the helper never sees it.
+                    "/auth".extraConfig = ''
+                      proxy_set_header Expected-Tailnet "${lib.concatStringsSep "." (lib.tail (lib.splitString "." https.hostname))}.";
+                    '';
+                    "/" = {
+                      # known only once the helper has answered
+                      proxyPass = "http://$monitoring_grafana_to";
+                      proxyWebsockets = true;
+                      recommendedProxySettings = true;
+                      extraConfig = ''
+                        proxy_set_header X-Webauth-Role $monitoring_grafana_role;
+                      '';
+                    };
                   };
-                locations = {
-                  "= /api/v1/write".extraConfig = ''
-                    if ($monitoring_push = "") {
-                      return 403;
-                    }
-                    limit_except POST {
-                      deny all;
-                    }
-                    client_max_body_size ${settings.push.maxBodySize};
-                    limit_req zone=monitoring_push burst=${toString (4 * settings.push.rate)} nodelay;
-                    proxy_http_version 1.1;
-                    proxy_pass http://$monitoring_push;
-                  '';
-                  "/".return = "403";
                 };
-              };
-            };
+                tailscaleAuth = {
+                  enable = true;
+                  virtualHosts = ["monitoring-${instanceName}-grafana"];
+                };
+                appendHttpConfig = ''
+                  map $auth_user $monitoring_grafana_role {
+                    default "";
+                  ${lib.concatStrings (lib.mapAttrsToList (user: role: "  ${user} ${role};\n") roleOf)}}
+                  map $monitoring_grafana_role $monitoring_grafana_to {
+                    default monitoring_grafana;
+                    "" monitoring_grafana_nobody;
+                  }
+                  upstream monitoring_grafana {
+                    server unix:${grafanaSocket};
+                  }
+                  upstream monitoring_grafana_nobody {
+                    server unix:/run/nginx/monitoring-nobody.sock;
+                  }
+                  server {
+                    listen unix:/run/nginx/monitoring-nobody.sock;
+                    return 403 "no role in Grafana for this person\n";
+                  }
+                '';
+              })
+              (lib.mkIf (pushClusters != []) {
+                enable = true;
+                appendHttpConfig = ''
+                  geo $monitoring_push {
+                    default "";
+                  ${lib.concatMapStrings (cluster: lib.concatMapStrings (cidr: "  ${cidr} 127.0.0.1:${toString cluster.port};\n") cluster.sources) pushClusters}}
+                  limit_req_zone $monitoring_push zone=monitoring_push:1m rate=${toString settings.push.rate}r/s;
+                '';
+                virtualHosts.monitoring-push = {
+                  listen =
+                    [
+                      {
+                        addr = own.ipv4;
+                        inherit (settings.push) port;
+                      }
+                    ]
+                    ++ lib.optional ((own.ipv6 or null) != null) {
+                      addr = "[${own.ipv6}]";
+                      inherit (settings.push) port;
+                    };
+                  locations = {
+                    "= /api/v1/write".extraConfig = ''
+                      if ($monitoring_push = "") {
+                        return 403;
+                      }
+                      limit_except POST {
+                        deny all;
+                      }
+                      client_max_body_size ${settings.push.maxBodySize};
+                      limit_req zone=monitoring_push burst=${toString (4 * settings.push.rate)} nodelay;
+                      proxy_http_version 1.1;
+                      proxy_pass http://$monitoring_push;
+                    '';
+                    "/".return = "403";
+                  };
+                };
+              })
+            ];
 
             systemd.services = lib.mkMerge [
               {
@@ -931,7 +1112,7 @@ in {
                   serviceConfig.RestartSec = 5;
                 };
                 grafana = lib.mkIf settings.grafana.enable {after = ["ifstate.service"];};
-                nginx = lib.mkIf (pushClusters != [] || withLogs) {
+                nginx = lib.mkIf (pushClusters != [] || withLogs || withHttps) {
                   after = ["ifstate.service"];
                   startLimitIntervalSec = lib.mkForce 0;
                 };
@@ -970,7 +1151,7 @@ in {
                     };
                   })
                 pushClusters))
-              (lib.mkIf (settings.grafana.enable && (own.ipv6 or null) != null) {
+              (lib.mkIf (settings.grafana.enable && !withHttps && (own.ipv6 or null) != null) {
                 # Grafana binds one address: its IPv6 listener is a
                 # socket proxy on the fabric loopback
                 monitoring-grafana-v6 = {
@@ -984,7 +1165,7 @@ in {
                 };
               })
             ];
-            systemd.sockets = lib.mkIf (settings.grafana.enable && (own.ipv6 or null) != null) {
+            systemd.sockets = lib.mkIf (settings.grafana.enable && !withHttps && (own.ipv6 or null) != null) {
               monitoring-grafana-v6 = {
                 wantedBy = ["sockets.target"];
                 listenStreams = [(url own.ipv6 3000)];

@@ -106,7 +106,7 @@ The generated policy. Everything not listed is refused.
 | entry | node of the same cluster | BFD, protocols 4 and 41 |
 | the cluster's pod ranges and nodes | the cluster's pod ranges | everything |
 | a service's tag | what that service names | its ports |
-| admins | what the clan names | its ports |
+| people, by group | what the group's `reach` and the services name | its ports (`specs/headscale.md` §13) |
 
 - Protocols 4 and 41 must be named: `"*"` means TCP, UDP and ICMP. Shown.
 - The BFD port is 3784 or 4784, by how FRR sees the session *(to check)*.
@@ -187,7 +187,7 @@ The promises stay; what keeps them changes.
 |---|---|
 | A sender is who it says | WireGuard: a peer sends only from its own addresses and approved ranges |
 | A tailnet source never comes from another link | our table, on every link but `tailscale0` |
-| Only a cluster's nodes reach its pods, API and etcd | the policy, and the host's table again, by tag |
+| Only a cluster's nodes reach its pods, API and etcd | the policy, and the host's table again, by tag. People's devices at the API by their owner (`network.people`, D301) |
 | An entry passes on only what belongs to it | on the tunnel device: from a worker only replies **from** this cluster's public addresses, and nothing addressed to the entry itself |
 | A worker takes tunnelled packets only from its entries | on the tunnel device: only **to** the cluster's public addresses |
 | A pod reaches neither the host's services nor the provider's metadata | the host's table: 169.254.169.254 is refused to pods (§9) |
@@ -261,6 +261,11 @@ address.
   TCP 3101 of the server's own tailnet address, so it needs no route. The server
   lets in the addresses that carry the target's tag, whatever the policy allows
   an untagged machine.
+- Grafana by name (`grafana.https`, D301; suite `tailnet-people`): nginx on the
+  declared addresses, and port 443 of `tailscale0` leads there. Another front
+  may have 443 on the machine's other links. The certificate comes by DNS-01.
+  tailscaled says whose device asks, and the person's group gives the role in
+  Grafana. Grafana itself is a socket for nginx only, and port 3000 is closed.
 - A router's CoreDNS and CoreRAD metrics are not read over the tailnet yet.
 
 ## 10. Service by service

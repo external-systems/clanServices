@@ -43,6 +43,8 @@ in {
     metricsFromScrapers ? false,
     # on a tailnet: who reads proxy logs through the API (D294)
     apiFromReaders ? false,
+    # on a tailnet: people's devices at the API (D301)
+    apiFromPeople ? false,
   }: let
     scrapers = lib.optional metricsFromScrapers "scrapers";
   in
@@ -53,7 +55,7 @@ in {
           # (the translation keeps the pod source)
           name = "api";
           ports = [kubeapiPort];
-          from = ["members" "pods"] ++ scrapers ++ lib.optional apiFromReaders "readers";
+          from = ["members" "pods"] ++ scrapers ++ lib.optional apiFromReaders "readers" ++ lib.optional apiFromPeople "people";
           on = isServer;
         }
         {

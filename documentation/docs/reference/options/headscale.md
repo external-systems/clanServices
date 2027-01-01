@@ -27,6 +27,7 @@ Roles: `client`, `relay`, `server`. The service's own page: [headscale](../../se
 | `systray` | null or boolean | `null` | Run `tailscale systray` in every graphical session. null: when the machine has a graphical desktop (`services.graphical-desktop.enable`). |
 | `tags` | `list of string matching the pattern tag:[a-z0-9-]+` | `[ ]` | Tags the node carries. Headscale takes a node's tags from its pre-auth key only (it refuses `--advertise-tags` with a key): on the instance's server the key it makes carries them; elsewhere make the key with `--tags`. A tagged node belongs to no user; the generated policy lets the tags of the instance's clients reach every node. |
 | `trustInterface` | boolean | `false` | Open the firewall for everything arriving on tailscale0 (the policy still decides who reaches the node). false: only the ports a service opens on tailscale0. |
+| `user` | `null or string matching the pattern [a-z][a-z0-9-]*` | `null` | The person whose device this machine is, one of the server's `people`. Its key is that user's, and it reaches what their groups reach. Never beside a tag. |
 
 ## Role `relay` { #role-relay }
 
@@ -64,8 +65,12 @@ Roles: `client`, `relay`, `server`. The service's own page: [headscale](../../se
 | `extraRecords.*.name` | string | **required** | Fully qualified name. |
 | `extraRecords.*.type` | one of "A", "AAAA" | **required** | Record type. |
 | `extraRecords.*.value` | string | **required** | The address. |
+| `names` | attribute set of non-empty (list of string) | `{ }` | Names in `baseDomain` that stand for one of some machines, found at run time: `<name>.<baseDomain>` has the addresses of the first machine of the list that is connected to Headscale, and keeps them while that one is. The machines are tagged clients of the instance. |
 | `nameservers` | list of string | `[ "1.1.1.1" "1.0.0.1" "2606:4700:4700::1111" "2606:4700:4700::1001" ]` | Resolvers handed to clients for everything outside MagicDNS (used when `overrideLocalDns`). |
 | `overrideLocalDns` | boolean | `true` | true: clients send every query to `nameservers`. false: split DNS, only `baseDomain` goes to MagicDNS and the rest stays with the machine's own resolver (a LAN's DNS keeps working; D123). |
+| `people` | attribute set of (submodule) | `{ }` | People in groups (`group:<name>` in the policy). Once set, the generated policy has no rule by which the instance's own users reach everything: a device reaches what its owner's groups name. A tagged machine never reaches a person's device by the instance's own rules. While the system builds, Headscale's own checker proves that a person without `*` reaches nobody else's device. |
+| `people.<name>.reach` | `list of string matching the pattern \*\|(machines\|tag:[a-z0-9-]+):([0-9]+\|\*)` | `[ ]` | What the group's devices reach: `*` is everything, the other people's devices too; `machines:<port>` every tagged machine of the instance; `tag:<name>:<port>` the machines with that tag. A service adds what it offers a group by its own setting (`network.people` of `k3s` and `rke2`). |
+| `people.<name>.users` | `list of string matching the pattern [a-z][a-z0-9-]*` | `[ ]` | Headscale users, made when they are missing. A person's devices join with a key of their user (`headscale auth keys create <user>`). |
 | `policy` | null or (attribute set of anything) | `null` | The whole Headscale policy (HuJSON as attrs). null: the generated one (specs/headscale.md §5): the instance's users and tagged clients reach every node, CI nodes reach `ci.reach` only, and routes the instance's clients advertise are approved for them. |
 | `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `443` | Port clients connect to (TLS, both families): Headscale itself, or nginx in `nginx` mode, where it must be 443. |
 | `restrictedTags` | attribute set of (submodule) | `{ }` | Tags for machines of other fleets (an infra clan's test machines): their nodes reach `reach` and nothing else, like the CI tag. The key carries the tag (`headscale auth keys create <tag>`); an ephemeral key (`--ephemeral`) makes the node leave after `ephemeralTimeout` offline. |

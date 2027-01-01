@@ -108,8 +108,8 @@ def write(path, text):
 
 def main(settings, run=subprocess.run):
     answers = {name: read_query(path) for name, path in settings["queries"].items()}
-    # who reads the metrics or the logs may come later than the cluster
-    guests = {name: answers.pop(name, None) for name in ("scrapers", "readers")}
+    # who reads the metrics or the logs, and people, may come later
+    guests = {name: answers.pop(name, None) for name in ("scrapers", "readers", "people")}
     if None in answers.values():
         print("not every query has an answer yet", file=sys.stderr)
         return 0

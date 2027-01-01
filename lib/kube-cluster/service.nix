@@ -397,6 +397,12 @@
     # on the tailnet a reader is its tag
     readerTags = lib.optionals onTailnet (lib.unique (lib.concatMap (reader: reader.tags) logReaders));
 
+    # D301: the users of the groups `network.people` names, from the
+    # tailnet's own server
+    peopleOf = lib.foldl' (found: value: found // (value.tailnet.people or {})) {} (lib.attrValues (clanLib.selectExports (scope: scope.serviceName == "headscale" && scope.instanceName == settings.network.tailnet) exports));
+    unknownPeople = lib.filter (group: !(peopleOf ? ${group})) settings.network.people;
+    people = lib.unique (lib.concatMap (group: peopleOf.${group} or []) settings.network.people);
+
     # The state beacon (D78): one word about this member's data, for
     # the init decider of the clusterInit server.
     beaconPort = 9442 + resolvedCiliumId;
@@ -672,6 +678,7 @@
         tags = tailnetTags;
         isServer = (roles.server.machines or {}) ? ${machine.name};
         inherit kubeapiPort beaconPort resolvedCidrs;
+        inherit (settings.network) people;
         supervisorPort =
           if distro.supervisor
           then supervisorPort
@@ -828,6 +835,7 @@
           inherit (distro) supervisor;
           inherit (settings.firewall) kubeletFromPods;
           apiFromReaders = readerTags != [];
+          apiFromPeople = onTailnet && people != [];
           metricsFromScrapers = onTailnet && lib.any (scraper: scraper.kubeMetrics) hostServices.scrapers;
           # DP-K20: a scraper reads the declared node ports;
           # DP-K24: pods reach a host service of THIS node
@@ -897,6 +905,7 @@
           servers = addrs serverMembers;
           scrapers = addrs [];
           readers = addrs [];
+          people = addrs [];
           ingressEntries = {
             v4 = lib.unique (lib.concatMap (i: i.addresses.v4) apiUsers);
             v6 = lib.unique (lib.concatMap (i: i.addresses.v6) apiUsers);
@@ -1229,6 +1238,22 @@
             labels = kube.render.mkManifestLabels {
               inherit instanceName;
               component = "ingress";
+            };
+          }
+          ++ kube.developers.objects {
+            inherit (settings.podSecurity) enforce;
+            # before its var exists a developer is nobody
+            users = lib.filter (user: user != "") (map (developer:
+                lib.trim (clanLib.getPublicValue {
+                  generator = kube.developers.generatorName instanceName developer;
+                  file = "user";
+                  flake = directory;
+                  default = "";
+                }))
+              settings.developers);
+            labels = kube.render.mkManifestLabels {
+              inherit instanceName;
+              component = "developers";
             };
           }
           ++ kube.ingress.logObjects {
@@ -1886,6 +1911,18 @@
             ]
             ++ [
               {
+                assertion = onTailnet || settings.network.people == [];
+                message = "${name}/${instanceName}: network.people needs network.tailnet: people come over the tailnet";
+              }
+              {
+                assertion = !onTailnet || unknownPeople == [];
+                message = "${name}/${instanceName}: network.people names ${lib.concatStringsSep ", " unknownPeople}, no group of `people` of the server of ${toString settings.network.tailnet}";
+              }
+              {
+                assertion = !(lib.elem "admin" settings.developers);
+                message = "${name}/${instanceName}: `developers` has the name 'admin', which the admin kubeconfig has";
+              }
+              {
                 assertion = !onTailnet || distro.tailnet or false;
                 message = "${name}/${instanceName}: network.tailnet is not built for ${distro.displayName} yet (specs/tailnet-services.md §11, step 9); use k3s";
               }
@@ -2083,6 +2120,12 @@
                 server = "https://${kubeapiAddr}:${toString haproxyKubeapiPort}";
               })
             ]
+            ++ lib.optionals isServer (map (developer:
+                kube.vars.mkDeveloperKubeconfigGenerator {
+                  inherit pkgs instanceName developer;
+                  server = "https://${kubeapiAddr}:${toString haproxyKubeapiPort}";
+                })
+              settings.developers)
             # the custom CA tree: on every server (rke2) or the init
             # server only (k3s), whichever machines distro.pki reads it on
             ++ lib.optional (
@@ -2445,6 +2488,7 @@
               // lib.optionalAttrs distro.supervisor {supervisor = supervisorPort;};
             tags = tailnetTags;
             readerTags = lib.optionals isServer readerTags;
+            people = lib.optionals isServer people;
             scraperTags = lib.unique (map (scraper: scraper.tag) (builtins.filter (scraper: scraper.tag != null) hostServices.scrapers));
           }
         ))

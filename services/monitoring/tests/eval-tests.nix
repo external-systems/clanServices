@@ -577,4 +577,72 @@ in {
       unknownCluster = true;
     };
   };
+
+  # D301: Grafana by name on the declared address, which only the tailnet
+  # reaches; the certificate comes by DNS-01 and asks no resolver of ours.
+  test_grafanaHttps = let
+    of = settings: machine:
+      (configsOf (lib.recursiveUpdate baseInventory {
+        instances.monitoring.roles.server.machines.mon.settings =
+          {
+            tailnetAddress = {
+              ipv4 = "10.90.0.1";
+              ipv6 = "fd00:90::1";
+            };
+          }
+          // settings;
+        machines = {};
+      })).${
+        machine
+      };
+    https.grafana.https = {
+      hostname = "grafana.tail.test";
+      roles.nobody-knows = "Admin";
+    };
+    config = of https "mon";
+    plain = of {} "mon";
+    host = config.services.nginx.virtualHosts.monitoring-monitoring-grafana;
+    cert = config.security.acme.certs."grafana.tail.test";
+  in {
+    expr = {
+      listen = map (entry: "${entry.addr}:${toString entry.port}") host.listen;
+      inherit (cert) dnsProvider dnsResolver group;
+      prompts = lib.attrNames config.clan.core.vars.generators.monitoring-monitoring-acme-dns.prompts;
+      # nobody but nginx opens it: the header is believed there
+      socket = {inherit (config.services.grafana.settings.server) protocol socket_mode;};
+      portV6 = config.systemd.sockets ? monitoring-grafana-v6;
+      plainV6 = plain.systemd.sockets ? monitoring-grafana-v6;
+      unknown = failedAssertion config "unknown: nobody-knows";
+      opened = lib.elem 443 config.networking.firewall.allowedTCPPorts || lib.elem 3443 config.networking.firewall.allowedTCPPorts;
+      without = {
+        certs = lib.attrNames plain.security.acme.certs;
+        dns = plain.clan.core.vars.generators ? monitoring-monitoring-acme-dns;
+        host = plain.services.nginx.virtualHosts ? monitoring-monitoring-grafana;
+      };
+      terms = failedAssertion config "set security.acme.acceptTerms = true";
+      half = failedAssertion (of {grafana.https = https.grafana.https // {certFile = "/c";};} "mon") "together";
+    };
+    expected = {
+      listen = ["10.90.0.1:3443" "[fd00:90::1]:3443"];
+      dnsProvider = "cloudflare";
+      dnsResolver = "1.1.1.1:53";
+      group = "nginx";
+      prompts = ["environment"];
+      socket = {
+        protocol = "socket";
+        socket_mode = "0660";
+      };
+      portV6 = false;
+      plainV6 = true;
+      unknown = true;
+      opened = false;
+      without = {
+        certs = [];
+        dns = false;
+        host = false;
+      };
+      terms = true;
+      half = true;
+    };
+  };
 }

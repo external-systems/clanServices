@@ -84,6 +84,31 @@ else, on the network both are in (a `site`, a fabric or a VPN;
 The hostname's DNS points at the entry machine; 3478/udp must reach
 `s0` itself.
 
+## People
+
+Put people in groups; their devices reach what the groups say:
+
+```nix
+roles.server.machines.s0.settings = {
+  people = {
+    super-admin = { users = ["ann"]; reach = ["*"]; };
+    developer = { users = ["dan"]; reach = ["machines:22"]; };
+  };
+  # one of these machines, whichever is connected
+  names.kube-prod = ["node-0" "node-1" "node-2"];
+};
+```
+
+- A device joins with a key of its person, made on the server:
+  `headscale auth keys create dan --expiry 1h`.
+- **Before you turn it on:** a device that joined as the instance's user
+  reaches nothing after the deploy. Make the person first
+  (`headscale users create ann`), then on the device `tailscale logout` and
+  `tailscale login --login-server <serverUrl> --auth-key file:<path>` with
+  their key.
+- A cluster lets a group in with `network.people` and gives developers a
+  certificate with `developers` (`specs/kube.md` §9.5).
+
 ## Keys
 
 Make a reusable key once on the server and keep it in 1Password:

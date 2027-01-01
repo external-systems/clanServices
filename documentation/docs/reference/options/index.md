@@ -15,27 +15,27 @@ declarations themselves, so they always match the code.
 | [edge](edge.md) | [`border`](edge.md#role-border) | 17 | Edge ECMP: public entry addresses spread over every node with a ready backend, the client address kept |
 | [edge](edge.md) | [`entry`](edge.md#role-entry) | 2 | Edge ECMP: public entry addresses spread over every node with a ready backend, the client address kept |
 | [floating-ip](floating-ip.md) | [`candidate`](floating-ip.md#role-candidate) | 19 | Moves a provider's floating address to a healthy edge border: a Lease lock, health, fail static, a pluggable provider |
-| [headscale](headscale.md) | [`client`](headscale.md#role-client) | 17 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
+| [headscale](headscale.md) | [`client`](headscale.md#role-client) | 18 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
 | [headscale](headscale.md) | [`relay`](headscale.md#role-relay) | 10 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
-| [headscale](headscale.md) | [`server`](headscale.md#role-server) | 34 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
+| [headscale](headscale.md) | [`server`](headscale.md#role-server) | 38 | Self-hosted Tailscale: Headscale serving its own TLS (or behind the machine's nginx, or an `ingress` instance), Tailscale clients, subnet routers into guard groups |
 | [host-tuning](host-tuning.md) | [`default`](host-tuning.md#role-default) | 18 | Host networking tuning per machine: congestion control, buffers, preemption, IRQs, governor, per-link RPS, GRO, rings and CAKE; refuses what would touch the Cilium datapath |
 | [ingress](ingress.md) | [`backend`](ingress.md#role-backend) | 16 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
 | [ingress](ingress.md) | [`bouncer`](ingress.md#role-bouncer) | 1 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
 | [ingress](ingress.md) | [`entry`](ingress.md#role-entry) | 76 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
 | [ingress](ingress.md) | [`reader`](ingress.md#role-reader) | 8 | The public front door on entry machines, for host services with or without a cluster. In development: host services only |
-| [k3s](k3s.md) | [`agent`](k3s.md#role-agent) | 72 | Thin k3s Kubernetes cluster on lib/kube-cluster |
-| [k3s](k3s.md) | [`elastic`](k3s.md#role-elastic) | 72 | Thin k3s Kubernetes cluster on lib/kube-cluster |
-| [k3s](k3s.md) | [`server`](k3s.md#role-server) | 72 | Thin k3s Kubernetes cluster on lib/kube-cluster |
+| [k3s](k3s.md) | [`agent`](k3s.md#role-agent) | 74 | Thin k3s Kubernetes cluster on lib/kube-cluster |
+| [k3s](k3s.md) | [`elastic`](k3s.md#role-elastic) | 74 | Thin k3s Kubernetes cluster on lib/kube-cluster |
+| [k3s](k3s.md) | [`server`](k3s.md#role-server) | 74 | Thin k3s Kubernetes cluster on lib/kube-cluster |
 | [mdmesh](mdmesh.md) | [`server`](mdmesh.md#role-server) | 12 | MDMesh, an Android device manager, for tests and demos: upstream's containers behind an `ingress` instance, no backups |
 | [modes](modes.md) | [`default`](modes.md#role-default) | 2 | Network modes per machine: one network manager per mode, every mode but 'default' a boot-menu specialisation |
-| [monitoring](monitoring.md) | [`server`](monitoring.md#role-server) | 24 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
+| [monitoring](monitoring.md) | [`server`](monitoring.md#role-server) | 30 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
 | [monitoring](monitoring.md) | [`target`](monitoring.md#role-target) | 0 | Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it |
 | [netif](netif.md) | [`default`](netif.md#role-default) | 57 | Inventory-owned core host networking: multi-link, multi-instance segments rendered with IfState |
 | [remote-builder](remote-builder.md) | [`client`](remote-builder.md#role-client) | 0 | nixbuild.net-style remote nix builders over ssh-ng: an own sshd per instance, per-machine client keys, named trust |
 | [remote-builder](remote-builder.md) | [`server`](remote-builder.md#role-server) | 13 | nixbuild.net-style remote nix builders over ssh-ng: an own sshd per instance, per-machine client keys, named trust |
-| [rke2](rke2.md) | [`agent`](rke2.md#role-agent) | 73 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
-| [rke2](rke2.md) | [`elastic`](rke2.md#role-elastic) | 73 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
-| [rke2](rke2.md) | [`server`](rke2.md#role-server) | 73 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
+| [rke2](rke2.md) | [`agent`](rke2.md#role-agent) | 75 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
+| [rke2](rke2.md) | [`elastic`](rke2.md#role-elastic) | 75 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
+| [rke2](rke2.md) | [`server`](rke2.md#role-server) | 75 | Thin RKE2 Kubernetes cluster on lib/kube-cluster |
 | [routed-fabric](routed-fabric.md) | [`leaf`](routed-fabric.md#role-leaf) | 16 | Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy |
 | [routed-fabric](routed-fabric.md) | [`spine`](routed-fabric.md#role-spine) | 16 | Routed spine/leaf WireGuard, eBGP/BFD, and Zebra fabric with orthogonal access policy |
 | [router](router.md) | [`router`](router.md#role-router) | 22 | The edge of a LAN: zones with default deny, NAT44, DHCPv4, router advertisements from the delegated prefix, a resolver per zone |
