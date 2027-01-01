@@ -359,7 +359,7 @@ and `<distro>-hostile`.
   `K10<pin>::node:<secret>` (D78). The pin is the hash of the root
   certificate.
 - Secrets are encrypted at rest in etcd on both distros.
-- Certificate lives: admin and developer kubeconfigs 365 days; HAProxy check
+- Certificate lives: admin and developer kubeconfigs 3650 days (D304); HAProxy check
   certificate, ClusterMesh and Hubble leaves 3650 days; the monitoring
   certificate 365 days; CAs 3700 and 7300 days.
   Every serial is random.
@@ -442,7 +442,7 @@ Status: `proven` by `<distro>-hostile` (K50 to K53).
 Status: `proven` by the VM suite `tailnet-people`. Source:
 `lib/kube-cluster/developers.nix`.
 
-Each name in `developers` has a client certificate of 365 days in the clan
+Each name in `developers` has a client certificate of ten years in the clan
 var `kube-developer-<name>-<instance>`. The binding names the user of that
 certificate, new at every generation, so a new one and a deploy of the
 `clusterInit` server revoke the old.

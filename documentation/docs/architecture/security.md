@@ -119,7 +119,7 @@ before a server's first start only. A later, different set is staged in
 directory: rke2 refuses to start on a CA set newer than its datastore.
 k3s uses init-only seeding plus native replication.
 
-The admin kubeconfig is a 365-day vars-signed certificate of the user
+The admin kubeconfig is a ten-year vars-signed certificate of the user
 `clan-admin-<random>`, bound to `cluster-admin` by the ClusterRoleBinding
 `clan-cluster-admin` and never in `system:masters` (B12), so a new
 generation revokes the old one: regenerate it via vars and deploy the

@@ -70,13 +70,14 @@ generators. The recipes are in the [Day-2 GitOps guide](day-2-gitops.md).
   server: the sync unit stages it in
   `/var/lib/rancher/rke2/server/tls-staged` and logs that it differs; rotate
   with `rke2 certificate rotate-ca --path=/var/lib/rancher/rke2/server/tls-staged`.
-- **Admin kubeconfig** — a client certificate valid 365 days. Its user is
+- **Admin kubeconfig** — a client certificate valid ten years (D304), or until
+  the cluster's CA ends, if that is sooner. Its user is
   `clan-admin-<random>`, new at every generation, and it is **not** in
   `system:masters`: the bundle's ClusterRoleBinding `clan-cluster-admin`
   binds `cluster-admin` to that one user (B12). So it can be revoked.
   Renew or revoke: on a branch, the owner runs
-  `clan vars generate --regenerate --generator kube-admin-kubeconfig-<instance>`,
-  commits the vars, and deploys the servers (the `clusterInit` server
+  `clan vars generate --regenerate --generator kube-admin-kubeconfig-<instance>`
+  (a developer's: `kube-developer-<name>-<instance>`), commits the vars, and deploys the servers (the `clusterInit` server
   last: its apply moves the binding to the new user, and the old
   certificate loses its rights). Same CA, so the cluster is untouched.
   Every server's guards unit logs `ADMIN CERTIFICATE EXPIRES` 30 days

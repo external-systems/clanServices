@@ -386,7 +386,7 @@ in {
       description = ''
         People who work on the apps and not on the cluster. Each gets a
         kubeconfig of their own in the clan var
-        `kube-developer-<name>-<instance>`, valid 365 days; generated
+        `kube-developer-<name>-<instance>`, valid ten years; generated
         again and deployed to the clusterInit server, the old one has no
         rights. They read the cluster, without any Secret, and change
         Deployments, pods, Services and the like in namespaces with the

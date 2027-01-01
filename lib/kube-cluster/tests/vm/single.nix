@@ -321,8 +321,8 @@ in {
                 "kubectl --kubeconfig /etc/rancher/${distro}/admin-kubeconfig get --raw /readyz | grep ok >/dev/null"
             )
 
-        # K10: the system:masters identity lives 365 days; the HAProxy
-        # health-check certificate keeps a long life; serials are random.
+        # K10, D304: the admin identity and the HAProxy health-check
+        # certificate have long lives; serials are random.
         # The lifetime is notAfter minus notBefore, never "from now": the
         # test vars are generated once and reused while their inputs stay
         # the same, so a check against the clock fails a day later.
@@ -335,7 +335,7 @@ in {
                 return (int(end) - int(start)) / 86400
 
             days = lifetime_days(admin)
-            assert 364 <= days <= 366, f"the admin certificate lives {days} days, not 365"
+            assert 3649 <= days <= 3651, f"the admin certificate lives {days} days, not 3650"
             pem = alpha.succeed("grep -o '/[^ ]*kubeapi-client.pem' /etc/haproxy.cfg | head -n1").strip()
             days = lifetime_days(f"cat {pem}")
             assert days >= 9 * 365, f"the HAProxy health-check certificate lives {days} days"

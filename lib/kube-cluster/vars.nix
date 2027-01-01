@@ -90,7 +90,8 @@
           -out "$WORK_DIR/admin.csr"
         printf "keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n" \
           > "$WORK_DIR/admin-ext.cnf"
-        # K10 (SPEC.md §6.10): an identity lives 365 days; every server's
+        # K10 (SPEC.md §6.10): an identity lives ten years (D304), for
+        # it is revoked by its user name and not by its end; every server's
         # guards unit reports the admin's 30 days ahead. Renew (or
         # revoke): `clan vars generate --regenerate --generator
         # ${generator}` on a branch, then
@@ -99,7 +100,7 @@
         # rights).
         # A random serial: -CAcreateserial would write next to the
         # read-only $in CA, and a fixed one repeats across renewals.
-        openssl x509 -req -sha256 -days 365 \
+        openssl x509 -req -sha256 -days 3650 \
           -in "$WORK_DIR/admin.csr" \
           -CA "$in/kube-pki-${instanceName}/client-ca.crt" \
           -CAkey "$in/kube-pki-${instanceName}/client-ca.key" \
@@ -740,7 +741,7 @@ in {
           -subj "/O=clan-monitoring/CN=clan-monitoring" \
           -out "$WORK_DIR/client.csr"
         printf 'keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n' > "$WORK_DIR/ext.cnf"
-        openssl x509 -req -sha256 -days 365 \
+        openssl x509 -req -sha256 -days 3650 \
           -in "$WORK_DIR/client.csr" \
           -CA "$in/kube-pki-${cluster}/client-ca.crt" \
           -CAkey "$in/kube-pki-${cluster}/client-ca.key" \
