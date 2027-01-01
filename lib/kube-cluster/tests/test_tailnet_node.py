@@ -25,7 +25,7 @@ class TailnetNode(unittest.TestCase):
 
     def settings(self, is_server=False):
         return {
-            "queries": {name: str(self.root / f"{name}.json") for name in ("servers", "members", "scrapers")},
+            "queries": {name: str(self.root / f"{name}.json") for name in ("servers", "members", "scrapers", "people")},
             "isServer": is_server,
             "table": "kube-test",
             "nft": "nft",
@@ -95,6 +95,15 @@ class TailnetNode(unittest.TestCase):
         self.answer("scrapers", machine(9), [machine(5)])
         self.run_node()
         self.assertIn("scrapers4 { 100.64.0.5, 100.64.0.9 }", self.calls[-1][1])
+
+    def test_people_come_and_go(self):
+        for name in ("servers", "members"):
+            self.answer(name, machine(9), [machine(1)])
+        for peers, elements in [([machine(6)], "100.64.0.6, 100.64.0.9"), ([], "100.64.0.9")]:
+            self.answer("people", machine(9), peers)
+            self.run_node(is_server=True)
+            self.assertIn(f"people4 {{ {elements} }}", self.calls[0][1])
+            self.calls.clear()
 
     def test_incomplete_answer_changes_nothing(self):
         self.answer("servers", machine(9), [machine(1)])

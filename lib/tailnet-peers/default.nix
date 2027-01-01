@@ -23,16 +23,23 @@
     runtime = "/run/tailnet-peers";
     resync = 60;
     retry = 5;
-    queries = lib.mapAttrs (_: query: {inherit (query) tags run required details;}) cfg.queries;
+    queries = lib.mapAttrs (_: query: {inherit (query) tags users run required details;}) cfg.queries;
   });
 in {
   options.clanServices.tailnetPeers.queries = mkOption {
     type = types.attrsOf (types.submodule {
       options = {
         tags = mkOption {
-          type = types.nonEmptyListOf (types.strMatching "tag:[a-z][a-z0-9-]*");
+          type = types.listOf (types.strMatching "tag:[a-z][a-z0-9-]*");
+          default = [];
           example = ["tag:prod-server"];
           description = "Peers with one of these tags. This machine itself is never one.";
+        };
+        users = mkOption {
+          type = types.listOf types.str;
+          default = [];
+          example = ["ann"];
+          description = "Peers without a tag that belong to one of these Headscale users. Here an empty answer counts: a person's last device that is gone leaves the file.";
         };
         run = mkOption {
           type = types.nullOr types.path;
@@ -60,6 +67,10 @@ in {
       {
         assertion = config.services.tailscale.enable;
         message = "tailnet-peers: this machine is not in a tailnet; give it the role client of a headscale instance";
+      }
+      {
+        assertion = lib.all (query: query.tags != [] || query.users != []) (lib.attrValues cfg.queries);
+        message = "tailnet-peers: a query names neither `tags` nor `users`";
       }
     ];
 

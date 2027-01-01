@@ -20,6 +20,7 @@
 # certificates are synced INTO differs per distro (rke2 vs k3s tls dirs) —
 # that is nixos.mkPkiSync's parameter, not the generator's.
 {lib}: let
+  developers = import ./developers.nix {inherit lib;};
   metricsCertName = instanceName: cluster: "monitoring-${instanceName}-kube-${cluster}";
   # One join token generator: `role` names the var, `kind` is the
   # token's role word (`server` or `node`).
@@ -41,6 +42,95 @@
         set -euo pipefail
         pin=$(tr -d '\n' < "$in/kube-pki-${instanceName}/ca-hash")
         printf 'K10%s::${kind}:%s\n' "$pin" "$(openssl rand -hex 32)" > "$out/${role}-token"
+      '';
+    };
+  };
+  # A person's kubeconfig. `user` gets a random end, and the public file
+  # `user` is the whole name.
+  mkKubeconfigGenerator = {
+    pkgs,
+    instanceName,
+    server,
+    generator,
+    # its name in the kubeconfig
+    identity,
+    user,
+    organization ? null,
+    deploy,
+  }: {
+    ${generator} = {
+      share = true;
+      dependencies = ["kube-pki-${instanceName}"];
+      files."kubeconfig.yaml" = {
+        secret = true;
+        inherit deploy;
+      };
+      # B12: the certificate's user name, new at every generation. The
+      # bundle binds the role to this user only, so a regenerated
+      # kubeconfig (and a deploy of the clusterInit server) revokes the
+      # old one. No `system:masters`: that group skips RBAC and cannot be
+      # revoked.
+      files.user.secret = false;
+      runtimeInputs = with pkgs; [
+        openssl
+        coreutils
+      ];
+      script = ''
+        set -euo pipefail
+        # Scratch inside $out: the vars executor sandbox has no writable
+        # TMPDIR; the trap removes it before vars are consumed.
+        WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
+        trap 'rm -rf "$WORK_DIR"' EXIT
+        openssl genrsa -out "$WORK_DIR/admin.key" 2048
+        user="${user}-$(openssl rand -hex 8)"
+        printf '%s' "$user" > "$out/user"
+        openssl req -new \
+          -key "$WORK_DIR/admin.key" \
+          -subj "${lib.optionalString (organization != null) "/O=${organization}"}/CN=$user" \
+          -out "$WORK_DIR/admin.csr"
+        printf "keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n" \
+          > "$WORK_DIR/admin-ext.cnf"
+        # K10 (SPEC.md §6.10): an identity lives 365 days; every server's
+        # guards unit reports the admin's 30 days ahead. Renew (or
+        # revoke): `clan vars generate --regenerate --generator
+        # ${generator}` on a branch, then
+        # deploy the servers (same CA: the cluster is untouched; the
+        # binding moves to the new user, the old certificate loses its
+        # rights).
+        # A random serial: -CAcreateserial would write next to the
+        # read-only $in CA, and a fixed one repeats across renewals.
+        openssl x509 -req -sha256 -days 365 \
+          -in "$WORK_DIR/admin.csr" \
+          -CA "$in/kube-pki-${instanceName}/client-ca.crt" \
+          -CAkey "$in/kube-pki-${instanceName}/client-ca.key" \
+          -set_serial "0x$(openssl rand -hex 16)" \
+          -extfile "$WORK_DIR/admin-ext.cnf" \
+          -out "$WORK_DIR/admin.crt"
+        CRT=$(base64 -w0 "$WORK_DIR/admin.crt")
+        KEY=$(base64 -w0 "$WORK_DIR/admin.key")
+        CA=$(base64 -w0 "$in/kube-pki-${instanceName}/server-ca.crt")
+        cat > "$out/kubeconfig.yaml" <<KUBECONFIG_EOF
+        apiVersion: v1
+        kind: Config
+        preferences: {}
+        clusters:
+          - name: ${instanceName}
+            cluster:
+              server: ${server}
+              certificate-authority-data: $CA
+        users:
+          - name: ${identity}
+            user:
+              client-certificate-data: $CRT
+              client-key-data: $KEY
+        contexts:
+          - name: ${identity}@${instanceName}
+            context:
+              cluster: ${instanceName}
+              user: ${identity}
+              namespace: default
+        current-context: ${identity}@${instanceName}
+        KUBECONFIG_EOF
       '';
     };
   };
@@ -594,83 +684,32 @@ in {
     pkgs,
     instanceName,
     server,
-  }: {
-    "kube-admin-kubeconfig-${instanceName}" = {
-      share = true;
-      dependencies = ["kube-pki-${instanceName}"];
-      files."kubeconfig.yaml" = {
-        secret = true;
-        deploy = true;
-      };
-      # B12: the certificate's user name, new at every generation. The
-      # bundle binds `cluster-admin` to this user only, so a regenerated
-      # kubeconfig (and a deploy of the clusterInit server) revokes the
-      # old one. No `system:masters`: that group skips RBAC and cannot be
-      # revoked.
-      files.user.secret = false;
-      runtimeInputs = with pkgs; [
-        openssl
-        coreutils
-      ];
-      script = ''
-        set -euo pipefail
-        # Scratch inside $out: the vars executor sandbox has no writable
-        # TMPDIR; the trap removes it before vars are consumed.
-        WORK_DIR=$(mktemp -d "$out/.work.XXXXXXXX")
-        trap 'rm -rf "$WORK_DIR"' EXIT
-        openssl genrsa -out "$WORK_DIR/admin.key" 2048
-        user="clan-admin-$(openssl rand -hex 8)"
-        printf '%s' "$user" > "$out/user"
-        openssl req -new \
-          -key "$WORK_DIR/admin.key" \
-          -subj "/CN=$user" \
-          -out "$WORK_DIR/admin.csr"
-        printf "keyUsage=digitalSignature\nextendedKeyUsage=clientAuth\n" \
-          > "$WORK_DIR/admin-ext.cnf"
-        # K10 (SPEC.md §6.10): the admin identity lives 365 days; every
-        # server's guards unit reports it 30 days ahead. Renew (or
-        # revoke): `clan vars generate --regenerate --generator
-        # kube-admin-kubeconfig-${instanceName}` on a branch, then
-        # deploy the servers (same CA: the cluster is untouched; the
-        # binding moves to the new user, the old certificate loses its
-        # rights).
-        # A random serial: -CAcreateserial would write next to the
-        # read-only $in CA, and a fixed one repeats across renewals.
-        openssl x509 -req -sha256 -days 365 \
-          -in "$WORK_DIR/admin.csr" \
-          -CA "$in/kube-pki-${instanceName}/client-ca.crt" \
-          -CAkey "$in/kube-pki-${instanceName}/client-ca.key" \
-          -set_serial "0x$(openssl rand -hex 16)" \
-          -extfile "$WORK_DIR/admin-ext.cnf" \
-          -out "$WORK_DIR/admin.crt"
-        CRT=$(base64 -w0 "$WORK_DIR/admin.crt")
-        KEY=$(base64 -w0 "$WORK_DIR/admin.key")
-        CA=$(base64 -w0 "$in/kube-pki-${instanceName}/server-ca.crt")
-        cat > "$out/kubeconfig.yaml" <<KUBECONFIG_EOF
-        apiVersion: v1
-        kind: Config
-        preferences: {}
-        clusters:
-          - name: ${instanceName}
-            cluster:
-              server: ${server}
-              certificate-authority-data: $CA
-        users:
-          - name: admin
-            user:
-              client-certificate-data: $CRT
-              client-key-data: $KEY
-        contexts:
-          - name: admin@${instanceName}
-            context:
-              cluster: ${instanceName}
-              user: admin
-              namespace: default
-        current-context: admin@${instanceName}
-        KUBECONFIG_EOF
-      '';
+  }:
+    mkKubeconfigGenerator {
+      inherit pkgs instanceName server;
+      generator = "kube-admin-kubeconfig-${instanceName}";
+      identity = "admin";
+      user = "clan-admin";
+      # every server links it and watches its last day
+      deploy = true;
     };
-  };
+
+  # D301: one for each name in `developers`. No machine gets it: the owner
+  # hands it to the person.
+  mkDeveloperKubeconfigGenerator = {
+    pkgs,
+    instanceName,
+    server,
+    developer,
+  }:
+    mkKubeconfigGenerator {
+      inherit pkgs instanceName server;
+      generator = developers.generatorName instanceName developer;
+      identity = developer;
+      user = "clan-developer-${developer}";
+      organization = developers.group;
+      deploy = false;
+    };
 
   # D97, D290: the metrics-only client certificate of a monitoring
   # server. The CLI looks a generator's dependencies up on the machines

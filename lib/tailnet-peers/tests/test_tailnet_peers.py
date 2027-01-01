@@ -45,6 +45,23 @@ class Answer(unittest.TestCase):
         self.assertIsNone(t.merge(None, None))
 
 
+class Users(unittest.TestCase):
+    def status(self, *peers):
+        return {**status(*peers), "User": {"1": {"LoginName": "ann"}, "2": {"LoginName": "dan"}, "3": {"LoginName": "tagged-devices"}}}
+
+    def test_by_owner_and_never_with_a_tag(self):
+        found = self.status({**node(2), "UserID": 1}, {**node(3), "UserID": 2}, {**node(4, "tag:x"), "UserID": 1}, {**node(5), "UserID": 9}, node(6))
+        self.assertEqual(ends(t.answer(found, [], users=["ann"])), [2])
+        self.assertEqual(ends(t.answer(found, ["tag:x"], users=["ann", "dan"])), [2, 3, 4])
+        self.assertEqual(ends(t.answer(found, [])), [])
+
+    def test_the_last_person_leaves(self):
+        old = t.answer(self.status({**node(2), "UserID": 1}), [], users=["ann"])
+        new = t.answer(self.status(), [], users=["ann"])
+        self.assertEqual(ends(t.merge(new, old, keep=False)), [])
+        self.assertEqual(ends(t.merge(None, old, keep=False)), [2])
+
+
 class Run(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()

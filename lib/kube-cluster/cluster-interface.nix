@@ -54,6 +54,19 @@ in {
           fabric or a site, never beside one.
         '';
       };
+      people = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [];
+        example = ["super-admin" "developer"];
+        description = ''
+          Groups of people of the headscale instance (its server's
+          `people`) whose devices reach the API port of the servers over
+          the tailnet. It makes the row in the tailnet's policy and the
+          entry in every server's own guard table, whose addresses are
+          found at run time by the owner of the device. Who they are to
+          Kubernetes is their certificate (`developers`, and the admin's).
+        '';
+      };
       podCIDRv4 = lib.mkOption {
         type = lib.types.nullOr ip.types.ipv4Cidr;
         default = null;
@@ -364,6 +377,24 @@ in {
           which always renders).
         '';
       };
+    };
+
+    developers = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[a-z][a-z0-9-]*");
+      default = [];
+      example = ["dan"];
+      description = ''
+        People who work on the apps and not on the cluster. Each gets a
+        kubeconfig of their own in the clan var
+        `kube-developer-<name>-<instance>`, valid 365 days; generated
+        again and deployed to the clusterInit server, the old one has no
+        rights. They read the cluster, without any Secret, and change
+        Deployments, pods, Services and the like in namespaces with the
+        label `clan.lol/developers=allow` where no pod may be privileged.
+        In such a namespace a pod may still mount every Secret and use
+        every service account: put nothing there a developer must not
+        have. They change no role, node or namespace.
+      '';
     };
 
     # Pod Security (SPEC.md D78, owner decision O4).

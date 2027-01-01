@@ -35,6 +35,7 @@
   topolvm = import ./topolvm.nix {inherit lib;};
   vars = import ./vars.nix {inherit lib;};
   ingress = import ./ingress.nix {inherit lib;};
+  developers = import ./developers.nix {inherit lib;};
   fleetChecks = import ./fleet-checks.nix {inherit lib;};
 
   # §6.11 manifest labels: on every clan-rendered object, never in
@@ -138,6 +139,8 @@ in {
   inherit podBlocks;
   # specs/ingress.md §10.2: what an `ingress` instance on this cluster needs.
   inherit ingress;
+  # D301: people who work on the apps, and not on the cluster.
+  inherit developers;
   # specs/topolvm.md: TopoLVM's options, lvmd config, checks and objects.
   inherit topolvm;
   # SPEC.md D71: the Cilium devices beyond the transport, rendered from facts.

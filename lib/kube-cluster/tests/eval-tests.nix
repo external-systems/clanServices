@@ -4429,4 +4429,60 @@ in {
       };
     };
   };
+
+  # D301: a developer's role names no Secret, no role and no wildcard; the
+  # binding names the certificates' users only; nobody, no object.
+  test_developers = let
+    of = users:
+      kube.developers.objects {
+        inherit users;
+        enforce = "baseline";
+        labels = {};
+      };
+    objects = of ["clan-developer-dan-01"];
+    role = lib.findFirst (o: o.kind == "ClusterRole") null objects;
+    resources = lib.concatMap (rule: rule.resources) role.rules;
+    written = lib.concatMap (rule: rule.resources) (lib.filter (rule: lib.elem "update" rule.verbs) role.rules);
+    generator =
+      (kube.vars.mkDeveloperKubeconfigGenerator {
+        pkgs = {
+          openssl = fakePackage;
+          coreutils = fakePackage;
+        };
+        inherit instanceName;
+        developer = "dan";
+        server = "https://kubeapi-test.example.org:7443";
+      })."kube-developer-dan-${instanceName}";
+  in {
+    expr = {
+      nobody = of [];
+      forbidden = lib.filter (resource: lib.hasInfix "secret" resource || lib.hasInfix "role" resource || lib.hasInfix "*" resource || lib.hasInfix "token" resource || lib.hasInfix "proxy" resource) resources;
+      verbs = lib.subtractLists ["get" "list" "watch" "create" "update" "patch" "delete" "deletecollection"] (lib.concatMap (rule: rule.verbs) role.rules);
+      cluster = lib.intersectLists ["nodes" "namespaces" "serviceaccounts" "persistentvolumes"] written;
+      bound = (lib.findFirst (o: o.kind == "ClusterRoleBinding") null objects).subjects;
+      inherit (generator) share;
+      deploy = generator.files."kubeconfig.yaml".deploy;
+      public = !generator.files.user.secret;
+      subject = lib.hasInfix "/O=clan:developers/CN=$user" generator.script;
+      year = lib.hasInfix "-days 365" generator.script;
+    };
+    expected = {
+      nobody = [];
+      forbidden = [];
+      verbs = [];
+      cluster = [];
+      bound = [
+        {
+          apiGroup = "rbac.authorization.k8s.io";
+          kind = "User";
+          name = "clan-developer-dan-01";
+        }
+      ];
+      share = true;
+      deploy = false;
+      public = true;
+      subject = true;
+      year = true;
+    };
+  };
 }

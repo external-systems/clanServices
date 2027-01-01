@@ -17,14 +17,14 @@
   };
 
   # rows: the matrix of ./firewall.nix. A row's classes `members` and
-  # `servers` (and `scrapers`, `readers`) are sets filled at run time; `pods` and `meshPods` are the
+  # `servers` (and `scrapers`, `readers`, `people`) are sets filled at run time; `pods` and `meshPods` are the
   # ranges of `podSources`. A class this table does not know fails.
   mkGuardTable = {
     rows,
     podSources,
   }: let
     sourcesOf = key: class:
-      if lib.elem class ["members" "servers" "scrapers" "readers"]
+      if lib.elem class ["members" "servers" "scrapers" "readers" "people"]
       then "@${class}${lib.removePrefix "v" key}"
       else if lib.elem class ["pods" "meshPods"]
       then setOf podSources.${key}
@@ -51,6 +51,10 @@
     ${lib.optionalString (lib.any (row: lib.elem "readers" row.from) rows) ''
       ${set "readers4" "ipv4_addr"}
       ${set "readers6" "ipv6_addr"}
+    ''}
+    ${lib.optionalString (lib.any (row: lib.elem "people" row.from) rows) ''
+      ${set "people4" "ipv4_addr"}
+      ${set "people6" "ipv6_addr"}
     ''}
     ${lib.concatMapStringsSep "\n" chain rows}
     chain origin {
@@ -82,6 +86,8 @@ in {
     supervisorPort,
     beaconPort,
     resolvedCidrs,
+    # the groups of people that reach the API (D301)
+    people ? [],
   }: let
     nodes = lib.attrValues tags;
     pods = [resolvedCidrs.podCIDRv4 resolvedCidrs.podCIDRv6];
@@ -94,44 +100,50 @@ in {
         else tags.worker
       )
     ];
-    grants = [
-      {
-        src = nodes;
-        dst = [tags.server];
-        ip = tcp ([kubeapiPort] ++ lib.optional (supervisorPort != null) supervisorPort);
-      }
-      {
-        src = [tags.server];
-        dst = [tags.server];
-        ip = tcp [2379 2380];
-      }
-      {
-        src = [tags.server];
-        dst = nodes;
-        ip = tcp [10250 beaconPort];
-      }
-      {
-        src = nodes;
-        dst = nodes;
-        ip = tcp [4240 4244] ++ ["icmp:*"];
-      }
-      # a pod asks the API and Hubble's peers with its own address
-      {
-        src = pods;
+    grants =
+      lib.optional (people != []) {
+        src = map (group: "group:${group}") people;
         dst = [tags.server];
         ip = tcp [kubeapiPort];
       }
-      {
-        src = pods;
-        dst = nodes;
-        ip = tcp [4244];
-      }
-      {
-        src = nodes ++ pods;
-        dst = pods;
-        ip = ["*"];
-      }
-    ];
+      ++ [
+        {
+          src = nodes;
+          dst = [tags.server];
+          ip = tcp ([kubeapiPort] ++ lib.optional (supervisorPort != null) supervisorPort);
+        }
+        {
+          src = [tags.server];
+          dst = [tags.server];
+          ip = tcp [2379 2380];
+        }
+        {
+          src = [tags.server];
+          dst = nodes;
+          ip = tcp [10250 beaconPort];
+        }
+        {
+          src = nodes;
+          dst = nodes;
+          ip = tcp [4240 4244] ++ ["icmp:*"];
+        }
+        # a pod asks the API and Hubble's peers with its own address
+        {
+          src = pods;
+          dst = [tags.server];
+          ip = tcp [kubeapiPort];
+        }
+        {
+          src = pods;
+          dst = nodes;
+          ip = tcp [4244];
+        }
+        {
+          src = nodes ++ pods;
+          dst = pods;
+          ip = ["*"];
+        }
+      ];
     routes = lib.genAttrs pods (_: nodes);
   };
 
@@ -155,6 +167,8 @@ in {
     # the tags of the machines that read this cluster's metrics
     scraperTags ? [],
     readerTags ? [],
+    # the Headscale users of those groups
+    people ? [],
     nodeName,
     dataDir,
   }: let
@@ -204,7 +218,8 @@ in {
         members = "${name}-members";
       }
       // lib.optionalAttrs (scraperTags != []) {scrapers = "${name}-scrapers";}
-      // lib.optionalAttrs (readerTags != []) {readers = "${name}-readers";};
+      // lib.optionalAttrs (readerTags != []) {readers = "${name}-readers";}
+      // lib.optionalAttrs (people != []) {people = "${name}-people";};
     haproxyConfig = "/run/${name}/haproxy.cfg";
     distroConfig = "/etc/rancher/${distroName}/config.yaml.d/50-tailnet-${instanceName}.yaml";
     program = pkgs.writers.writePython3 "tailnet-node" {flakeIgnore = ["E501"];} (builtins.readFile ./tailnet-node.py);
@@ -235,6 +250,11 @@ in {
       };
       "${name}-readers" = lib.mkIf (readerTags != []) {
         tags = readerTags;
+        required = false;
+        inherit run;
+      };
+      "${name}-people" = lib.mkIf (people != []) {
+        users = people;
         required = false;
         inherit run;
       };

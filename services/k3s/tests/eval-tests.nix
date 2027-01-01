@@ -3208,4 +3208,97 @@ in {
       };
     };
   };
+
+  # D301: the groups `network.people` names are a row of the tailnet's
+  # policy and a class of the server's own table, by the same setting.
+  test_tailnetPeople = let
+    evaled = people:
+      mkEvaled {
+        instances = {
+          net = {
+            module.name = "headscale";
+            module.input = "self";
+            roles = {
+              server.machines.gamma.settings = {
+                serverUrl = "https://hs.test";
+                baseDomain = "tail.test";
+                people = {
+                  developer = {
+                    users = ["dan"];
+                    reach = ["machines:22"];
+                  };
+                  guest.users = ["sam"];
+                };
+              };
+              client.machines = {
+                alpha = {};
+                beta = {};
+              };
+            };
+          };
+          wan = {
+            module.name = "netif";
+            module.input = "self";
+            roles.default.machines = lib.genAttrs ["alpha" "beta"] (_: {
+              settings.links.wan = {
+                interface = "eth7";
+                static.ipv4 = ["192.0.2.2/24"];
+                gateway.ipv4 = "192.0.2.1";
+              };
+            });
+          };
+          k3s = {
+            module.name = "k3s";
+            module.input = "self";
+            roles = {
+              server = {
+                settings.network = {
+                  tailnet = "net";
+                  inherit people;
+                };
+                machines.alpha.settings.clusterInit = true;
+              };
+              agent = {
+                settings.network = {
+                  tailnet = "net";
+                  inherit people;
+                };
+                machines.beta = {};
+              };
+            };
+          };
+        };
+      };
+    machines = people: (evaled people).config.nixosConfigurations;
+    table = config: config.networking.nftables.tables.kube-k3s-tailnet.content;
+    some = machines ["developer"];
+    none = machines [];
+    query = config: config.clanServices.tailnetPeers.queries.k3s-k3s-people or null;
+    policy = builtins.fromJSON some.gamma.config.environment.etc."headscale/net-policy.json".text;
+  in {
+    expr = {
+      inherit ((query some.alpha.config)) users;
+      waits = (query some.alpha.config).required;
+      worker = query some.beta.config;
+      row = lib.hasInfix "ip saddr @people4 return" (table some.alpha.config);
+      without = lib.hasInfix "people" (table none.alpha.config);
+      grant = lib.filter (grant: grant.src == ["group:developer"]) policy.grants;
+      unknown = failedAssertion (machines ["nope"]).alpha.config "network.people names nope";
+    };
+    expected = {
+      users = ["dan"];
+      waits = false;
+      worker = null;
+      row = true;
+      without = false;
+      grant = [
+        {
+          src = ["group:developer"];
+          dst = ["tag:k3s-server"];
+          ip = ["tcp:6443"];
+        }
+      ];
+      unknown = true;
+    };
+  };
 }

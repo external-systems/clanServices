@@ -40,6 +40,18 @@ in {
     };
   };
 
+  # People: the policy, the API's own gate, Kubernetes and Grafana (D301)
+  clanTests.tailnet-people = {
+    imports = [./tests/vm/people.nix];
+    clan = {
+      modules = {
+        inherit (self.clan.modules) headscale k3s netif;
+        monitoring = module;
+      };
+      inherit (self.lib) exportInterfaces;
+    };
+  };
+
   # specs/host-services.md §9: the targets are up, pods push through an
   # outage, nothing else is reachable.
   clanTests.monitoring = {

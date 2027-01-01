@@ -81,6 +81,8 @@ error.
 | `kubelet.args`, `apiServer.args` | `{}` | Allowlisted distro flags (DP-K12) |
 | `serviceSources.allowed` | `[]` | More sources a Service may name (D78) |
 | `podSecurity.enforce` | `baseline` | `privileged`, `baseline`, `restricted` |
+| `network.people` | `[]` | On a tailnet: groups of people whose devices reach the API port (§11.1, D301) |
+| `developers` | `[]` | People who change apps, not the cluster: a certificate each (§9.5, D301) |
 | `audit.enable` | `true` | API audit log |
 | `firewall.kubeletFromPods` | `false` | Open 10250 to the pod CIDRs |
 | `firewall.hostPolicy` | `audit` | On a site only: Cilium's host policy from the firewall matrix, `off`, `audit` or `enforce` (`specs/site.md` §6.2, D151, D178). Nothing on a fabric |
@@ -346,6 +348,7 @@ and `<distro>-hostile`.
 | --- | --- |
 | Agent token, HAProxy check certificate | every node |
 | Server token, admin kubeconfig | servers |
+| A developer's kubeconfig (D301) | no machine: the owner hands it over |
 | PKI (rke2) | every server |
 | PKI seed (k3s) | the `clusterInit` server |
 | ClusterMesh CA and leaves | the `clusterInit` server |
@@ -356,7 +359,7 @@ and `<distro>-hostile`.
   `K10<pin>::node:<secret>` (D78). The pin is the hash of the root
   certificate.
 - Secrets are encrypted at rest in etcd on both distros.
-- Certificate lives: admin kubeconfig 365 days; HAProxy check
+- Certificate lives: admin and developer kubeconfigs 365 days; HAProxy check
   certificate, ClusterMesh and Hubble leaves 3650 days; the monitoring
   certificate 365 days; CAs 3700 and 7300 days.
   Every serial is random.
@@ -433,6 +436,54 @@ Status: `proven` by `<distro>-hostile` (K50 to K53).
   all requests but the health paths.
 - No option sets these keys: there is no free-form distro config
   (DP-K12).
+
+### 9.5 Developers (D301)
+
+Status: `proven` by the VM suite `tailnet-people`. Source:
+`lib/kube-cluster/developers.nix`.
+
+Each name in `developers` has a client certificate of 365 days in the clan
+var `kube-developer-<name>-<instance>`. The binding names the user of that
+certificate, new at every generation, so a new one and a deploy of the
+`clusterInit` server revoke the old.
+
+| | |
+| --- | --- |
+| Read, in every namespace | workloads, pods and their logs, Services, ConfigMaps, events, nodes, namespaces, routes |
+| Write, in an open namespace | Deployments and the like, pods, exec, port-forward, Services, ConfigMaps, volume claims, Ingresses, NetworkPolicies, Jobs |
+| Never | Secrets, roles and bindings, service accounts and their tokens, nodes, namespaces, admission policies, custom resource definitions |
+
+- It is a role of its own. Kubernetes' `edit` reads every Secret and may act
+  as any service account.
+- **An open namespace** has the label `clan.lol/developers=allow`. RBAC
+  cannot leave a namespace out, so an admission policy refuses every other
+  write of a developer, exec too. `kubectl auth can-i` knows RBAC only and
+  says yes there. `kube-system` is never open.
+- The policy refuses an open namespace that admits privileged pods, and Pod
+  Security refuses privileged pods and host paths in the others: such a pod
+  is root on its node.
+- **What stays open:** who runs a pod in a namespace has what is in it. A
+  developer mounts a Secret of an open namespace whose name they know, reads
+  one in a running pod, and uses the namespace's service accounts. Keep
+  cluster credentials and a GitOps controller out of open namespaces.
+
+### 9.6 Pod and Service addresses from a person's device
+
+Not open today, for nobody, a super-admin neither. What a connection to a pod
+address would have to pass:
+
+| Step | Today |
+| --- | --- |
+| The route | each node offers its pod blocks as subnet routes of the tailnet |
+| The laptop | takes them only with `tailscale set --accept-routes` |
+| Headscale's policy | `reach = ["*"]` is every tailnet address, and a pod range is none. `reach` has no form for a range |
+| `clan-outside-to-pods` (§11.3) | refuses the device as `world`, unless the pod or its namespace has `clan.lol/outside=allow` |
+
+- That label opens the pod to the whole outside, not to the tailnet only.
+- Service addresses have no route on the tailnet.
+- Until then: `kubectl port-forward`, which the API server authorizes.
+- **Open point:** a narrower label that admits people of the tailnet only,
+  and with it a form of `reach` for a cluster's pods.
 
 ## 10. The bootstrap bundle
 
@@ -571,7 +622,7 @@ Status: `proven` by `<distro>-hostile`. Source:
 
 | Row | Ports | On | From |
 | --- | --- | --- | --- |
-| `api` | 6443 | servers | members, pod CIDRs |
+| `api` | 6443 | servers | members, pod CIDRs; on a tailnet also the devices of `network.people` (D301) |
 | `supervisor` (rke2) | 9345 | servers | members |
 | `kubelet` | 10250 | every node | servers (pod CIDRs only with `firewall.kubeletFromPods`) |
 | `hubble` | 4244 | every node | the pod CIDRs of every cluster of the mesh group (D96); the server wants the group's client certificate (hostile K29) |

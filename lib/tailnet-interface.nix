@@ -33,13 +33,19 @@ in {
     grants = mkOption {
       type = types.listOf (types.submodule {
         options = {
-          src = strings "Who: tags and prefixes.";
+          src = strings "Who: tags, prefixes, and groups of people (`group:<name>`).";
           dst = strings "To whom: tags and prefixes.";
           ip = strings "What: `tcp:443`, `icmp:*`, or a protocol number such as `41:*`. `*` means TCP, UDP and ICMP only.";
         };
       });
       default = [];
       description = "Rows of the policy. What no row names is refused.";
+    };
+    people = mkOption {
+      type = types.attrsOf (types.listOf types.str);
+      default = {};
+      example = {developer = ["dan"];};
+      description = "The groups of people and their users. Only the `headscale` server exports it (D301).";
     };
     routes = mkOption {
       type = types.attrsOf (types.listOf tag);

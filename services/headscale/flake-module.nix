@@ -21,6 +21,10 @@ in {
       RELAY_ADMISSION=${./relay_admission.py} python3 ${./tests/test_relay_admission.py}
       touch $out
     '';
+    checks.headscale-names = pkgs.runCommand "headscale-names-check" {nativeBuildInputs = [pkgs.python3];} ''
+      NAMES=${./names.py} python3 ${./tests/test_names.py}
+      touch $out
+    '';
     nix-unit.tests.headscale = import ./tests/eval-tests.nix {
       inherit module lib;
       inherit (self.lib) exportInterfaces;
