@@ -283,9 +283,9 @@ in {
         # none (disable-cloud-controller), passes the kubelet no cloud
         # flag, and the node keeps no cloud startup taint.
         with subtest("no cloud controller: no pod, no kubelet cloud flag, no cloud taint (DP-K16)"):
-            pods = alpha.succeed("kubectl get pods -A -o jsonpath='{.items[*].metadata.name}'").split()
-            control("K90 the pod listing shows the cluster's own controllers", any(p.startswith("cilium-operator") for p in pods), f"{pods}")
-            ccm = [p for p in pods if "cloud-controller" in p]
+            running = alpha.succeed("kubectl get pods -A -o jsonpath='{.items[*].metadata.name}'").split()
+            control("K90 the pod listing shows the cluster's own controllers", any(p.startswith("cilium-operator") for p in running), f"{running}")
+            ccm = [p for p in running if "cloud-controller" in p]
             verdict("K90 no cloud-controller-manager pod runs", ccm == [], f"{ccm}")
             ${indent 8 (
       if k3s

@@ -164,6 +164,10 @@ in {
         return f"ip netns exec {name}"
 
 
+    def url(address, port, path="/"):
+        return f"http://[{address}]:{port}{path}" if ":" in address else f"http://{address}:{port}{path}"
+
+
     def http_code(machine, url, prefix="", header=""):
         return machine.succeed(f"{prefix} curl -sk -m 5 -o /dev/null -w '%{{http_code}}' {header} {url} || true").strip()[-3:]
 
@@ -224,6 +228,7 @@ in {
         alpha_pod4, alpha_pod6 = pod_ips("hostile-alpha")
         in_pod = pod_netns(beta, "hostile")
         in_pod_alpha = pod_netns(alpha, "hostile-alpha")
+        api_vip = alpha.succeed(f"{KUBECTL} get svc kubernetes -o jsonpath='{{.spec.clusterIP}}'").strip()
         # the pod network works: the attacks below fail for a reason
         beta.wait_until_succeeds(f"{in_pod} curl -s -m 5 -o /dev/null http://{web4}:8080/", timeout=120)
 
