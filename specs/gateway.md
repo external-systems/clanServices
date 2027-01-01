@@ -56,16 +56,16 @@ in. Full text: the old `specs/gateway.md` (git commit `07b4427`) §2 and §14.
 | G15 | proven | CoreRAD sends router advertisements: every /64 on the link, RDNSS, DNSSL. It does not react to a prefix change (G22 does). | `router` `ROUTER_RA_OK` |
 | G16 | planned (later: an office site with two carriers; owner, 2026-11-30) | Two WANs on one router: failover changes one nft rule, no route. Locked criteria: move only when every target fails for several rounds, move back after minutes, zero moves at 30 % loss. The deleted fixture suite `gateway-dual-wan` (git keeps it) did not meet them. | none |
 | G17 | planned (later: an office site with two carriers; owner, 2026-11-30) | Several routers on one site (VRRP, kea HA; WAN modes `dhcp` and `bgp`). Design only, after G16. | none |
-| G18 | built | Metrics: exposed on the fabric address, never a zone or the WAN. CoreDNS (9153) and CoreRAD (9430) serve on `clanServices.gateway.router.metricsAddress`: `::1` by default, the fabric loopback when the machine is a `monitoring` target, whose server then scrapes them (review 2026-12-08, R33). Stable rule comments. | nix-unit `test_hookStaticAndPods` (the hook's settings); no suite boots a monitored router |
+| G18 | built | Metrics: never on a zone or the WAN. CoreDNS (9153) and CoreRAD (9430) serve on `clanServices.gateway.router.metricsAddress`: `::1` by default. `monitoring` does not scrape them over the tailnet yet. Stable rule comments. | nix-unit `test_hookStaticAndPods` (the hook's settings); no suite boots a monitored router |
 | G19 | planned | Flow records and capture are a later slice. | none |
 | G20 | proven (`translated`) | A public service prefix: one /64 of the delegation (`servicePrefix.subnet`) is rewritten to a stable /64 (`servicePrefix.stable`), host part kept. `expose` lists the pinholes; the WAN reaches nothing else there. A LAN host that calls a public service address is answered through the router (hairpin). Planned: `literal` mode. | `router` (G20 phase, `ROUTER_HOOK_OK`) |
-| G21 | deleted (owner, 2026-11-30) | Owned address space is announced by a `routed-fabric` border only. Neither service renders a BGP session. Design only. | none |
+| G21 | deleted (owner, 2026-11-30) | Owned address space is announced by neither service renders a BGP session. Design only. | none |
 | G22 | proven | A prefix change is handled, not waited out. A hook retires the old prefix (advertised deprecated, 2 h), replaces the service rule, keeps state on disk, and rejects a LAN source outside the delegation at once. Amended by G30, G31. | `router` `ROUTER_HOOK_OK` |
 | G25 | proven | Ownership by link. The router's table judges a packet only when it enters or leaves by a router link (WAN or zone link). The NixOS firewall stays on (eval assertion); on a router link a packet passes both. Crossing to unzoned links is named: `zones.<z>.fabric`, `zones.<z>.hostPorts`, `wanPorts`. A zone link is never a Cilium device (eval refusal in k3s, rke2). | `router-kube` `ROUTER_KUBE_OK`; nix-unit `test_ownLinksOnly`, `test_node` |
 | G29 | proven | The router's two firewalls render from one value (`offered`, per link). ICMP is accepted by type; echo over 20/s (burst 40) is dropped ahead of connection tracking. A router needs a zone. The service /64 alone runs the hook. `ifstate.service` is after `nftables.service`. | `router` R17, R19, R20; nix-unit `test_bothFirewallsAgree`, `test_wanPortsBothFirewalls`, `test_noZones` |
 | G30 | proven | The prefix hook takes a delegation only when it is global unicast, a /32 to a /64, overlaps none of the router's own prefixes; at most 8. The hook runs in a sandbox. | `router` R18; nix-unit `test_hookSandboxed` |
 | G31 | built | PD file contract (netif N16): prefixes = the delegation; an empty file = lost, retire at once; no file = no answer since boot. No file in the first 120 s of uptime keeps the stored prefix; a timer runs the hook at 125 s. | `router` R23, R24; `router` (hook phase); nix-unit `test_hookRecheckTimer`. No run is recorded in the specs |
-| G32 | built | `zones.<z>.fabric = true` is the one option towards the fabric (§5.3). The router translates nothing towards the fabric: the zone's static networks are its fabric origin (D77). A zone host is `world` for Cilium (H21). | `router-kube` `ROUTER_KUBE_H21_OK`, `ROUTER_KUBE_DENY_OK`; nix-unit `test_fabricOrigin`, `test_fabricZoneFact`. No run is recorded in the specs. Gap X-5 |
+| G32 | built | `zones.<z>.fabric = true` is the one option towards the cluster (§5.3). The name is older than the tailnet. The router translates nothing. Since D300 the zone's networks are not carried to other nodes. A zone host is `world` for Cilium (H21). | `router-kube` `ROUTER_KUBE_H21_OK`, `ROUTER_KUBE_DENY_OK`; nix-unit `test_fabricZoneFact`. No run is recorded in the specs. Gap X-5 |
 | G39 | proven | A router cannot lock out its own deploy path (DP-G7, Q5). A zone's `ssh` opens `services.openssh.ports`. The link that holds a declared deploy address must offer every sshd port: eval error. A deploy address that is no static address of the machine (a name, a DHCP address) needs `deployZone`: a zone, the WAN zone, or `"unzoned"`. clan's default host name is no declared address. | `router` `ROUTER_DEPLOY_PATH_OK`; nix-unit `test_deployPath` (9 cases) |
 | G40 | proven | A forged router advertisement on the WAN moves no zone address (DP-G8). A WAN with a DHCPv6 address takes no prefix from an advertisement (`accept_ra_pinfo = 0`, `autoconf = 0`). On every WAN that listens to advertisements the zones' static IPv6 prefixes are looked up in table 250 ahead of `main`. | `router` R25 |
 | G41 | proven | A zone host sends only with a source that is routed back to its zone link (DP-S2): `fib saddr . iif oif missing` drops in prerouting raw, ahead of connection tracking. Exempt: the unspecified address. On a router that is a kube node the shared source filter allows a fabric zone's own networks on that zone's link. | `router` R26, R13, R14 |
@@ -144,17 +144,15 @@ The SSH ports are the ones sshd listens on (G39). A link the machine is deployed
    directions. The rule for packets from the zone is stateless: Cilium
    sends a pod's packets out of the zone link past netfilter.
 2. **Fact.** The zone's links join `clan.networkFacts.fabricInside`
-   (D73), so routed-fabric's guard lets the zone's hosts reach fabric
-   addresses through this machine.
-3. **Export.** The zone's static networks become
-   `fabric_origin.prefixes` (D77). routed-fabric originates them from
-   this member only; every member routes them here. The router
-   translates nothing. A zone host keeps its address on every node, so
-   Cilium sees `world`: it reaches only pods labelled
-   `clan.lol/outside=allow` (H21).
+   (D73), so the cluster's guards let the zone's hosts reach pods and
+   Services on this machine.
+3. **The sender.** The router translates nothing. A zone host keeps its
+   address, so Cilium sees `world`: it reaches only pods labelled
+   `clan.lol/outside=allow` (H21). Since D300 the zone's networks are not
+   carried to other nodes: a pod elsewhere has no way back to the zone.
 
 Off (default): the router drops what the zone sends to an unzoned
-link. Delegated prefixes are runtime values and stay out of the origin.
+link.
 
 Other crossings: unzoned links always reach the WAN.
 `zones.<z>.hostPorts` lets a zone reach the ports the machine opens to
@@ -168,7 +166,7 @@ joins Cilium's `devices` and a zone link never does (D71).
   name, plus one (a collision fails eval). Leases persist.
 - CoreDNS: only when a zone has an address. One `bind` per zone
   address; `hosts` records, a hosts-file blocklist, `forward` (TLS with
-  `tlsServerName`), `cache 30`, metrics on `metricsAddress` port 9153 (`[::1]`, or the fabric loopback on a monitoring target, G18).
+  `tlsServerName`), `cache 30`, metrics on `metricsAddress` port 9153 (`[::1]`, G18).
 - CoreRAD: only with a zone that takes a delegated /64. Its config is
   the hook's runtime file `/run/router/corerad.toml`. Lifetimes:
   preferred 45 min, valid 90 min. Metrics on `metricsAddress` port 9430 (G18).
@@ -248,7 +246,7 @@ Testable invariants:
 |---|---|---|
 | I16 | From the WAN the router accepts: established, listed ICMP types, DHCP client replies, `wanPorts` | `router` R01 to R06, R17, R19 |
 | I17 | WAN to LAN: established and `expose` pinholes only | R07, R08 |
-| I18 | Zone to zone: default deny. Zone to fabric: only with `fabric = true` | R10 to R14; `router-kube` |
+| I18 | Zone to zone: default deny. Zone to the cluster: only with `fabric = true` | R10 to R14; `router-kube` |
 | I19 | On a router link a packet passes both firewalls, rendered from one value | R17; nix-unit `test_bothFirewallsAgree` |
 | I20 | The delegated set holds only usable prefixes, at most 8 | R18 |
 | I21 | A restart or failed run of the hook in the boot window never retires the stored prefix | R23 |
@@ -336,7 +334,7 @@ Code comments cite sections of the old file. Each resolves here.
 | §14.1 point 1, §14.1 point 2 | the service exists (G1); G16 (open points), G17, G19, G21 are frozen: written, not built (`planned`) |
 | §14.2 | D71 |
 | §14.3 | G20 (hairpin) |
-| §16.3 | history; the items are kube, routed-fabric and netif |
+| §16.3 | history; the items are kube and netif |
 | §16.4 | conntrack in FORWARD is not reliable on a Cilium device: §5.3 |
 | §17 (G7), §17 (G10), §17 (G13), §17 (G14) | the table below |
 

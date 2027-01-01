@@ -11,7 +11,8 @@ instance name. Read a unit's messages with
 | --- | --- |
 | Host network (netif) | `journalctl -u ifstate -o cat` (lines start `netif-apply:`); `netif-guard status` |
 | Guards (forward table, source filter, lockdown) | `journalctl -u clan-guard-verifier -o cat`; `nft list tables` |
-| Fabric | `vtysh -c 'show bgp summary'`, `vtysh -c 'show bfd peers'`, `wg show` |
+| Tailnet | `tailscale status`, `tailscale ping <machine>`, `tailscale netcheck` |
+| Routes of a cluster | `vtysh -c 'show bgp summary'`, `vtysh -c 'show bfd peers'` |
 | Bundle writer (the `clusterInit` server) | `<distro>-<instance>-bootstrap-apply`, timer `<distro>-<instance>-bootstrap-repair` |
 | Guards keeper and drift report (every server) | `<distro>-<instance>-guards` (timer, every 5 minutes) |
 | Guard policy files (every node) | `<distro>-<instance>-static-policies`, directory `/var/lib/clan-cnp` |
@@ -22,22 +23,20 @@ instance name. Read a unit's messages with
 
 - **`Idle (PfxCt)`**: the neighbour sent more routes than the contract
   allows, and FRR tore the session down (DP-F5). It retries after five
-  minutes. A fabric session counts at most 1024 LoadBalancer routes per
+  minutes. A session counts at most 1024 LoadBalancer routes per
   cluster and family; the pool budget makes that unreachable from
   Services, so a flood means a neighbour announces what it should not.
   Find it in `show bgp neighbors <peer>` and fix that machine.
-- **`Active` or `Connect`** and `wg show` has no recent handshake on the
-  link: the WireGuard link is down. Check the peer's endpoint (an IP
-  literal), the underlay route to it, and that the UDP port is open on
-  the underlay.
-- **Established, but BFD down or flapping**: often an MTU problem.
-  WireGuard's MTU is the underlay MTU minus 80 (floor 1280). A cloud
-  underlay of 1450 needs `underlayMtu = 1450` or a netif link with that
-  `mtu` or `pathMtu`.
+- **`Active` or `Connect`**: the neighbour does not answer over the
+  tailnet. `tailscale ping <machine>` says whether it is reached, and if
+  the path is direct or through a relay. A machine without the cluster's
+  tag is refused by Headscale's policy: `tailscale status --json` shows
+  its tags, and a new tag needs a new join key.
+- **Established, but BFD down or flapping**: the path is bad. Look at the
+  loss and the time with `tailscale ping`, and at the MTU of the links
+  under the tailnet.
 - **The node's own session to Cilium (`::1`)** is down: check the Cilium
   agent on that node (`kubectl -n kube-system get pods -o wide`).
-- **A drained member** (`drained = true`, or `fabric-drain on`) keeps its
-  sessions up but sends traffic elsewhere (graceful shutdown).
 
 ## `guard missing (...): lockdown loaded`
 
@@ -187,7 +186,7 @@ Messages at create time, from the admission policies:
 
 At evaluation, a pool budget error reads
 `... pools hold more than 1024 addresses ...`: a cluster's private
-pools together (the fabric pool included), and its public pools
+pools together (`<cluster>-fabric` included), and its public pools
 together, hold at most 1024 addresses per family (DP-F5). Use smaller
 blocks (an IPv6 /118 holds 1024).
 

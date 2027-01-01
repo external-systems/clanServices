@@ -46,7 +46,7 @@ in NixOS VM tests. Right arrow for the next topic, down arrow for detail.
 <text x="480" y="162" font-size="22" text-anchor="start"><tspan class="mono">netif</tspan> · host links (IfState)</text>
 <rect x="410" y="195" width="360" height="56" rx="10" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
 <image href="icons/wireguard.svg" x="425" y="205" width="36" height="36"/>
-<text x="480" y="231" font-size="22" text-anchor="start"><tspan class="mono">routed-fabric</tspan> · WG + FRR</text>
+<text x="480" y="231" font-size="22" text-anchor="start"><tspan class="mono">headscale</tspan> · the tailnet</text>
 <rect x="410" y="265" width="360" height="56" rx="10" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
 <image href="icons/cncf-k3s.svg" x="425" y="277" width="36" height="32"/>
 <text x="480" y="302" font-size="22" text-anchor="start"><tspan class="mono">k3s</tspan> or <tspan class="mono">rke2</tspan> · distro + PKI</text>
@@ -70,7 +70,7 @@ in NixOS VM tests. Right arrow for the next topic, down arrow for detail.
 <image href="icons/lucide-server.svg" x="1055" y="239" width="30" height="30"/>
 <rect x="880" y="310" width="290" height="110" rx="14" stroke="#8fa876" stroke-width="2" fill="#8fa876"/>
 <image href="icons/lucide-router.svg" x="900" y="335" width="36" height="36"/>
-<text x="1050" y="360" font-size="23" text-anchor="middle">admins · borders</text>
+<text x="1050" y="360" font-size="23" text-anchor="middle">admins · entries</text>
 <text x="1050" y="392" font-size="18" fill="#b0aea5" text-anchor="middle">routes only, no cluster</text>
 </g>
 <g class="fragment fade-in" data-fragment-index="3">
@@ -85,7 +85,7 @@ Note:
 Everything starts from the clan inventory: machines, tags and service
 instances. The clanServices in this repo turn it into host links, an
 encrypted transport, a Kubernetes distro and a Cilium bundle. Out come
-clusters plus machines that only need routes, like admin laptops and border
+clusters plus machines that only need routes, like admin laptops and entry
 routers. After day one, a GitOps repo of your choice owns the day-2
 products; Cilium and the guards stay with Nix.
 
@@ -112,7 +112,7 @@ products; Cilium and the guards stay with Nix.
 <b>Data plane</b>
 <span class="muted" style="display:block">packets flow correctly</span>
 <ul>
-<li>Cilium multi-pool, native routing</li>
+<li>Cilium native routing, no tunnel</li>
 <li>FRR: BGP, BFD, Zebra</li>
 <li>WireGuard per adjacency</li>
 <li>ClusterMesh with selective peers</li>
@@ -147,16 +147,16 @@ render it from the host.
 
 <div style="width:92%; margin:0 auto">
 <div class="layer" style="border-left-color:#b0aea5"><span><img src="icons/flux-cd.svg" alt=""><img src="icons/cncf-argo.svg" alt=""><b>Day two</b> · GitOps</span><span>operator-owned, never clan-rendered</span></div>
-<div class="layer" style="border-left-color:#c9789a"><span><img src="icons/cilium.svg" alt=""><b>Networking</b> · Cilium</span><span>multi-pool, native routing, ClusterMesh</span></div>
+<div class="layer" style="border-left-color:#c9789a"><span><img src="icons/cilium.svg" alt=""><b>Networking</b> · Cilium</span><span>native routing, no tunnel</span></div>
 <div class="layer" style="border-left-color:#8fa876"><span><img src="icons/cncf-k3s.svg" alt=""><img src="icons/rancher.svg" alt=""><b>Distro</b> · k3s, rke2</span><span>thin services over one shared lib</span></div>
-<div class="layer" style="border-left-color:#d97757"><span><img src="icons/wireguard.svg" alt=""><img src="icons/lucide-route.svg" alt=""><b>Transport</b> · WireGuard + FRR</span><span><code>routed-fabric</code>, native routing</span></div>
+<div class="layer" style="border-left-color:#d97757"><span><img src="icons/wireguard.svg" alt=""><img src="icons/lucide-route.svg" alt=""><b>Transport</b> · the tailnet</span><span><code>headscale</code>, one network for all machines</span></div>
 <div class="layer" style="border-left-color:#6a9bcc"><span><img src="icons/nixos.svg" alt=""><img src="icons/lucide-network.svg" alt=""><b>Host</b> · NixOS + IfState</span><span><code>netif</code>, live reconcile, no reboot</span></div>
 <div class="layer" style="border-left-color:#e3c08d"><span><img src="icons/lucide-package.svg" alt=""><b>Packaging</b> · <code>pkgs</code> flake</span><span>pins, overlays, airgap artifacts</span></div>
 </div>
 
 Note:
 Read it bottom up. The pkgs flake pins nixpkgs and builds every artifact.
-NixOS and IfState own the host links. WireGuard and FRR carry traffic
+NixOS and IfState own the host links. The tailnet carries traffic
 between hosts. k3s or rke2 run on top, Cilium does pod networking, and the
 operator's GitOps repo owns everything above that.
 
@@ -199,7 +199,7 @@ operator's GitOps repo owns everything above that.
 </ul>
 
 Note:
-netif is multi-instance: one instance per site or segment, each owning
+netif is multi-instance: one instance per segment, each owning
 specific links. It renders a single IfState configuration per host, and
 IfState reconciles the kernel over netlink without a reboot. FRR and
 Cilium own their own objects; IfState is told to leave them alone.
@@ -210,196 +210,97 @@ Cilium own their own objects; IfState is told to leave them alone.
 
 <p class="kicker">Transport</p>
 
-## routed-fabric: leaves and spines
+## One tailnet under everything
 
 <div class="diagram">
-<svg class="sketch" viewBox="0 0 1200 470" style="max-height:440px" xmlns="http://www.w3.org/2000/svg">
-<rect x="330" y="40" width="180" height="100" rx="14" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<image href="icons/lucide-server.svg" x="345" y="62" width="40" height="40"/>
-<text x="450" y="85" font-size="24" text-anchor="middle">spine-1</text>
-<text x="450" y="115" font-size="17" fill="#b0aea5" text-anchor="middle">FRR · BFD</text>
-<rect x="690" y="40" width="180" height="100" rx="14" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<image href="icons/lucide-server.svg" x="705" y="62" width="40" height="40"/>
-<text x="810" y="85" font-size="24" text-anchor="middle">spine-2</text>
-<text x="810" y="115" font-size="17" fill="#b0aea5" text-anchor="middle">FRR · BFD</text>
-<line x1="515" y1="90" x2="685" y2="90" stroke="#e3c08d" stroke-width="2" data-dash/>
-<rect x="95" y="320" width="170" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<image href="icons/cncf-k3s.svg" x="110" y="335" width="36" height="30"/>
-<text x="200" y="358" font-size="21" text-anchor="middle">k3s node</text>
-<text x="180" y="392" font-size="16" fill="#b0aea5" text-anchor="middle">leaf</text>
-<rect x="375" y="320" width="170" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<image href="icons/rancher.svg" x="388" y="340" width="40" height="20"/>
-<text x="482" y="358" font-size="21" text-anchor="middle">rke2 node</text>
-<text x="460" y="392" font-size="16" fill="#b0aea5" text-anchor="middle">leaf</text>
-<rect x="655" y="320" width="170" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<image href="icons/lucide-user.svg" x="670" y="333" width="34" height="34"/>
-<text x="760" y="358" font-size="21" text-anchor="middle">admin</text>
-<text x="740" y="392" font-size="16" fill="#b0aea5" text-anchor="middle">leaf</text>
-<rect x="935" y="320" width="170" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<image href="icons/lucide-house.svg" x="950" y="333" width="34" height="34"/>
-<text x="1040" y="358" font-size="21" text-anchor="middle">home</text>
-<text x="1020" y="392" font-size="16" fill="#b0aea5" text-anchor="middle">leaf behind NAT</text>
+<svg class="sketch" viewBox="0 0 1200 440" style="max-height:420px" xmlns="http://www.w3.org/2000/svg">
+<rect x="500" y="30" width="200" height="90" rx="14" stroke="#d97757" stroke-width="2" fill="#d97757"/>
+<image href="icons/lucide-server.svg" x="514" y="56" width="36" height="36"/>
+<text x="620" y="70" font-size="21" text-anchor="middle">Headscale</text>
+<text x="620" y="98" font-size="16" fill="#b0aea5" text-anchor="middle">names, keys, policy</text>
+<rect x="60" y="310" width="200" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
+<image href="icons/cncf-k3s.svg" x="74" y="336" width="36" height="36"/>
+<text x="180" y="350" font-size="21" text-anchor="middle">node</text>
+<text x="180" y="378" font-size="16" fill="#b0aea5" text-anchor="middle">server</text>
+<rect x="350" y="310" width="200" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
+<image href="icons/cncf-k3s.svg" x="364" y="336" width="36" height="36"/>
+<text x="470" y="350" font-size="21" text-anchor="middle">node</text>
+<text x="470" y="378" font-size="16" fill="#b0aea5" text-anchor="middle">agent</text>
+<rect x="640" y="310" width="200" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
+<image href="icons/lucide-server.svg" x="654" y="336" width="36" height="36"/>
+<text x="760" y="350" font-size="21" text-anchor="middle">monitoring</text>
+<text x="760" y="378" font-size="16" fill="#b0aea5" text-anchor="middle">no node</text>
+<rect x="930" y="310" width="200" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
+<image href="icons/lucide-user.svg" x="944" y="336" width="36" height="36"/>
+<text x="1050" y="350" font-size="21" text-anchor="middle">laptop</text>
+<text x="1050" y="378" font-size="16" fill="#b0aea5" text-anchor="middle">anywhere</text>
+<line x1="265" y1="355" x2="345" y2="355" stroke="#8fa876" stroke-width="3"/>
+<line x1="555" y1="355" x2="635" y2="355" stroke="#8fa876" stroke-width="3"/>
+<line x1="845" y1="355" x2="925" y2="355" stroke="#8fa876" stroke-width="3"/>
 <g class="fragment fade-in" data-fragment-index="1">
-<line x1="180" y1="315" x2="420" y2="145" stroke="#d97757" stroke-width="2"/>
-<line x1="180" y1="315" x2="780" y2="145" stroke="#d97757" stroke-width="2"/>
-<line x1="460" y1="315" x2="430" y2="145" stroke="#d97757" stroke-width="2"/>
-<line x1="460" y1="315" x2="790" y2="145" stroke="#d97757" stroke-width="2"/>
-<line x1="740" y1="315" x2="440" y2="145" stroke="#d97757" stroke-width="2"/>
-<line x1="740" y1="315" x2="800" y2="145" stroke="#d97757" stroke-width="2"/>
-<line x1="1020" y1="315" x2="460" y2="145" stroke="#d97757" stroke-width="2"/>
-<line x1="1020" y1="315" x2="820" y2="145" stroke="#d97757" stroke-width="2"/>
-<image href="icons/wireguard.svg" x="40" y="180" width="40" height="40"/>
-<text x="90" y="198" font-size="20" text-anchor="start">each line: one WireGuard</text>
-<text x="90" y="224" font-size="20" text-anchor="start">interface + eBGP + BFD</text>
+<line x1="560" y1="125" x2="170" y2="305" stroke="#e3c08d" stroke-width="2" data-dash/>
+<line x1="590" y1="125" x2="460" y2="305" stroke="#e3c08d" stroke-width="2" data-dash/>
+<line x1="615" y1="125" x2="740" y2="305" stroke="#e3c08d" stroke-width="2" data-dash/>
+<line x1="645" y1="125" x2="1030" y2="305" stroke="#e3c08d" stroke-width="2" data-dash/>
+<text x="130" y="180" font-size="20" fill="#e3c08d" text-anchor="start">dashed: who exists, who may talk</text>
+<text x="130" y="210" font-size="20" fill="#8fa876" text-anchor="start">solid: WireGuard, machine to machine</text>
 </g>
 </svg>
 </div>
 
-<p class="fragment fade-up">Two spines = <strong>active-active ECMP</strong>. Leaves never carry transit.</p>
-
-<p class="hint">↓ why one interface per pair · a packet's path</p>
+<p class="fragment fade-up">Peers are found <strong>by tag</strong>: a new node needs no deploy on the others.</p>
 
 Note:
-Every leaf peers with every spine, and spines peer with each other.
-Each pair gets its own WireGuard interface with eBGP and BFD on top.
-Spines readvertise with next-hop-self; leaves never carry transit. No
-fabric machine peers with an upstream router: public ingress is edge
-ECMP.
-
---
-
-<!-- .slide: data-transition="fade" -->
-
-## Why one interface per pair?
-
-<div class="diagram">
-<svg class="sketch" viewBox="0 0 1200 380" style="max-height:380px" xmlns="http://www.w3.org/2000/svg">
-<text x="290" y="36" font-size="26" fill="#c9789a" text-anchor="middle">one wg0, two peers</text>
-<rect x="190" y="240" width="200" height="80" rx="12" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<text x="290" y="288" font-size="22" text-anchor="middle" class="mono">leaf · wg0</text>
-<rect x="60" y="70" width="170" height="70" rx="12" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<text x="145" y="113" font-size="22" text-anchor="middle">spine-1</text>
-<rect x="350" y="70" width="170" height="70" rx="12" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<text x="435" y="113" font-size="22" text-anchor="middle">spine-2</text>
-<line x1="260" y1="235" x2="160" y2="145" stroke="#faf9f5" stroke-width="2"/>
-<line x1="320" y1="235" x2="420" y2="145" stroke="#faf9f5" stroke-width="2"/>
-<line x1="265" y1="165" x2="315" y2="215" stroke="#c9789a" stroke-width="4"/>
-<line x1="315" y1="165" x2="265" y2="215" stroke="#c9789a" stroke-width="4"/>
-<text x="290" y="355" font-size="19" fill="#b0aea5" text-anchor="middle">AllowedIPs cannot overlap: one peer wins</text>
-<line x1="600" y1="40" x2="600" y2="340" stroke="#363430" stroke-width="2" data-dash/>
-<g class="fragment fade-in">
-<text x="910" y="36" font-size="26" fill="#8fa876" text-anchor="middle">wg-s1 + wg-s2</text>
-<rect x="810" y="240" width="200" height="80" rx="12" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<text x="910" y="288" font-size="22" text-anchor="middle">leaf</text>
-<rect x="680" y="70" width="170" height="70" rx="12" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<text x="765" y="113" font-size="22" text-anchor="middle">spine-1</text>
-<rect x="970" y="70" width="170" height="70" rx="12" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<text x="1055" y="113" font-size="22" text-anchor="middle">spine-2</text>
-<line x1="860" y1="235" x2="780" y2="145" stroke="#8fa876" stroke-width="2"/>
-<line x1="960" y1="235" x2="1040" y2="145" stroke="#8fa876" stroke-width="2"/>
-<text x="790" y="200" font-size="18" text-anchor="end" class="mono">wg-s1</text>
-<text x="1030" y="200" font-size="18" text-anchor="start" class="mono">wg-s2</text>
-<text x="910" y="355" font-size="19" fill="#b0aea5" text-anchor="middle">pods via wg-s1 and wg-s2: kernel ECMP</text>
-</g>
-</svg>
-</div>
-
-Note:
-WireGuard AllowedIPs is both the routing table and the inbound source
-filter. Two peers on one interface cannot both own the same prefixes, so
-ECMP is impossible there. One interface per pair gives Linux two routes to
-choose from, and BFD pulls a dead one out.
-
---
-
-<!-- .slide: data-transition="fade" -->
-
-## A packet's path, native routing
-
-<div class="diagram">
-<svg class="sketch" viewBox="0 0 1200 300" style="max-height:300px" xmlns="http://www.w3.org/2000/svg">
-<rect x="10" y="90" width="170" height="110" rx="12" stroke="#c9789a" stroke-width="2" fill="#c9789a"/>
-<image href="icons/cilium.svg" x="72" y="104" width="46" height="46"/>
-<text x="95" y="180" font-size="20" text-anchor="middle">pod on leaf A</text>
-<line x1="185" y1="145" x2="235" y2="145" stroke="#faf9f5" stroke-width="2" data-arrow/>
-<rect x="240" y="90" width="170" height="110" rx="12" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<image href="icons/lucide-route.svg" x="302" y="104" width="46" height="46"/>
-<text x="325" y="180" font-size="20" text-anchor="middle">kernel FIB</text>
-<line x1="415" y1="145" x2="465" y2="145" stroke="#faf9f5" stroke-width="2" data-arrow/>
-<rect x="470" y="90" width="170" height="110" rx="12" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<image href="icons/wireguard.svg" x="532" y="104" width="46" height="46"/>
-<text x="555" y="180" font-size="20" text-anchor="middle" class="mono">wg-s1</text>
-<line x1="645" y1="145" x2="695" y2="145" stroke="#faf9f5" stroke-width="2" data-arrow/>
-<rect x="700" y="90" width="170" height="110" rx="12" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<image href="icons/lucide-server.svg" x="762" y="104" width="46" height="46"/>
-<text x="785" y="180" font-size="20" text-anchor="middle">spine-1</text>
-<line x1="875" y1="145" x2="925" y2="145" stroke="#faf9f5" stroke-width="2" data-arrow/>
-<rect x="930" y="90" width="250" height="110" rx="12" stroke="#c9789a" stroke-width="2" fill="#c9789a"/>
-<image href="icons/cilium.svg" x="1032" y="104" width="46" height="46"/>
-<text x="1055" y="180" font-size="20" text-anchor="middle">pod on leaf B</text>
-<text x="325" y="240" font-size="18" fill="#b0aea5" text-anchor="middle">route learned by FRR</text>
-<text x="785" y="240" font-size="18" fill="#b0aea5" text-anchor="middle">next-hop-self</text>
-<text x="600" y="50" font-size="22" fill="#e3c08d" text-anchor="middle">no VXLAN: pods are routed like any other prefix</text>
-</svg>
-</div>
-
-Note:
-In the native profile Cilium hands non-local pod traffic to the kernel.
-FRR has already installed the remote pod pools, so the FIB sends the
-packet into a WireGuard interface towards a spine, which forwards it to
-the right leaf.
+The clan runs its own Headscale. Machines talk directly over WireGuard, or
+through a relay when no direct path exists. The policy between them is
+generated from what each service exports. Cilium routes pods natively over
+it, without a tunnel of its own.
 
 ---
 
-<p class="kicker">Transport</p>
+<p class="kicker">Public traffic</p>
 
-## One way to connect nodes
+## The entry spreads, the client's address stays
 
-<div class="cols">
-<div>
-<p class="kicker">routed-fabric · native</p>
 <div class="diagram">
-<svg class="sketch" viewBox="0 0 520 240" xmlns="http://www.w3.org/2000/svg">
-<circle cx="170" cy="50" r="30" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<circle cx="350" cy="50" r="30" stroke="#d97757" stroke-width="2" fill="#d97757"/>
-<circle cx="80" cy="190" r="26" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<circle cx="200" cy="190" r="26" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<circle cx="320" cy="190" r="26" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<circle cx="440" cy="190" r="26" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
-<line x1="80" y1="164" x2="170" y2="80" stroke="#faf9f5" stroke-width="1.5"/>
-<line x1="80" y1="164" x2="350" y2="80" stroke="#faf9f5" stroke-width="1.5"/>
-<line x1="200" y1="164" x2="170" y2="80" stroke="#faf9f5" stroke-width="1.5"/>
-<line x1="200" y1="164" x2="350" y2="80" stroke="#faf9f5" stroke-width="1.5"/>
-<line x1="320" y1="164" x2="170" y2="80" stroke="#faf9f5" stroke-width="1.5"/>
-<line x1="320" y1="164" x2="350" y2="80" stroke="#faf9f5" stroke-width="1.5"/>
-<line x1="440" y1="164" x2="170" y2="80" stroke="#faf9f5" stroke-width="1.5"/>
-<line x1="440" y1="164" x2="350" y2="80" stroke="#faf9f5" stroke-width="1.5"/>
-<line x1="200" y1="50" x2="320" y2="50" stroke="#e3c08d" stroke-width="2" data-dash/>
+<svg class="sketch" viewBox="0 0 1200 320" style="max-height:320px" xmlns="http://www.w3.org/2000/svg">
+<rect x="40" y="115" width="200" height="90" rx="14" stroke="#b0aea5" stroke-width="2" fill="#b0aea5"/>
+<image href="icons/lucide-user.svg" x="54" y="141" width="36" height="36"/>
+<text x="160" y="155" font-size="21" text-anchor="middle">client</text>
+<text x="160" y="183" font-size="16" fill="#b0aea5" text-anchor="middle">its own address</text>
+<rect x="430" y="115" width="200" height="90" rx="14" stroke="#d97757" stroke-width="2" fill="#d97757"/>
+<image href="icons/lucide-split.svg" x="444" y="141" width="36" height="36"/>
+<text x="550" y="155" font-size="21" text-anchor="middle">entry</text>
+<text x="550" y="183" font-size="16" fill="#b0aea5" text-anchor="middle">holds the address</text>
+<rect x="880" y="15" width="200" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
+<image href="icons/cncf-k3s.svg" x="894" y="41" width="36" height="36"/>
+<text x="1000" y="55" font-size="21" text-anchor="middle">node</text>
+<text x="1000" y="83" font-size="16" fill="#b0aea5" text-anchor="middle">ready pod</text>
+<rect x="880" y="115" width="200" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
+<image href="icons/cncf-k3s.svg" x="894" y="141" width="36" height="36"/>
+<text x="1000" y="155" font-size="21" text-anchor="middle">node</text>
+<text x="1000" y="183" font-size="16" fill="#b0aea5" text-anchor="middle">ready pod</text>
+<rect x="880" y="215" width="200" height="90" rx="14" stroke="#6a9bcc" stroke-width="2" fill="#6a9bcc"/>
+<image href="icons/cncf-k3s.svg" x="894" y="241" width="36" height="36"/>
+<text x="1000" y="255" font-size="21" text-anchor="middle">node</text>
+<text x="1000" y="283" font-size="16" fill="#b0aea5" text-anchor="middle">ready pod</text>
+<line x1="245" y1="160" x2="420" y2="160" stroke="#faf9f5" stroke-width="2" data-arrow/>
+<line x1="635" y1="150" x2="870" y2="65" stroke="#8fa876" stroke-width="2" data-arrow/>
+<line x1="635" y1="160" x2="870" y2="160" stroke="#8fa876" stroke-width="2" data-arrow/>
+<line x1="635" y1="170" x2="870" y2="255" stroke="#8fa876" stroke-width="2" data-arrow/>
 </svg>
 </div>
+
 <ul class="ticks">
-<li>leaf ↔ spine adjacencies, FRR BGP</li>
-<li>Cilium native routing, no tunnel</li>
-<li>edge ECMP for public entries, many sites</li>
+<li><code>edge</code>: the role <code>entry</code>, on a node or on a machine of its own</li>
+<li>a node that dies takes its own connections, the others keep theirs</li>
+<li><code>floating-ip</code> moves the address when the entry dies</li>
 </ul>
-</div>
-<div>
-<p class="kicker">tunnel mode · removed</p>
-<ul class="ticks">
-<li>no VXLAN, no <code>wireguard-mesh</code> (D72)</li>
-<li>one data plane, one set of tests</li>
-<li>FRR failure has its own test</li>
-<li>old code kept at tag <code>tunnel-mode-final</code></li>
-</ul>
-</div>
-</div>
 
 Note:
-There is one transport now: routed-fabric, with Cilium in native
-routing. Tunnel mode and wireguard-mesh were removed in round 53,
-because two modes doubled the tests for every feature and tunnel mode
-could not use BGP pools or the fabric. FRR is now on every node, so a
-test kills bgpd and feeds FRR a bad config to prove it recovers.
+The entry forwards each packet as it is, through a tunnel, to a node with a
+ready pod. Answers leave by the entry. The public addresses are written
+once, in the cluster's pool.
 
 ---
 
@@ -408,18 +309,16 @@ test kills bgpd and feeds FRR a bad config to prove it recovers.
 ## Where a Service IP lives
 
 <div class="kinds">
-<div class="kind"><img src="icons/lucide-route.svg" alt=""><code>node-bgp</code><span>exactly one owner advertises the /32 and /128</span><span class="who">one owner machine</span></div>
-<div class="kind"><img src="icons/lucide-split.svg" alt=""><code>shared-bgp</code><span>every node with a backend advertises; fabric ECMP</span><span class="who">cluster-wide</span></div>
-<div class="kind"><img src="icons/lucide-globe.svg" alt=""><code>public = true</code><span>reached from outside through an <code>edge</code> entry, never fabric space</span><span class="who">either mode</span></div>
+<div class="kind"><img src="icons/lucide-split.svg" alt=""><code>shared-bgp</code><span>every node with a ready backend announces</span><span class="who">cluster-wide</span></div>
+<div class="kind"><img src="icons/lucide-globe.svg" alt=""><code>public = true</code><span>reached from outside through an <code>edge</code> entry</span><span class="who">opt-in per pool</span></div>
 </div>
 
-<div class="takeaway">Cilium LB IPAM <strong>allocates</strong>; the pool's delivery mode decides <strong>how traffic arrives</strong>. A Service that names no pool gets no address (no Node IPAM).</div>
+<div class="takeaway">Cilium LB IPAM <strong>allocates</strong>; BGP says <strong>who serves the address</strong>. A Service that names no pool gets no address (no Node IPAM).</div>
 
 Note:
-Allocation and delivery are separate. Each pool has one of two delivery
-modes. A floating address is an edge entry moved by floating-ip, not a
-pool. Eval rejects what cannot work: a pool that holds a node address,
-a node-bgp pool without an owner, more than 1024 addresses per family.
+Allocation and delivery are separate. A floating address is moved by
+floating-ip between the entries. Eval rejects what cannot work: a pool that holds a node address,
+or more than 1024 addresses per family.
 
 ---
 
@@ -454,12 +353,12 @@ a node-bgp pool without an owner, more than 1024 addresses per family.
 </svg>
 </div>
 
-<p>Full peering by default; <strong>selective peers</strong> are symmetric and bound the routes.</p>
+<p>Built, and <strong>off</strong>: no two clusters are linked until somebody names the pair.</p>
 
 Note:
-A mesh group is everything on one fabric instance. You can list
-peers explicitly instead. Peering is symmetric and not transitive: A and C
-both peer with B but cannot see each other, and VM tests prove that.
+Every cluster is ready for ClusterMesh. Linking two over the tailnet is
+planned. Peering is symmetric and not transitive: A and C may both peer with
+B and still not see each other.
 
 ---
 
@@ -597,12 +496,11 @@ marker that suite prints.
 <p class="kicker">Proven by VM suites</p>
 <ul class="ticks">
 <li>netif: one transaction, rollback, DHCP, SLAAC</li>
-<li>routed-fabric: spine HA, the link guard, fail closed</li>
-<li>k3s and rke2: single, join, HA, native data planes</li>
-<li>ClusterMesh: full and selective, on the private VIP</li>
-<li>edge ECMP, floating addresses, monitoring</li>
+<li>the tailnet: policy by tag, relays, Headscale away</li>
+<li>k3s and rke2: single, join, HA, elastic workers</li>
+<li>public entries, floating addresses, monitoring</li>
 <li>router: zones, NAT44, prefix delegation</li>
-<li>host tuning: BBR, CAKE, RPS, kept off Cilium devices</li>
+<li>host tuning: BBR, CAKE, RPS</li>
 <li>hostile suites: an attacker beside every area</li>
 </ul>
 </div>
@@ -636,8 +534,8 @@ each with a final marker. The right column is decided and not built.
 <ul class="ticks todo">
 <li>freeze the design, then add regression protection</li>
 <li>underlay facts and a materializer</li>
-<li>synthetic clans: NAT pairs, 100 leaves</li>
-<li>egress through one border</li>
+<li>synthetic clans: NAT pairs, 100 machines</li>
+<li>egress through one machine</li>
 </ul>
 </div>
 <div>
@@ -679,25 +577,23 @@ tests. Only the right column needs cloud accounts or the Proxmox host.
 <image href="icons/lucide-map-pin.svg" x="800" y="88" width="34" height="34"/>
 <text x="990" y="114" font-size="26" text-anchor="middle">Europe · cloud</text>
 <image href="icons/hetzner.svg" x="810" y="150" width="40" height="40"/>
-<text x="865" y="177" font-size="19" text-anchor="start">Hetzner spine, Helsinki</text>
+<text x="865" y="177" font-size="19" text-anchor="start">Hetzner, Helsinki</text>
 <image href="icons/google-cloud-platform.svg" x="810" y="205" width="40" height="40"/>
-<text x="865" y="232" font-size="19" text-anchor="start">GCP spine</text>
+<text x="865" y="232" font-size="19" text-anchor="start">GCP</text>
 <image href="icons/lucide-cloud.svg" x="810" y="262" width="40" height="40"/>
 <text x="865" y="288" font-size="19" text-anchor="start">AWS, Azure later</text>
 <line x1="425" y1="205" x2="775" y2="205" stroke="#d97757" stroke-width="3" data-dash/>
 <text x="600" y="185" font-size="20" fill="#d97757" text-anchor="middle">≈130 ms · ±20 ms · ≤2% loss</text>
-<text x="600" y="240" font-size="18" fill="#b0aea5" text-anchor="middle">WireGuard over the Internet</text>
+<text x="600" y="240" font-size="18" fill="#b0aea5" text-anchor="middle">the tailnet over the Internet</text>
 <g class="fragment fade-in">
-<text x="600" y="385" font-size="22" fill="#8fa876" text-anchor="middle">zero flaps on the WAN profile · withdraw ≤ 15 s · hold-down before reuse</text>
+<text x="600" y="385" font-size="22" fill="#8fa876" text-anchor="middle">one cluster per place · a Service is local unless it asks to be global</text>
 </g>
 </svg>
 </div>
 
 Note:
-Clients are in Texas, the first cloud spines are in Helsinki. Over that
-link stability matters more than fast failover: the WAN timer profile
-tolerates jitter and loss without flapping, and a recovered path waits out
-a hold-down before carrying traffic again.
+Clients are in Texas, the first cloud machines in Helsinki. etcd does
+not stretch over that link: each place has its own cluster.
 
 --
 

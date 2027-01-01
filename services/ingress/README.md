@@ -48,8 +48,8 @@ inventory.instances.front = {
 ```
 
 Traefik is not on the containers' network: a container publishes its
-port on loopback, or, on another machine, on the address its `site` or
-fabric gives it.
+port on loopback, or, on another machine, on its address in the
+tailnet.
 
 ## One machine per instance
 
@@ -121,7 +121,7 @@ later, 9 to more than 30 s in tests (`ingress-gitops`, IO11).
 ## The network to a backend
 
 An entry machine reaches a backend on another machine over a network
-both are in: the `site`, else the fabric, else the one VPN. The port
+both are in: a shared LAN, else the one VPN, such as the tailnet. The port
 opens for the entry machines on that network only. `network` names
 another one:
 
@@ -274,8 +274,13 @@ roles.entry.machines.gate.settings = {
 
 ## A cluster
 
+**Not usable today.** Every cluster is on the tailnet (D300), and there
+`entry.cluster` is refused: public Services go through `edge`
+(`specs/tailnet-services.md` §6). The code stays for a proxy in front of a
+cluster on the tailnet, which is not built.
+
 An instance reads one cluster: name the k3s instance and the
-namespaces. The entry machine is a `host` of the cluster's `site`.
+namespaces.
 
 ```nix
 roles.entry.machines.gate.settings = {
@@ -311,11 +316,8 @@ spec:
 
 - **Deploy the cluster's servers first, then the entry machine.** The
   API server reads the instance's token at its start only.
-- Traefik reaches a pod on the address families of its Service. On a
-  site of kind `hcloud` that is IPv4, on the private network: the
-  cluster refuses a dual-stack Service there, and no pod takes the entry
-  machine's public IPv6 address. Visitors on IPv6 need no dual-stack
-  Service: Traefik takes both families.
+- Traefik reaches a pod on the address families of its Service. Visitors
+  on IPv6 need no dual-stack Service: Traefik takes both families.
 - `edge` may run beside it on the cluster's servers, for Services with
   public addresses of their own (`specs/ingress.md` §12.2).
 - The entry machine reaches every pod of the named namespaces, and no
@@ -476,9 +478,8 @@ inventory.instances.guard = {
 };
 ```
 
-- The reader must be a `host` of the cluster's `site`, or in the
-  cluster's tailnet: a cluster with `network.tailnet` is found there by
-  itself. It may be an entry machine of another instance too: the engine
+- The reader must be in the cluster's tailnet, where it finds the
+  cluster by itself. It may be an entry machine of another instance too: the engine
   is shared.
 - On the tailnet the machines get tags of their own from Headscale's
   policy. A machine that is in the tailnet already keeps its old tags.
@@ -492,7 +493,7 @@ inventory.instances.guard = {
 - The first deploy changes the API servers' options: they restart, so
   deploy one server at a time, the servers before the reader.
 - The bans work where the public link is not one of Cilium's devices, as
-  on an `hcloud` site. Behind a CDN they do nothing.
+  on an entry (`edge`). Behind a CDN they do nothing.
 
 ## On the machine
 

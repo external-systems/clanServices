@@ -36,12 +36,10 @@ semantics are distro-specific here.
 
 ## What is shared
 
-Transport, the Cilium base, LB-IPAM pools/BGP/FRR,
-ClusterMesh, the bootstrap bundle and its one writer (Cilium and the
-guards stay Nix-owned, D43), secrets planes, assertions — all from the
-shared library. Transport facts arrive **only** through the generic
-`node_transport` export (schemaVersion 1); the service never branches on
-fabric service names (D58). See [Architecture](../architecture/overview.md).
+The tailnet's part, the Cilium base, LB-IPAM pools/BGP/FRR,
+the bootstrap bundle and its one writer (Cilium and the guards stay
+Nix-owned, D43), secrets planes, assertions: all from the shared library.
+See [Architecture](../architecture/overview.md).
 
 The entire day-1 in-cluster surface is delivered as one kubenix-rendered
 bootstrap bundle, applied at boot, on each deploy that changes it and every 5 minutes (drift repair) via server-side apply on the `clusterInit`
@@ -49,17 +47,13 @@ machine (D40) — nothing is written to the k3s manifests dir.
 
 ## Status
 
-Proven by the suites `k3s-single`, `-join`, `-ha`, `-decider`,
-`-data-plane`, `-hostile`, `-edge`, `-cilium-upgrade` and
-`-clustermesh-selective`, with `k3s-modes` and the FRR failure phases in `k3s-join`: bootstrap, `leaf`/`spine`
-transport, the generic `node_transport` profile, full and selective
-ClusterMesh, placement and the internal VIP. `vm-test --list` prints
-every suite. Built: read-only `clan.networkFacts` (schemaVersion 1).
-Planned: mirror Services (D30) and the read-only credential (D38). The
-control domain is out of scope (D43). Every suite runs on
-`routed-fabric` with native routing (D72). The canonical dual-shape remains kamrui-h1: a single-node k3s
-cluster holding the routed-fabric `spine` topology role with
-`access = "admin"` (D56, D59).
+Proven by the suites `k3s-single`, `-decider`, `-guards`,
+`-cilium-upgrade`, `-tailnet-ha`, `-tailnet-join`, `-tailnet-hostile` and
+`-tailnet-entry-node`. `vm-test --list` prints every suite, and
+`specs/testing.md` says what each proves. Built: read-only
+`clan.networkFacts` (schemaVersion 1), and ClusterMesh, which links no
+two clusters today (D300). Planned: mirror Services (D30) and the
+read-only credential (D38). The control domain is out of scope (D43).
 
 ## On the tailnet
 
@@ -188,24 +182,24 @@ file itself) prove it.
   answers the members and the cluster's pods; Cilium's health port answer the members; the kubelet answers the
   servers (pods only with `firewall.kubeletFromPods`); etcd answers the
   servers. A pod reaches the API on a server and nothing else of a node.
-  No link is trusted: not a fabric link, not Cilium's host links.
+  No link is trusted: not the tailnet's, not Cilium's host links.
 - **HAProxy on loopback (D76).** The fronts listen on `127.0.0.1` and
   `::1`; the kubeapi name resolves there. No other host and no pod
-  reaches them. Every backend connection leaves from the node's fabric
+  reaches them. Every backend connection leaves from the node's tailnet
   address.
-- **The tailnet is the transport (D272, D300).** `network.tailnet` names
+- **The tailnet is the one network (D272, D300).** `network.tailnet` names
   the `headscale` instance whose clients the nodes are. There are no
   manual addresses: a node finds its own and its peers' when it runs. The
   README quick start is one machine, and a test evaluates it.
-- **Pods and Services only over the fabric (D74).** The table
+- **Pods and Services only over the tailnet (D74).** The table
   `inet kube-<instance>` drops and counts a packet for the cluster's
-  pod or Service CIDRs that arrives on any link but a fabric link, a
+  pod or Service CIDRs that arrives on any link but the tailnet's, a
   pod link, loopback or a link its owner declared inside. A host on the
   node LAN that routes a pod address to a node gets nothing. Cilium
   hands a packet for a local pod past netfilter on its own devices;
   the clusterwide policy `clan-outside-to-pods` guards that path (D78).
-- **Hostile suite.** `k3s-hostile` attacks the cluster as an outsider
-  on the node LAN, as a fabric leaf outside the cluster, as a pod and
+- **Hostile suite.** `k3s-tailnet-hostile` attacks the cluster as an outsider
+  on the node LAN, as a tailnet machine outside the cluster, as a pod and
   as a local user. Every verdict has a positive control.
 - **The init decider fails closed (D78).** Every member answers on a
   state beacon whether it remembers the cluster (`data`, `joined`,

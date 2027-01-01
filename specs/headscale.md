@@ -9,7 +9,8 @@ machine outside Kubernetes. Status words: `planned`, `built`, `proven`
 ## 1. Model
 
 - A self-hosted Tailscale control server (Headscale) and its clients
-  (Tailscale), so an admin reaches fabric-only services (Grafana, the
+  (Tailscale): the one network between the clan's machines (D300). An
+  admin reaches private services there (Grafana, the
   kube API) from anywhere, with no SSH tunnel.
 - Three roles: `server` (Headscale, at most one per instance),
   `client` (Tailscale, logged in to the instance's server) and `relay`
@@ -18,8 +19,8 @@ machine outside Kubernetes. Status words: `planned`, `built`, `proven`
   (`loginServer`): another clan (home) joins a tailnet that an infra
   clan serves. The two clans share a URL and a pre-auth key, never
   vars, imports or inventory.
-- Tailscale stays beside the fabric (`specs/use-cases.md`): it never
-  carries fabric traffic, and netif registers it as an owner of its
+- It carries everything between the machines (`specs/tailnet.md`), and
+  netif registers it as an owner of its
   links (N6, N11).
 - One Headscale and one tailscaled per machine: a machine is the server
   of at most one instance and a client of at most one instance.
@@ -42,7 +43,7 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 | `baseDomain` | (required) | MagicDNS domain; must not contain the server's host name |
 | `nameservers` | Cloudflare's four | Resolvers handed to clients (when `overrideLocalDns`) |
 | `overrideLocalDns` | `true` | `false`: split DNS, only `baseDomain` goes to MagicDNS (D123) |
-| `extraRecords` | `[]` | MagicDNS records `{ name, type (A, AAAA), value }`, e.g. Grafana's fabric address |
+| `extraRecords` | `[]` | MagicDNS records `{ name, type (A, AAAA), value }`, e.g. Grafana's address |
 | `names.<name>` | `{}` | Machines a name stands for, one at a time, found at run time (§13) |
 | `people.<group>.users`, `.reach` | `{}` | People in groups and what their devices reach (§13) |
 | `users` | `[]` | Headscale users beside the instance's own (`<instance>`), e.g. `home` for another clan's clients |
@@ -209,7 +210,7 @@ Status of the whole file: `proven` by the VM suite `headscale` (`HEADSCALE_OK`) 
 - The guards (`specs/guards.md`) drop forwarded traffic unless a pair
   names both groups. A subnet router puts `tailscale0` in the guards'
   `tailscale` group and adds one pair `tailscale` → each `forwardTo`
-  group. Nothing else is forwarded: no pair back from the fabric into
+  group. Nothing else is forwarded: no pair back from the groups into
   the tailnet (replies pass as established flows).
 - `forwardTo` without `advertiseRoutes` is an evaluation error.
 

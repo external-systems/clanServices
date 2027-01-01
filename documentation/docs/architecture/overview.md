@@ -31,7 +31,7 @@ packaged add-on runs, servicelb included, and no option turns one back
 on. LoadBalancer addresses come from Cilium LB-IPAM pools.
 
 **Cilium: networking, L7 policy and Hubble (D1).** Cilium is the CNI, kube-proxy replacement,
-multi-pool pod IPAM, LB-IPAM pools for every LoadBalancer
+pod blocks from the Node object, LB-IPAM pools for every LoadBalancer
 address (no Node IPAM), BGP v2 speaker, and ClusterMesh control plane.
 Routing is always native (D72): each node announces its pod ranges to
 the tailnet. Its

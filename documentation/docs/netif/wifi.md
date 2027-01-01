@@ -72,7 +72,7 @@ NetworkManager does this itself. Test: `netif-hotplug`.
 ## Limits
 
 - netif does not run access points. A machine is always a Wi-Fi client.
-- A Wi-Fi link never carries a static address, a fabric endpoint or the
+- A Wi-Fi link never carries a static address, an `endpoint` or the
   deploy target. Roaming machines deploy through a name: LAN DNS or
   Tailscale MagicDNS.
 - The lockout guard judges netif's links only. A machine whose only way

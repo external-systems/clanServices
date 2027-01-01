@@ -20,8 +20,8 @@ how to read it.
 
 | Letter | Area | Example promise |
 | --- | --- | --- |
-| S | Sender truth | A packet from outside the fabric cannot claim a fabric or pod address. |
-| F | Fabric | A fabric address never leaves by a link outside the fabric. |
+| S | Sender truth | A packet from outside the tailnet cannot claim a tailnet or pod address. |
+| F | Forwarding paths | Cilium's fast path is in use on every node. (The fabric's clauses are withdrawn, D300.) |
 | K | Kubernetes | A pod refuses the outside unless it is labelled. The guards come back when deleted. |
 | G | Routers | A router forwards only what its zones declare. |
 | N | Host networking | A change that breaks the deploy link is rolled back. |
@@ -34,16 +34,16 @@ how to read it.
 
 The contract was written from a review of the whole repository on
 2026-11-29, with six rounds of probes on virtual machines. Part 2
-(its plan is in git, D161) built it: the shared guards, the fabric and
+(its plan is in git, D161) built it: the shared guards, the
 netif fixes, the router fixes, the Kubernetes guards and
 admission rules, and five things that did not exist before:
 
 | New | What it is | Page |
 | --- | --- | --- |
 | `edge` | Public addresses for a cluster, spread over every node with a ready backend | [edge](../services/edge.md) |
-| `floating-ip` | Moves a provider's floating address to a healthy border | [floating-ip](../services/floating-ip.md) |
+| `floating-ip` | Moves a provider's floating address to a healthy entry | [floating-ip](../services/floating-ip.md) |
 | Host services | A typed export for a service on a machine: who scrapes, what pods may reach | `specs/host-services.md` |
-| `monitoring` | Prometheus, Alertmanager and Grafana on a fabric member | [monitoring](../services/monitoring.md) |
+| `monitoring` | Prometheus, Alertmanager and Grafana on a machine of the tailnet | [monitoring](../services/monitoring.md) |
 | `remote-builder` | Rebuilt: an own sshd per instance, untrusted by default | [remote-builder](../services/remote-builder.md) |
 
 Each clause's row says `proven` (a suite on the service's own code),

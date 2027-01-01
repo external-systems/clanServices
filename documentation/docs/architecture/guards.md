@@ -1,7 +1,7 @@
 # The shared guards
 
 Three small guards protect every machine that has a boundary: a
-cluster node, a fabric spine, a router. They live in
+cluster node, an entry, a router. They live in
 one place (`lib/guards`), and every service adds its part.
 
 ## The forward table
@@ -9,9 +9,10 @@ one place (`lib/guards`), and every service adds its part.
 A machine forwards packets only between the link pairs a service
 declared. Everything else is dropped and counted.
 
-- A cluster node forwards pods to pods, pods to the fabric and pods out
+- A cluster node forwards pods to pods, pods to the tailnet and pods out
   by an outside link. It never routes between two outside links.
-- A fabric spine relays between fabric links. A leaf relays nothing.
+- An entry forwards between its uplink and the tunnel to the nodes, for
+  its cluster's public addresses only.
 - A router forwards between its zones and its WAN.
 
 Each service's own firewall table still decides every flow. The forward
@@ -21,7 +22,7 @@ table is one more "yes" a packet needs.
 
 A cluster node tells who sent a packet by its source address. So an
 outsider on the node's LAN must not be able to send with the address of
-a pod, a cluster member or a fabric machine.
+a pod or a machine of the tailnet.
 
 - A tiny program sits first on every link that carries outside senders.
   It drops a packet whose source is an inside address, before Cilium
@@ -32,14 +33,14 @@ a pod, a cluster member or a fabric machine.
   routing table, so an address that DHCP gave a minute ago is covered
   too. `clan-source-filter hits` shows these drops per link, as
   `<link> <count> own`.
-- It works the same on an Ethernet link and on a WireGuard link.
+- It works the same on an Ethernet link and on a tunnel.
 - It is attached by a pinned link (`/sys/fs/bpf/clan-source-filter/links/<link>`).
   A plain `bpftool net detach` cannot take it off. A test takes it off
   with `clan-source-filter detach <link>`.
 - A link may have its own allow list: a router's zone sends from its
   own range on its own link, and nowhere else.
-- A link may also take only some destinations (its admit list). An
-  edge tunnel takes the entry addresses and its own addresses only.
+- A link may also take only some destinations (its admit list). The
+  tunnel of an entry takes the cluster's public addresses only.
   Cilium would hand a packet for a pod's own address straight to the
   pod, before the firewall sees it.
 - `clan-source-filter hits` shows how many packets each entry dropped.
@@ -90,7 +91,7 @@ seconds after a detach, a lockdown that holds while the filter cannot be
 attached, two filter runs at once, a port that stays closed while
 nftables is stopped, flushed or missing a table, and a table flushed or
 changed in place that is put back. The hostile suites of each service
-prove the same on a real cluster, fabric, router and gateway.
+prove the same on a real cluster, entry and router.
 
 Docker and Podman containers may reach out by themselves. Tailscale
 routing, libvirt, Incus and NixOS containers get a link group and a

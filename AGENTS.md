@@ -11,7 +11,7 @@ runner; a devenv shell; the org CI. external-systems/home consumes it
 ## Where things are
 - `SPEC.md` (repo root): the index. It says which file to read; start there.
 - `specs/data-plane-contract.md`: THE contract. Every promise about packets, guards and network changes is one clause (`DP-…`) with its owner, mechanism, status today (`planned`, `built`, `proven`, `broken`) and proof. It states the target and is ahead of the code. A change to a safety behaviour starts here.
-- `specs/<area>.md`: the current design of one area (model, options, one decisions table, invariants, suites, known gaps; no history). A service's spec has its name; the others: `kube.md` (`k3s`, `rke2`), `gateway.md` (`router`), `edge-ecmp.md` (`edge`), `host-services.md` (`monitoring`), `netif.md` (`netif`, `modes`), `guards.md`. `specs/gateway.md` §11 and the first table of `specs/kube.md` map the old section numbers code comments still cite.
+- `specs/<area>.md`: the current design of one area (model, options, one decisions table, invariants, suites, known gaps; no history). A service's spec has its name; the others: `kube.md` (`k3s`, `rke2`), `gateway.md` (`router`), `tailnet-services.md` (`edge`, and how each service uses the tailnet), `host-services.md` (`monitoring`), `netif.md` (`netif`, `modes`), `guards.md`. `specs/gateway.md` §11 and the first table of `specs/kube.md` map the old section numbers code comments still cite.
 - `specs/decisions.md`: one row per repo-wide decision (D.., H, K, R) with the current rule and its status. Read the row before changing a decision.
 - `specs/testing.md`: the testing contract (seams, rules, hostile suites and controls, what each suite proves). `specs/use-cases.md`: the owner's six use cases, the fleet shape and the shared words.
 - Not the contract: `specs/evidence/<date>/` (probe and review reports and raw results: facts only, kept as written). Old text lives in git; there is no history folder: finished plans, proposals and reviews are removed once their open items have a home (D161).
@@ -113,7 +113,7 @@ frozen (planned for the 0.1.x release).
    it (D72, D300: tunnel mode, `routed-fabric`, `site` and
    `wireguard-mesh` were removed); Cilium is
    networking-only (D1); every LoadBalancer address comes from an
-   LB-IPAM pool, there is no Node IPAM (DP-K21, T14 replaces D41); `node-bgp` is owner-only, `shared-bgp` uses ECMP (D8);
+   LB-IPAM pool, there is no Node IPAM (DP-K21, T14 replaces D41); `shared-bgp` is the one delivery (D8, D300);
    servicelb stays disabled (D42); the control domain is GitOps-neutral
    (D43, planned).
 8. VM suites must NEVER enter `checks`; they live under

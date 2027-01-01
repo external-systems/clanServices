@@ -65,8 +65,8 @@ All three are ordinary GitOps-managed installs:
   only (GoDaddy, Cloudflare, RFC2136). Provider credentials are Secrets in
   your GitOps repo (sealed), never clan vars. Member-facing private naming
   (D22, deferred from the MVP) is delivered here: external-dns publishes
-  the instance/svc/pod names your fabric members resolve; ClusterMesh
-  covers in-mesh service reachability between clusters.
+  the names of your Services that the machines and people of the clan
+  resolve.
 - **Sealed Secrets** — install the controller from your repo and own the
   **sealing-key custody yourself** (D35 revised): back up the keypair
   history in your own secret store, retain old keys so existing
@@ -115,7 +115,7 @@ cloud API with a credential you give them. They do not need the CCM.
 ## Floating addresses
 
 A floating address is not a pool and not day-2: it is an `edge` entry
-moved between borders by the `floating-ip` clan service (D8, DP-K22).
+moved between entries by the `floating-ip` clan service (D8, DP-K22).
 See [floating-ip](../services/floating-ip.md) and
 [edge](../services/edge.md).
 

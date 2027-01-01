@@ -61,7 +61,7 @@ the build:
 - netif declares a Wi-Fi link (`wl*`): Wi-Fi is always iwd's;
 - NetBird, Cloudflare WARP, ZeroTier, or scripted WireGuard
   (`networking.wireguard`, `wg-quick`) is enabled without an owner of that
-  name. For WireGuard, use `routed-fabric`;
+  name;
 - `networking.firewall.interfaces` names a link that netif does not declare
   and nobody owns: some program creates it, and a reapply would delete it;
 - in a NetworkManager mode, an owner pattern that is not a plain name
@@ -141,16 +141,12 @@ Tailscale and other daemons that keep a long-lived connection start after
 it. Without that order tailscaled's control connection stalled for about a
 minute after boot, because IfState reconfigured the link under it.
 
-## Tailscale and the fabric
+## Tailscale's routes
 
-Tailscale's policy rules sit in front of the main routing table, where FRR
-installs fabric routes. A subnet route you accept through Tailscale
-therefore wins over a fabric route for the same prefix. netif:
-
-- rejects a declared range that overlaps Tailscale's ranges
-  (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`);
-- warns when a fabric member accepts Tailscale routes
-  (`--accept-routes`).
+Tailscale's policy rules sit in front of the main routing table. A subnet
+route you accept through Tailscale therefore wins over a route of the
+machine for the same prefix. netif rejects a declared range that overlaps
+Tailscale's ranges (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`).
 
 Tailscale works in a NetworkManager mode too: NetworkManager leaves
 `tailscale0` alone, and the node identity in `/var/lib/tailscale` is the

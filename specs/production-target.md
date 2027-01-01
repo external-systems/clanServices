@@ -9,7 +9,7 @@ cluster, what that changes, and what is still open.
   2026-12-23 gave D172 to D174. No clause of `specs/data-plane-contract.md` changes
   until a suite proves the part it needs.
 - Date: 2026-12-23 (owner's statement; review of the same day).
-- It builds on `specs/native-sites.md` (D129 to D139) and on the draft
+- It built on `specs/native-sites.md` (D129 to D139; gone with D300, git keeps it) and on the draft
   PR #95 (D140 to D146, the VM probe of 2026-12-19).
 - A sentence marked *(to check)* is a claim nobody proved.
 
