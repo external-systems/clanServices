@@ -164,6 +164,10 @@ in {
         return f"ip netns exec {name}"
 
 
+    def lies_in(block, known):
+        return ipaddress.ip_network(block)[0] in ipaddress.ip_network(known)
+
+
     def url(address, port, path="/"):
         return f"http://[{address}]:{port}{path}" if ":" in address else f"http://{address}:{port}{path}"
 
@@ -238,8 +242,8 @@ in {
         # inside the allowed set is admitted
         # DP-K13: the default ranges name no member (a later join
         # changes nothing)
-        cluster_cidrs = alpha.succeed(f"{KUBECTL} get ciliumpodippool default -o jsonpath='{{.spec.ipv4.cidrs[0]}} {{.spec.ipv6.cidrs[0]}}'").split()
-        control("K18 web was admitted as type LoadBalancer with the default ranges: the pods, no member by name", all(cidr in web_ranges for cidr in cluster_cidrs) and f"{at['alpha']['ipv4']}/32" not in web_ranges, f"{web_ranges}")
+        pod_blocks = alpha.succeed(f"{KUBECTL} get nodes -o jsonpath='{{.items[*].spec.podCIDRs[*]}}'").split()
+        control("K18 web was admitted as type LoadBalancer with the default ranges: the pods, no member by name", len(pod_blocks) == 4 and all(any(lies_in(block, known) for known in web_ranges) for block in pod_blocks) and f"{at['alpha']['ipv4']}/32" not in web_ranges, f"{web_ranges}")
         code, out = alpha.execute(f"{KUBECTL} expose pod web --type=LoadBalancer --port=8080 --name=web-member --dry-run=server --overrides='{{\"spec\":{{\"loadBalancerSourceRanges\":[\"{at['beta']['ipv4']}/32\"]}}}}' 2>&1")
         control("K18 a LoadBalancer Service whose range is a member is admitted", code == 0, out.strip()[:200])
         code, out = alpha.execute(f"{KUBECTL} expose pod web --type=NodePort --port=8080 --name=web-nodeport 2>&1")

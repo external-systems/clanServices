@@ -188,7 +188,9 @@ in {
             for port in [${lbPorts}]:
                 alpha.succeed(f"ss -tln | grep ':{port}' >/dev/null")
             alpha.wait_until_succeeds(
-                "echo show stat | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock | grep '^${distro}_api,alpha-4,' | grep ',UP,' >/dev/null",
+                # the server's line has the name of its tailnet address
+                "echo show stat | socat - UNIX-CONNECT:/run/haproxy/haproxy.sock"
+                f" | grep '^${distro}_api,s{node4.replace('.', '-')}-4,' | grep ',UP,' >/dev/null",
                 timeout=300,
             )
 
