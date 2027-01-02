@@ -7,41 +7,9 @@
 }: let
   machineConfigs = lib.genAttrs ["mon" "alpha" "beta" "plain"] (_: {
     nixpkgs.hostPlatform = "x86_64-linux";
+    # every machine is a client of the clan's headscale
+    services.tailscale.enable = true;
   });
-  # a stand-in for a LAN: it only exports the addresses
-  transport = {
-    _class = "clan.service";
-    manifest = {
-      name = "transport";
-      description = "A test transport";
-      readme = "A test service: it exports node_transport and renders nothing.";
-      exports.out = ["node_transport"];
-    };
-    roles.default = {
-      description = "A machine on the LAN";
-      interface = {lib, ...}: {
-        options.index = lib.mkOption {
-          type = lib.types.int;
-          description = "The member's number.";
-        };
-      };
-      perInstance = {
-        settings,
-        mkExports,
-        ...
-      }: {
-        exports = mkExports {
-          node_transport = {
-            schemaVersion = 1;
-            ipv4 = "192.168.77.${toString settings.index}";
-            ipv6 = "fd00:77::${toString settings.index}";
-            interfaces.rf0 = {};
-          };
-        };
-        nixosModule = {};
-      };
-    };
-  };
   # stand-in for a kube service: only exports the cluster's members
   cluster = {
     _class = "clan.service";
@@ -77,8 +45,7 @@
     };
   };
   baseInventory.instances = {
-    # beta is a node of the watched cluster and no target; plain is a
-    # node outside the fabric
+    # beta and plain are nodes of the watched cluster and no target
     k3s = {
       module.name = "cluster";
       module.input = "self";
@@ -88,19 +55,16 @@
         plain = {};
       };
     };
-    mesh = {
-      module.name = "transport";
-      module.input = "self";
-      roles.default.machines = {
-        mon.settings.index = 3;
-        alpha.settings.index = 1;
-        beta.settings.index = 2;
-      };
-    };
     monitoring = {
       module.name = "monitoring";
       module.input = "self";
-      roles.server.machines.mon.settings.clusters = ["k3s"];
+      roles.server.machines.mon.settings = {
+        clusters = ["k3s"];
+        tailnetAddress = {
+          ipv4 = "10.90.0.1";
+          ipv6 = "fd00:90::1";
+        };
+      };
       roles.target.machines = {
         mon = {};
         alpha = {};
@@ -114,7 +78,7 @@
       inherit exportInterfaces inventory;
       machines = machineConfigs;
       modules = {
-        inherit transport cluster;
+        inherit cluster;
         monitoring = module;
       };
     };
@@ -129,10 +93,11 @@ in {
 
   # D97: tier A, the targets' exporters and every node's Cilium and
   # Hubble ports, etcd on a server; tier B, the kubelet's metrics on
-  # every node and the API server on a server, over TLS. A node outside
-  # the fabric is skipped.
+  # every node and the API server on a server, over TLS. The machines are
+  # found by tag: each job names its group and its port (D284).
   test_scrape = let
-    jobs = lib.listToAttrs (map (job: lib.nameValuePair job.job_name (map (entry: builtins.head entry.targets) job.static_configs)) base.mon.services.prometheus.scrapeConfigs);
+    groupOf = job: lib.removePrefix "/run/monitoring-monitoring/" (builtins.head (builtins.head job.file_sd_configs).files);
+    jobs = lib.listToAttrs (map (job: lib.nameValuePair job.job_name "${groupOf job} ${(builtins.head job.relabel_configs).replacement}") base.mon.services.prometheus.scrapeConfigs);
     byName = lib.listToAttrs (map (job: lib.nameValuePair job.job_name job) base.mon.services.prometheus.scrapeConfigs);
   in {
     expr = {
@@ -142,24 +107,23 @@ in {
         tls = builtins.attrNames (lib.filterAttrs (_: value: value != null && value != false) byName.k3s-cadvisor.tls_config);
       };
       apiserver = byName.k3s-apiserver.scheme;
-      label = (builtins.head byName.k3s-hubble.static_configs).labels;
+      label = map (rule: "${rule.target_label}=${rule.replacement}") (builtins.tail byName.k3s-hubble.relabel_configs);
     };
     expected = {
       jobs = {
-        node = ["192.168.77.1:9100" "192.168.77.3:9100"];
-        frr = ["192.168.77.1:9342" "192.168.77.3:9342"];
-        wireguard = ["192.168.77.1:9586" "192.168.77.3:9586"];
-        systemd = ["192.168.77.1:9558" "192.168.77.3:9558"];
-        k3s-cilium-agent = ["192.168.77.1:9962" "192.168.77.2:9962"];
-        k3s-cilium-operator = ["192.168.77.1:9963" "192.168.77.2:9963"];
-        k3s-cilium-envoy = ["192.168.77.1:9964" "192.168.77.2:9964"];
-        k3s-hubble = ["192.168.77.1:9965" "192.168.77.2:9965"];
-        k3s-etcd = ["192.168.77.1:2381"];
-        k3s-kubelet = ["192.168.77.1:10250" "192.168.77.2:10250"];
-        k3s-cadvisor = ["192.168.77.1:10250" "192.168.77.2:10250"];
-        k3s-kubelet-resource = ["192.168.77.1:10250" "192.168.77.2:10250"];
-        k3s-kubelet-probes = ["192.168.77.1:10250" "192.168.77.2:10250"];
-        k3s-apiserver = ["192.168.77.1:6443"];
+        node = "targets.json $1:9100";
+        frr = "targets.json $1:9342";
+        systemd = "targets.json $1:9558";
+        k3s-cilium-agent = "k3s-nodes.json $1:9962";
+        k3s-cilium-operator = "k3s-nodes.json $1:9963";
+        k3s-cilium-envoy = "k3s-nodes.json $1:9964";
+        k3s-hubble = "k3s-nodes.json $1:9965";
+        k3s-etcd = "k3s-servers.json $1:2381";
+        k3s-kubelet = "k3s-nodes.json $1:10250";
+        k3s-cadvisor = "k3s-nodes.json $1:10250";
+        k3s-kubelet-resource = "k3s-nodes.json $1:10250";
+        k3s-kubelet-probes = "k3s-nodes.json $1:10250";
+        k3s-apiserver = "k3s-servers.json $1:6443";
       };
       cadvisor = {
         scheme = "https";
@@ -167,10 +131,7 @@ in {
         tls = ["ca_file" "cert_file" "key_file"];
       };
       apiserver = "https";
-      label = {
-        instance = "alpha";
-        cluster = "k3s";
-      };
+      label = ["cluster=k3s"];
     };
   };
 
@@ -208,20 +169,12 @@ in {
     inventory = logs:
       lib.recursiveUpdate baseInventory {
         instances.monitoring.roles = {
-          server.machines.mon.settings =
-            {inherit logs;}
-            // {
-              tailnetAddress = {
-                ipv4 = "10.90.0.1";
-                ipv6 = "fd00:90::1";
-              };
-            };
+          server.machines.mon.settings = {inherit logs;};
           target.machines.plain = {};
         };
       };
     on = configsOf (inventory {enable = true;});
     off = configsOf (inventory {});
-    fabric = configsOf (lib.recursiveUpdate baseInventory {instances.monitoring.roles.server.machines.mon.settings.logs.enable = true;});
     of = role: (builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "monitoring" && scope.roleName == role) (mkEvaled (inventory {enable = true;})).config.exports))).tailnet;
     outputs = config: map (output: "${output.match} ${output.host}:${toString output.port}") config.services.fluent-bit.settings.pipeline.outputs;
     loki = on.mon.services.loki.configuration;
@@ -242,7 +195,6 @@ in {
       guarded = lib.hasInfix "2020 } counter drop" on.plain.networking.nftables.tables.monitoring-monitoring.content;
       plugins = map (config: map (plugin: plugin.pname) config.services.grafana.declarativePlugins) [on.mon off.mon];
       reader = map (source: source.name) on.mon.services.grafana.provision.datasources.settings.datasources;
-      needsTailnet = lib.any (item: !item.assertion && lib.hasInfix "`logs.enable` needs `tailnetAddress`" item.message) fabric.mon.assertions;
     };
     expected = {
       off = map (_: false) (builtins.attrNames off);
@@ -264,7 +216,6 @@ in {
       guarded = true;
       plugins = [["prometheus" "loki"] ["prometheus"]];
       reader = ["Prometheus" "Loki"];
-      needsTailnet = true;
     };
   };
   test_kubeMetricsCredential = {
@@ -280,23 +231,24 @@ in {
     };
   };
 
-  # Both families: the listeners answer on the IPv6 fabric address too.
+  # Both families: the server's listeners answer on IPv6 too. The
+  # exporters answer on IPv4, which the server reads.
   test_listenersV6 = {
     expr = {
-      prometheus = lib.elem "--web.listen-address=[fd00:77::3]:9090" base.mon.services.prometheus.extraFlags;
+      prometheus = lib.elem "--web.listen-address=[fd00:90::1]:9090" base.mon.services.prometheus.extraFlags;
       alertmanager = base.mon.services.prometheus.alertmanager.extraFlags;
       exporter = base.alpha.services.prometheus.exporters.node.extraFlags;
     };
     expected = {
       prometheus = true;
       # one Alertmanager: no cluster port
-      alertmanager = ["--web.listen-address=[fd00:77::3]:9093" "--cluster.listen-address="];
-      exporter = ["--web.listen-address=[fd00:77::1]:9100" "--collector.textfile.directory=/run/clan-metrics"];
+      alertmanager = ["--web.listen-address=[fd00:90::1]:9093" "--cluster.listen-address="];
+      exporter = ["--collector.textfile.directory=/run/clan-metrics"];
     };
   };
 
-  # specs/host-services.md §9.1: every listener binds the fabric
-  # loopback; Grafana's secrets are clan vars read from files.
+  # specs/host-services.md §9.1: every listener binds the
+  # machine's tailnet address; Grafana's secrets are clan vars read from files.
   test_listeners = {
     expr = {
       prometheus = "${base.mon.services.prometheus.listenAddress}:${toString base.mon.services.prometheus.port}";
@@ -305,30 +257,14 @@ in {
       grafana = base.mon.services.grafana.settings.server.http_addr;
       password = lib.hasPrefix "$__file{" base.mon.services.grafana.settings.security.admin_password;
       exporter = base.alpha.services.prometheus.exporters.node.listenAddress;
-      targets =
-        map (entry: {
-          inherit (entry) targets;
-          inherit (entry.labels) instance;
-        })
-        (lib.findFirst (job: job.job_name == "node") null base.mon.services.prometheus.scrapeConfigs).static_configs;
     };
     expected = {
-      prometheus = "192.168.77.3:9090";
+      prometheus = "10.90.0.1:9090";
       receiver = true;
-      alertmanager = "192.168.77.3";
-      grafana = "192.168.77.3";
+      alertmanager = "10.90.0.1";
+      grafana = "10.90.0.1";
       password = true;
-      exporter = "192.168.77.1";
-      targets = [
-        {
-          targets = ["192.168.77.1:9100"];
-          instance = "alpha";
-        }
-        {
-          targets = ["192.168.77.3:9100"];
-          instance = "mon";
-        }
-      ];
+      exporter = "\${TAILNET_IPV4}";
     };
   };
 
@@ -342,29 +278,34 @@ in {
     expected = {
       scrape = {
         clusters = ["k3s"];
-        # its fabric address
-        tag = null;
+        tag = "tag:monitoring-server";
         hostPorts = [2381 9962 9963 9964 9965];
         kubeMetrics = true;
       };
       # R13: the push front, never Prometheus's port
       endpoint = {
         port = 9201;
-        address = null;
+        address = {
+          ipv4 = "10.90.0.1";
+          ipv6 = "fd00:90::1";
+        };
         protocol = "tcp";
         fromClusters = ["k3s"];
       };
     };
   };
 
-  # A target opens its exporters to the servers only, on the fabric
-  # links only (never a link outside the fabric).
+  # A target's ports are open to the tailnet, and its own table lets only
+  # the servers through.
   test_targetRow = {
-    expr = base.alpha.networking.firewall.extraInputRules;
-    expected = ''
-      iifname { "rf0" } ip saddr 192.168.77.3 tcp dport { 9342, 9100, 9558, 9586 } accept
-      iifname { "rf0" } ip6 saddr fd00:77::3 tcp dport { 9342, 9100, 9558, 9586 } accept
-    '';
+    expr = {
+      firewall = lib.hasInfix "ip saddr 100.64.0.0/10 tcp dport { 9342, 9100, 9558 } accept" base.alpha.networking.firewall.extraInputRules;
+      table = map (needle: lib.hasInfix needle base.alpha.networking.nftables.tables.monitoring-monitoring.content) ["ip saddr @servers4 accept" "tcp dport { 9342, 9100, 9558 } counter drop"];
+    };
+    expected = {
+      firewall = true;
+      table = [true true];
+    };
   };
 
   # R13 (specs/host-services.md §9.6): the push front. nginx knows the
@@ -382,10 +323,10 @@ in {
       geo = map (needle: lib.hasInfix needle nginx.appendHttpConfig) ["10.42.0.0/16 127.0.0.1:9301;" "fd00:42::/56 127.0.0.1:9301;" ''default "";''];
       write = map (needle: lib.hasInfix needle host.locations."= /api/v1/write".extraConfig) ["return 403;" "limit_except POST" "client_max_body_size 16m;" "proxy_pass http://$monitoring_push;"];
       everythingElse = host.locations."/".return;
-      agent = map has ["-httpListenAddr=127.0.0.1:9301" "-remoteWrite.url=http://192.168.77.3:9090/api/v1/write" "-remoteWrite.maxHourlySeries=100000" "-remoteWrite.maxDailySeries=100000" "-remoteWrite.relabelConfig="];
+      agent = map has ["-httpListenAddr=127.0.0.1:9301" "-remoteWrite.url=http://10.90.0.1:9090/api/v1/write" "-remoteWrite.maxHourlySeries=100000" "-remoteWrite.maxDailySeries=100000" "-remoteWrite.relabelConfig="];
     };
     expected = {
-      listen = ["192.168.77.3:9201" "[fd00:77::3]:9201"];
+      listen = ["10.90.0.1:9201" "[fd00:90::1]:9201"];
       geo = [true true true];
       write = [true true true true];
       everythingElse = "403";
@@ -421,53 +362,44 @@ in {
     };
   };
 
-  # R33 (E9): the WireGuard exporter and Grafana bind one address; their
-  # IPv6 listener is a socket proxy on the fabric loopback. The probe's
+  # R33 (E9): Grafana binds one address; its IPv6 listener is a
+  # socket proxy. The probe's
   # file is read by the node exporter.
   test_bothFamilies = {
     expr = {
-      wireguard = base.alpha.systemd.sockets.monitoring-wireguard-v6.listenStreams;
       grafana = base.mon.systemd.sockets.monitoring-grafana-v6.listenStreams;
       textfile = lib.elem "--collector.textfile.directory=/run/clan-metrics" base.alpha.services.prometheus.exporters.node.extraFlags;
       probe = base.alpha.systemd.timers.monitoring-clan-probe.timerConfig.OnUnitActiveSec;
     };
     expected = {
-      wireguard = ["[fd00:77::1]:9586"];
-      grafana = ["[fd00:77::3]:3000"];
+      grafana = ["[fd00:90::1]:3000"];
       textfile = true;
       probe = "30s";
     };
   };
 
-  # D97: the target's exporters bind the fabric loopback; FRR's skips
+  # D97: the target's exporters bind its tailnet address; FRR's skips
   # OSPF, systemd's reads services and timers only.
   test_targetExporters = let
     e = base.alpha.services.prometheus.exporters;
   in {
     expr = {
-      listen = map (name: "${e.${name}.listenAddress}:${toString e.${name}.port}") ["node" "frr" "wireguard" "systemd"];
+      listen = map (name: "${e.${name}.listenAddress}:${toString e.${name}.port}") ["node" "frr" "systemd"];
       ospf = lib.elem "--no-collector.ospf" e.frr.extraFlags;
       units = lib.elem "--systemd.collector.unit-include=.+[.](service|timer)" e.systemd.extraFlags;
     };
     expected = {
-      listen = ["192.168.77.1:9100" "192.168.77.1:9342" "192.168.77.1:9586" "192.168.77.1:9558"];
+      listen = ["\${TAILNET_IPV4}:9100" "\${TAILNET_IPV4}:9342" "\${TAILNET_IPV4}:9558"];
       ospf = true;
       units = true;
     };
   };
 
   # D284: over the tailnet the server finds its targets by tag, binds its
-  # declared address, and the policy names what it reads. No fabric: `plain`
-  # holds no role of it.
+  # declared address, and the policy names what it reads.
   test_tailnet = let
     inventory = lib.recursiveUpdate baseInventory {
-      instances.monitoring.roles = {
-        server.machines.mon.settings.tailnetAddress = {
-          ipv4 = "10.90.0.1";
-          ipv6 = "fd00:90::1";
-        };
-        target.machines.plain = {};
-      };
+      instances.monitoring.roles.target.machines.plain = {};
     };
     machines = configsOf inventory;
     of = role: (builtins.head (builtins.attrValues (clanLib.selectExports (scope: scope.serviceName == "monitoring" && scope.roleName == role) (mkEvaled inventory).config.exports))).tailnet;
@@ -494,7 +426,6 @@ in {
       targetTags = (of "target").tags;
       inherit (of "server") routes grants;
       exporter = machines.plain.services.prometheus.exporters.node.listenAddress;
-      wireguard = machines.plain.services.prometheus.exporters.wireguard.enable;
       failed = map (item: item.message) (ours machines.mon ++ ours machines.plain);
     };
     expected = {
@@ -544,16 +475,12 @@ in {
         }
       ];
       exporter = "\${TAILNET_IPV4}";
-      wireguard = false;
       failed = [];
     };
   };
 
-  # A machine outside the fabric is no target and no server.
   test_assertions = {
     expr = {
-      target = failedAssertion (with' {instances.monitoring.roles.target.machines.plain = {};}).plain "holds no routed-fabric role";
-      server = failedAssertion (with' {instances.monitoring.roles.target.machines.plain = {};}).mon "these targets hold no routed-fabric role: plain";
       clean = failedAssertion base.mon "monitoring/";
       twoServers =
         failedAssertion
@@ -561,17 +488,25 @@ in {
           instances.second = {
             module.name = "monitoring";
             module.input = "self";
-            roles.server.machines.mon = {};
+            roles.server.machines.mon.settings.tailnetAddress = {
+              ipv4 = "10.90.0.2";
+              ipv6 = "fd00:90::2";
+            };
           };
         }).mon "more than one monitoring instance";
       oneServer = failedAssertion base.mon "more than one monitoring instance";
       # D97: exactly one server per instance
-      secondServer = failedAssertion (with' {instances.monitoring.roles.server.machines.alpha.settings.clusters = ["k3s"];}).mon "exactly one server";
+      secondServer =
+        failedAssertion
+        (with' {
+          instances.monitoring.roles.server.machines.alpha.settings.tailnetAddress = {
+            ipv4 = "10.90.0.2";
+            ipv6 = "fd00:90::2";
+          };
+        }).mon "exactly one server";
       unknownCluster = failedAssertion (with' {instances.monitoring.roles.server.machines.mon.settings.clusters = ["k3s" "nope"];}).mon "these clusters export no facts: nope";
     };
     expected = {
-      target = true;
-      server = true;
       clean = false;
       twoServers = true;
       oneServer = false;
@@ -585,14 +520,7 @@ in {
   test_grafanaHttps = let
     of = settings: machine:
       (configsOf (lib.recursiveUpdate baseInventory {
-        instances.monitoring.roles.server.machines.mon.settings =
-          {
-            tailnetAddress = {
-              ipv4 = "10.90.0.1";
-              ipv6 = "fd00:90::1";
-            };
-          }
-          // settings;
+        instances.monitoring.roles.server.machines.mon.settings = settings;
         machines = {};
       })).${
         machine

@@ -2,7 +2,7 @@
 
 # monitoring
 
-Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it
+Prometheus, Alertmanager and Grafana on one machine; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it
 
 Roles: `server`, `target`. The service's own page: [monitoring](../../services/monitoring.md).
 
@@ -28,7 +28,7 @@ Roles: `server`, `target`. The service's own page: [monitoring](../../services/m
 | `logs.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `3101` | The port that takes the logs: writes only, from the targets only. |
 | `logs.rate` | integer between 16 and 65536 (both inclusive) | `256` | KiB of text per second Loki takes from all machines together. It is the bound for the disk, as Loki has no other: 256 for 72 hours is 63 GiB of text, compressed about a tenth. Over it a sender waits and sends again. |
 | `logs.retention` | `string matching the pattern [0-9]+h` | `"72h"` | How long Loki keeps a line, in hours, at least 24. |
-| `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `9090` | Prometheus's port, on the fabric loopback: the query API for Grafana and the owner. No pod reaches it: pods push to `push.port`. |
+| `port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `9090` | Prometheus's port, on `tailnetAddress`: the query API for Grafana and the owner. No pod reaches it: pods push to `push.port`. |
 | `push.maxBodySize` | `string matching the pattern [0-9]+[km]?` | `"16m"` | The largest write request the front takes (nginx `client_max_body_size`). |
 | `push.maxSeries` | `positive integer, meaning >0` | `100000` | Series one cluster may push per hour and per day; the rest is dropped and counted (vmagent's series limits). |
 | `push.port` | 16 bit unsigned integer; between 0 and 65535 (both inclusive) | `9201` | The push front's port, the endpoint `remote-write` of the clusters' pods: `POST /api/v1/write` only, nothing to read (specs/host-services.md §9.6). |
@@ -37,7 +37,7 @@ Roles: `server`, `target`. The service's own page: [monitoring](../../services/m
 | `retentionSize` | null or string | `"5GB"` | The most disk space the samples may take: the oldest go first, before `retention` is over. Null: no limit. |
 | `ruleFiles` | list of absolute path | `[ ]` | More alert and recording rule files. |
 | `scrapeInterval` | string | `"30s"` | How often Prometheus reads its targets. |
-| `tailnetAddress` | null or (submodule) | `null` | Watch over the clan's tailnet: the server announces these two addresses there and binds its listeners to them, and finds the targets and the nodes of `clusters` by their tags. Pods push to `ipv4` or `ipv6`. Every machine of the instance is a client of the clan's `headscale`. null: over the `routed-fabric` loopbacks. |
+| `tailnetAddress` | submodule | **required** | The server's own addresses on the clan's tailnet: it announces them there, binds its listeners to them, and finds the targets and the nodes of `clusters` by their tags. Pods push to `ipv4` or `ipv6`. Every machine of the instance is a client of the clan's `headscale`. |
 | `tailnetAddress.ipv4` | string | **required** | The server's ipv4 address, one that nothing else in the clan uses. |
 | `tailnetAddress.ipv6` | string | **required** | The server's ipv6 address, one that nothing else in the clan uses. |
 
