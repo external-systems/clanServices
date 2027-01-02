@@ -84,6 +84,10 @@
     "services/host-tuning/tests/vm/default.nix" = {
       "DP-H4" = ["HT01" "HT02" "HT03" "HT04" "HT05" "HT06" "HT07" "HT08" "HT09" "HT10" "HT11" "HT12" "HT13" "HT20"];
     };
+    "lib/kube-cluster/tests/vm/tailnet-tuned.nix" = {
+      "DP-H4" = ["HT30" "HT31" "HT32" "HT33" "HT34" "HT35" "HT36" "HT37"];
+      "D310" = ["HT38"];
+    };
     "services/remote-builder/tests/vm/default.nix" = {
       "DP-B2" = ["B01" "B02" "B03" "B04" "B05" "B06"];
       "DP-B1" = ["B10" "B11"];

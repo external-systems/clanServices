@@ -20,8 +20,8 @@ Status words: `planned`, `built`, `proven` (`specs/decisions.md` §1).
   that evaluation reports.
 
 Status of the whole file: `proven` by the VM suite `host-tuning`, and
-beside the kube data plane by `<distro>-data-plane`, `<distro>-hostile`
-and `<distro>-edge` (each runs an instance), where §5 names a proof.
+beside a cluster on the tailnet by `<distro>-tailnet-tuned`, where §5
+names a proof.
 
 ## 2. Options
 
@@ -58,12 +58,13 @@ back runs it again. It fails visibly when a step fails.
 | `udpGroForwarding` | a Cilium device | Cilium's BPF translates and redirects those packets; GRO-merged UDP through it is not proven |
 | `shape` | a link whose qdisc another owner claims | one qdisc owner per link (specs/netif.md N6) |
 | a second instance | the same machine | the sysctls are global |
+| `tcp.congestionControl` other than `bbr`, `defaultQdisc` other than `fq`, `tcp.slowStartAfterIdle = true`, `netdevMaxBacklog` under 1000 | a cluster's node | Cilium writes its own value at each start of its agent, so the setting would hold until then only (D310) |
 
 A Cilium device is a name in the kube service's qdisc claim
 (`clanServices.networking.owners.cilium.qdiscs`, its `devices`). It is
 read whether or not that owner is on. `rps`, `rings`, the sysctls,
-`preempt`, `irqbalance` and the governor are allowed on every node: the
-kube suites run with them.
+`preempt`, `irqbalance` and the governor are allowed on every node:
+`<distro>-tailnet-tuned` runs with them.
 
 A shaped link is claimed in the ownership registry
 (`owners.host-tuning-<instance>.qdiscs`), so an IfState reapply leaves its
@@ -85,7 +86,7 @@ CAKE. A machine without netif has no registry and needs no claim.
 | Suite | What it proves |
 | --- | --- |
 | `host-tuning` | HT01 to HT13: every sysctl, `preempt=none` at boot and at once, the governor unit on a VM without frequency scaling, RPS, UDP GRO forwarding, the ring unit, CAKE at its rate (an upload held near 40 Mbit, faster without it), BBR on the host's TCP, a hot-plugged link tuned. HT20: an IfState reapply leaves the claimed CAKE; its control clears an unclaimed one on a declared link |
-| none since D300 (the kube suites with `host-tuning` on went with the fabric) | HT30, by git: every link unit of the suite ran and exited 0, preempt is active. Every verdict of those suites with `preempt=full`, the default sysctls, RPS on Cilium devices, and (edge) CAKE and UDP GRO forwarding on a border's uplink |
+| `k3s-tailnet-tuned`, `rke2-tailnet-tuned` | HT30 to HT38: a cluster on the tailnet, tuned on every node; one node is also the public entry, with CAKE, UDP GRO forwarding and RPS on its uplink; RPS on `tailscale0` and on a Cilium device; `preempt=full`. The sysctls of the tuning, of the cluster, of Cilium, of the kubelet and of the entry hold together, the link settings survive Cilium, pods talk across nodes on both families, an HTTP rule and the public address work: after an IfState reapply, a restart of tailscaled (which makes its link new), a restart of Cilium's agent and a reboot of both nodes |
 | nix-unit `host-tuning` | The rendered values, the units, the claim, every refusal of §3 |
 
 ## 6. Upstream facts
@@ -96,3 +97,11 @@ CAKE. A machine without netif has no registry and needs no claim.
   words through `/sys/kernel/debug/sched/preempt`.
 - `tcp_bbr` and `sch_fq` are modules in NixOS's kernel; the default
   congestion control is `cubic`.
+- Cilium 1.20 writes sysctls at each start of its agent, whatever a machine
+  has set: with the bandwidth manager and BBR `tcp_congestion_control = bbr`,
+  `default_qdisc = fq`, `tcp_slow_start_after_idle = 0`, and
+  `netdev_max_backlog` raised to 1000 when it is lower (HT38). It also puts
+  `net.ipv4.conf.all.rp_filter` to 0, where the kube services write 2. No
+  link of a node is strict either way: the links have 0 or 2 (HT30).
+- tailscaled makes `tailscale0` anew at each start, so its RPS is gone. The
+  link unit follows the device and sets it again (HT37, HT31).
