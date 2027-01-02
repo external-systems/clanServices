@@ -289,14 +289,19 @@ in {
 
     def names_unresolved(api, web):
         """CoreDNS runs, and a pod on every node resolves a name of the
-        cluster and one of the outside. Returns what does not work."""
+        cluster and one of the outside. No pod has a search domain of its
+        machine (D314). Returns what does not work."""
         wrong = []
+        print(api.execute("grep ^search /run/systemd/resolve/resolv.conf")[1])
         code, _ = api.execute(f"{KUBECTL} -n kube-system rollout status deployment/coredns --timeout=180s", timeout=200)
         if code != 0:
             print(api.execute(f"{KUBECTL} -n kube-system describe pods -l k8s-app=kube-dns | tail -40; for pod in $({KUBECTL} -n kube-system get pods -o name | grep coredns); do {KUBECTL} -n kube-system logs --previous --tail=15 $pod; done 2>&1")[1])
             print(api.execute("cat /run/systemd/resolve/resolv.conf; resolvectl status")[1])
             wrong.append("CoreDNS does not run")
         for node, pod in sorted(web.items()):
+            search = api.succeed(f"{KUBECTL} exec {pod[0]} -- grep ^search /etc/resolv.conf").split()[1:]
+            if any(not domain.endswith("cluster.local") for domain in search):
+                wrong.append(f"{node}: a pod searches in {search}")
             for name, answer in [("kubernetes.default.svc.cluster.local", ".1"), ("outside.example", "192.0.2.53")]:
                 code, out = api.execute(f"for i in $(seq 10); do {KUBECTL} exec {pod[0]} -- nslookup {name} 2>&1 | grep -A9 {name} && exit 0; sleep 2; done; exit 1", timeout=120)
                 print(f"{node} asks for {name}: {out}")

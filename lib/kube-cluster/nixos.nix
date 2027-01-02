@@ -418,6 +418,46 @@
     };
   };
 
+  # D314: what the kubelet gives to pods as the machine's resolv.conf. The
+  # kubelet adds its search domains to every pod, and a pod tries them
+  # first (`ndots:5`): with the tailnet's domain there, and a wildcard
+  # record above it in the public DNS, every name of the outside led to
+  # that record. The path unit follows a change of the nameservers.
+  mkPodsDns = {
+    pkgs,
+    resolved,
+    unitName,
+    file,
+    runtimeUnit,
+  }: let
+    source =
+      if resolved.enable
+      then "/run/systemd/resolve/resolv.conf"
+      else "/etc/resolv.conf";
+  in {
+    systemd = {
+      services.${unitName} = {
+        description = "The machine's nameservers for the pods, without its search domains";
+        wantedBy = [runtimeUnit];
+        before = [runtimeUnit];
+        after = ["systemd-resolved.service"];
+        serviceConfig = {
+          Type = "oneshot";
+          RuntimeDirectory = unitName;
+          RuntimeDirectoryPreserve = true;
+        };
+        script = ''
+          ${pkgs.gnused}/bin/sed -E '/^[[:space:]]*(search|domain)([[:space:]]|$)/d' ${source} > ${file}.new
+          mv -f ${file}.new ${file}
+        '';
+      };
+      paths.${unitName} = {
+        wantedBy = ["multi-user.target"];
+        pathConfig.PathChanged = source;
+      };
+    };
+  };
+
   # The distro's registries.yaml (mirrors, auth, TLS). The file holds
   # passwords, so it is written on the machine (mode 0600) from a store
   # template without them and the password files, before the distro
