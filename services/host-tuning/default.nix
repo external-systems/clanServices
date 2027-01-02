@@ -170,6 +170,16 @@ in {
         # links
         ciliumDevices = (allOwners.cilium or {}).qdiscs or [];
         isCilium = name: lib.any (regex: regexMatches regex name) ciliumDevices;
+        # D310: Cilium's bandwidth manager with BBR (every cluster's profile)
+        # writes these at each start of its agent, so another value would
+        # hold until then only
+        ciliumWrites = {
+          "tcp.congestionControl" = settings.tcp.congestionControl == "bbr";
+          defaultQdisc = settings.defaultQdisc == "fq";
+          "tcp.slowStartAfterIdle" = !settings.tcp.slowStartAfterIdle;
+          netdevMaxBacklog = settings.netdevMaxBacklog >= 1000;
+        };
+        overwritten = lib.attrNames (lib.filterAttrs (_: same: !same) ciliumWrites);
         shapedBy = name: lib.attrNames (lib.filterAttrs (_: owner: lib.any (regex: regexMatches regex name) (owner.qdiscs or [])) owners);
         shaped = lib.attrNames (lib.filterAttrs (_: link: link.shape != null) settings.links);
 
@@ -294,7 +304,13 @@ in {
                 assertion = shapedBy name == [];
                 message = "host-tuning/${instanceName}: link '${name}' is shaped by ${lib.concatStringsSep ", " (shapedBy name)}: one qdisc owner per link (DP-H4)";
               })
-              shaped;
+              shaped
+              ++ [
+                {
+                  assertion = ciliumDevices == [] || overwritten == [];
+                  message = "host-tuning/${instanceName}: Cilium sets ${lib.concatStringsSep ", " overwritten} on a cluster node at each start (bbr, fq, no slow start after idle, a backlog of at least 1000): leave the default (D310)";
+                }
+              ];
 
             boot = {
               kernelModules = lib.optional (settings.tcp.congestionControl == "bbr") "tcp_bbr";

@@ -156,6 +156,38 @@ in {
     };
   };
 
+  # D310: on a cluster node Cilium writes these itself at each start; a
+  # machine without Cilium takes them
+  test_refusedWhatCiliumWrites = let
+    settings = {
+      tcp = {
+        congestionControl = "cubic";
+        slowStartAfterIdle = true;
+      };
+      defaultQdisc = "fq_codel";
+      netdevMaxBacklog = 500;
+    };
+    both =
+      fleetOf {
+        plain = machine;
+        node = kubeNode;
+      } {
+        tuning = instance {
+          plain = {inherit settings;};
+          node = {inherit settings;};
+        };
+      };
+  in {
+    expr = {
+      node = lib.any (hasInfix "Cilium sets defaultQdisc, netdevMaxBacklog, tcp.congestionControl, tcp.slowStartAfterIdle on a cluster node") (failedOf both.node.config);
+      plain = failedOf both.plain.config;
+    };
+    expected = {
+      node = true;
+      plain = [];
+    };
+  };
+
   # DP-H4: one qdisc owner per link
   test_refusedOnOwnedQdisc = {
     expr = lib.any (hasInfix "link 'wan9' is shaped by shaper") (

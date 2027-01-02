@@ -55,6 +55,9 @@ reapply keeps its CAKE.
   manager owns that qdisc and its BPF sees those packets.
 - CAKE on a link whose qdisc another owner sets.
 - A machine in two instances: the sysctls are global.
+- On a cluster's node, a value Cilium writes itself at each start: another
+  congestion control than `bbr`, another `defaultQdisc` than `fq`, slow
+  start after idle, a backlog under 1000 (D310).
 
 It never writes a forwarding, reverse-path, redirect or ARP sysctl.
 

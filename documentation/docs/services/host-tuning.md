@@ -59,6 +59,10 @@ reapply keeps its CAKE.
 
 It never writes a forwarding, reverse-path, redirect or ARP sysctl.
 
+On a cluster's node, leave `tcp.congestionControl`, `defaultQdisc` and
+`tcp.slowStartAfterIdle` at their defaults, and `netdevMaxBacklog` at 1000
+or more. Cilium writes those at each start, so another value is refused.
+
 ## Example
 
 ```nix
@@ -86,8 +90,9 @@ conflict that evaluation reports.
 - `host-tuning`: every setting reaches the kernel and the link; CAKE holds
   an upload near its rate; an IfState reapply keeps a claimed CAKE and
   clears an unclaimed one; a hot-plugged link is tuned.
-- `<distro>-data-plane`, `<distro>-hostile`, `<distro>-edge` run with a
-  tuning instance on every node: their verdicts hold with it, and HT30
-  checks that every tuning unit there ran and exited 0.
+- `<distro>-tailnet-tuned`: a cluster on the tailnet with every node
+  tuned. Its sysctls and the cluster's hold together, and pods, policies
+  and the public address work, after a reapply, a restart of tailscaled
+  or Cilium, and a reboot.
 - nix-unit `host-tuning`: the rendered values, the units and every
   refusal.

@@ -59,6 +59,16 @@ in rec {
           inherit (self.lib) exportInterfaces;
         };
     };
+    # `host-tuning` on its nodes (DP-H4).
+    rke2-tailnet-tuned = {
+      imports = [./tests/vm/tailnet-tuned.nix];
+      clan =
+        clan
+        // {
+          modules = clan.modules // {inherit (self.clan.modules) edge headscale host-tuning netif;};
+          inherit (self.lib) exportInterfaces;
+        };
+    };
     # Three servers, the third added later, the first lost.
     rke2-tailnet-ha = {
       imports = [(import ./tests/vm/tailnet-ha.nix {inherit lib;})];
