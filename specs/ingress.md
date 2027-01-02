@@ -927,6 +927,7 @@ ingress_backend.endpoints.control = {
   healthPath = "/health";       # null: no active check
   readTimeout = null;           # seconds a request may take to arrive
   middlewares = [];             # the instance's, in this order (§7.7)
+  failedLogin = null;           # { path; status; }, for CrowdSec (§9.3)
   instance = null;              # an instance's name, or
   tag = "public";               # a tag an instance carries
   entryPoint = null;            # tcp and udp: the entry point it takes
@@ -945,11 +946,13 @@ ingress_backend.endpoints.control = {
 | `healthPath` | `null` | An HTTP path Traefik checks every 2 s; an unhealthy server takes no request. Every change of the configuration starts the checks over with all servers up, so a dead one can get requests for about 2 s then. At 10 s, a name whose certificate kept failing over port 443 changed the configuration so often that a dead server was never taken out (`ingress-host`, IG10) |
 | `readTimeout` | `null` | Seconds a whole request may take to arrive (a large upload). Traefik has this limit per entry point, 60 s by default, not per site: so it is compared with `limits.timeouts.read`, and a longer one is an evaluation error that names the option. The operator widens it for every site of the instance, or gives the backend an instance of its own |
 | `middlewares` | `[]` | The instance's middlewares a request passes, in this order (§7.7) |
+| `failedLogin` | `null` | How a failed login looks in the access log, for a site that does not answer 401 or 403: a POST to a path that contains `path`, answered with `status` (§9.3). HTTP that Traefik terminates only |
 | `instance`, `tag` | `null` | Which instance fronts it: exactly one of the two |
 | `entryPoint` | `null` | With `tcp` or `udp`: the declared entry point of the instance it takes, alone. A service with a second port declares a second endpoint |
 
 `opensPorts` stands beside `endpoints`: true when the service opens
-its ports for the entry machines itself (§7.3, D218).
+its ports for the entry machines itself (§7.3, D218). `byTag` too: on
+the tailnet it opens them by the entry machine's tag (§7.3, D315).
 
 An endpoint with one name on several machines is one backend with
 several servers. Two names on one hostname and path are an error.
@@ -980,7 +983,7 @@ Headscale client exports its tailnet there.
 | --- | --- | --- |
 | on the entry machine itself | loopback | loopback only |
 | on one LAN with the entry machine | its address there | the entry machines, by address, on the LAN's link |
-| in one VPN with it, and no LAN | its address there, or its name | the same, on the VPN's interface; by the interface alone when the addresses are known at run time only |
+| in one VPN with it, and no LAN | its address there, or its name | the same, on the VPN's interface; on the clan's tailnet by the entry machine's tag (§7.3); by the interface alone in another VPN whose addresses are known at run time only |
 
 - `network` names another one than the default.
 - An evaluation error: no shared network; several of the kind that
@@ -1018,6 +1021,27 @@ Headscale client exports its tailnet there.
 - So nobody else reaches such a port, a metrics scraper neither: what
   others must reach gets a port of its own.
 - The role's `sources` adds addresses the entry machines come from.
+- **On the clan's tailnet** nobody knows an address before the machines
+  run, so the two sides know each other by tag (D315):
+  - the entry machine carries `tag:ingress-entry-<instance>`, the backend
+    `tag:ingress-backend-<machine>`, and the policy grants the one the
+    other's ports;
+  - the policy is not enough: it lets a person's own device reach every
+    machine. So the backend asks for the addresses of the entry's tag
+    (`lib/tailnet-peers`) and drops every other sender on `tailscale0`;
+  - until the first answer the set is empty and the port is closed. The
+    last answer stays through restarts and a reboot, and a reload of the
+    firewall fills the set again.
+  - The role `backend` does this. A service that opens its own port does it
+    with `consumer.nix` (`tagged`) and says so with `byTag`, as `odoo`
+    does. `headscale` cannot: it serves the tailnet it would ask. `mdmesh`
+    needs the entry's address in its configuration, so it does not run
+    behind an entry that is known by tag only.
+  - An entry machine gets its tag only when it dials such a backend. A
+    machine with a tag is no person's any more: a device of a person still
+    reaches it, and it reaches what is granted only. On a machine already
+    in the tailnet the operator sets its tags once:
+    `headscale nodes tags set <node> <all its tags> --force`, on the server.
 
 ### 7.4 Systemd and Docker, same host and another host
 
@@ -1075,6 +1099,9 @@ data.
 | Uploads of up to 500 MB | a body limit of 600 MB, no buffering | `readTimeout` on the endpoint. Shown: a slow upload of 71 s arrives (`mdmesh`, MD09) |
 | A socket that is idle up to an hour | read and send timeouts of an hour | as Headscale's (§7.5). Shown for a socket quiet over a minute (`mdmesh`, MD10); an hour is not tested |
 | The client's address | it trusts its own host only | the entry machines' addresses when they are other machines |
+
+Odoo is the third: the clan service `odoo` (`specs/odoo.md`, D316), with
+its websocket as a second endpoint on `/websocket`.
 
 ### 7.7 Middlewares
 
@@ -1388,6 +1415,20 @@ no log file. Two roles, of one instance:
   the sites stay open to everybody (HF15).
 - It reads one machine's sshd. Entry machines that share a Local API
   share these bans too, and each closes its own sshd by its own option.
+
+### 9.3 A failed login that looks like a page (D315)
+
+**Built** (nix-unit; suite `odoo`, OD16 to OD18).
+
+- The hub's brute-force rules count 401 and 403. Many applications answer
+  a wrong password at their form with 200 and the same page.
+- An endpoint names it with `failedLogin`. Each of its hostnames becomes
+  one scenario, `clan/failed-login-<hostname>`: a POST to a path that
+  contains `path`, decoded, with `status`. More than ten in a row, and then
+  more than two a minute, is a ban like any other.
+- Every user of one office behind one IPv4 address counts as one client:
+  `crowdsec.neverFor.<hostname>` is the way out.
+- These are rules of our own: never reported to CrowdSec (D263).
 
 ## 10. What it reads, exports and asks of others
 

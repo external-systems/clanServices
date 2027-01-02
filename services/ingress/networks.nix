@@ -132,8 +132,133 @@
       else bySource (onInterface met.target) sources;
   in
     lib.unique (lib.concatMap of others);
+
+  # The clan's tailnet gives addresses at run time, so there the machines
+  # know each other by tag (D315).
+  tailnetLink = "tailscale0";
+  entryTagOf = instance: "tag:ingress-entry-${instance}";
+  backendTagOf = machineName: "tag:ingress-backend-${machineName}";
+  overTailnet = exports: {
+    from,
+    to,
+    endpoint,
+  }: let
+    met = between exports {
+      inherit from to;
+      inherit (endpoint) network;
+    };
+  in
+    from
+    != to
+    && (endpoint.address == null || endpoint.network != null)
+    && met.problem == null
+    && met.target.interfaces == [tailnetLink]
+    && known [met.own.ipv4 met.own.ipv6] == [];
 in {
-  inherit between protocolOf;
+  inherit between protocolOf entryTagOf overTailnet;
+
+  # A backend's side of the tailnet. `entries` are `{ instance; machine; }`.
+  # `exported` is its `tailnet` export, `module` narrows the ports to the
+  # entry machines: the policy lets a person's own machine reach every
+  # other one, and who reaches a backend past Traefik writes the client's
+  # address as they like.
+  tagged = {
+    exports,
+    machine,
+    entries,
+    endpoints,
+    name,
+  }: let
+    dialled =
+      lib.concatMap (entry:
+        map (endpoint: {
+          inherit (entry) instance;
+          inherit endpoint;
+        }) (builtins.filter (endpoint:
+            overTailnet exports {
+              from = entry.machine;
+              to = machine;
+              inherit endpoint;
+            })
+          endpoints))
+      entries;
+    instances = lib.unique (map (d: d.instance) dialled);
+    portsOf = protocol: list: lib.sort builtins.lessThan (lib.unique (map (d: d.endpoint.port) (builtins.filter (d: protocolOf d.endpoint == protocol) list)));
+    table = "ingress-entries-${name}";
+  in {
+    exported = {
+      tags = lib.optional (dialled != []) (backendTagOf machine);
+      grants =
+        map (instance: {
+          src = [(entryTagOf instance)];
+          dst = [(backendTagOf machine)];
+          ip = lib.concatMap (protocol: map (port: "${protocol}:${toString port}") (portsOf protocol (builtins.filter (d: d.instance == instance) dialled))) ["tcp" "udp"];
+        })
+        instances;
+    };
+    module = {
+      lib,
+      pkgs,
+      ...
+    }: let
+      fill = pkgs.writeShellScript table ''
+        set -eu
+        answer=/run/tailnet-peers/${table}.json
+        if [ ! -s "$answer" ]; then exit 0; fi
+        elements() { ${lib.getExe pkgs.jq} -r --arg family "$1" '[.peers[][$family] | strings | select(test("^[0-9a-f.:]+$"))] | unique | join(", ")' "$answer"; }
+        v4=$(elements ipv4)
+        v6=$(elements ipv6)
+        {
+          echo "flush set inet ${table} entries4"
+          echo "flush set inet ${table} entries6"
+          if [ -n "$v4" ]; then echo "add element inet ${table} entries4 { $v4 }"; fi
+          if [ -n "$v6" ]; then echo "add element inet ${table} entries6 { $v6 }"; fi
+        } | ${lib.getExe pkgs.nftables} -f -
+      '';
+      rows = lib.concatMap (protocol: let
+        ports = portsOf protocol dialled;
+      in
+        lib.optionals (ports != []) (map (family: "iifname \"${tailnetLink}\" ${protocol} dport ${set (map toString ports)} ${family.match} saddr != @${family.set} counter drop") [
+          {
+            match = "ip";
+            set = "entries4";
+          }
+          {
+            match = "ip6";
+            set = "entries6";
+          }
+        ])) ["tcp" "udp"];
+    in {
+      imports = [../../lib/tailnet-peers];
+      config = lib.mkIf (dialled != []) {
+        clanServices.tailnetPeers.queries.${table} = {
+          tags = map entryTagOf instances;
+          required = false;
+          run = fill;
+        };
+        # Empty until the tailnet's first answer: closed, never open. Before
+        # any port mapping, as `entries-only` is.
+        networking.nftables.tables.${table} = {
+          family = "inet";
+          content = ''
+            set entries4 { type ipv4_addr; flags dynamic; }
+            set entries6 { type ipv6_addr; flags dynamic; }
+            chain prerouting {
+              type filter hook prerouting priority mangle - 1; policy accept;
+              ct direction reply accept
+              fib daddr type != local accept
+              ${lib.concatStringsSep "\n  " rows}
+            }
+          '';
+        };
+        # a load makes the table anew, with empty sets
+        systemd.services.nftables.serviceConfig = {
+          ExecStartPost = lib.mkAfter ["-${fill}"];
+          ExecReload = lib.mkAfter ["${fill}"];
+        };
+      };
+    };
+  };
 
   # A backend's firewall: `endpoints` on `machine`, dialled from the
   # entry machines `others`. `sources` are more senders, on any link.

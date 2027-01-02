@@ -744,6 +744,56 @@ in {
         crowdsec.enable = false;
       } ["gate"];
     });
+  # --- a failed login that is no error to HTTP (D315)
+  test_failedLoginOfAPassthrough = fires "has a `failedLogin`" (base
+    // {
+      app = server "gate" {
+        tls = "passthrough";
+        protocol = "https";
+        failedLogin = {
+          path = "/login";
+          status = 200;
+        };
+      };
+    });
+  test_failedLoginIsTaken = clean (base
+    // {
+      app = server "gate" {
+        failedLogin = {
+          path = "/login";
+          status = 200;
+        };
+      };
+    });
+  # --- a backend on the tailnet knows its entry machine by tag (D315)
+  test_backendRoleOverTheTailnet = {
+    expr = let
+      instances =
+        base
+        // {
+          net = tailnet;
+          front = lib.recursiveUpdate (front {} ["gate"]) {roles.backend.machines.back = {};};
+          app = server "back" {};
+        };
+      evaled = mkEvaled instances;
+      tags = machine: lib.concatMap (t: t.tags) (exported "tailnet" evaled machine);
+      tables = machine: evaled.config.nixosConfigurations.${machine}.config.networking.nftables.tables;
+    in {
+      problems = messages instances "gate" ++ messages instances "back";
+      entry = tags "gate";
+      backend = tags "back";
+      closed = lib.hasInfix ''iifname "tailscale0" tcp dport { 8085 } ip saddr != @entries4 counter drop'' (tables "back").ingress-entries-front.content;
+      # the entry's own sites are on loopback: no table
+      none = (tables "gate") ? ingress-entries-front;
+    };
+    expected = {
+      problems = [];
+      entry = ["tag:ingress-entry-front"];
+      backend = ["tag:ingress-backend-back"];
+      closed = true;
+      none = false;
+    };
+  };
   # --- proxies in a cluster (D253): one machine reads, others only drop
   test_readerAndBouncer = {
     expr = let

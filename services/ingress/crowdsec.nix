@@ -42,6 +42,9 @@
   # { <hostname> = [addresses and networks]; }: what they ask of that site
   # never counts towards a ban
   neverFor ? {},
+  # [{ hostname; path; status; }]: how a failed login of a site looks in the
+  # access log, where the hub's rules see only a page that was served
+  failedLogins ? [],
   # the engine reads this machine's sshd too, and a ban closes its port
   ssh ? false,
   # { tcp; udp; }: this machine's ports a ban leaves open
@@ -181,6 +184,37 @@
     ];
   };
 
+  # A path is compared decoded: the site decodes it too. One bucket per
+  # client, whichever spelling of the path it takes.
+  loginRules =
+    map (login:
+      yaml "failed-login-${login.hostname}${builtins.replaceStrings ["/"] ["-"] login.path}.yaml" {
+        type = "leaky";
+        name = "clan/failed-login-${login.hostname}";
+        description = "Failed logins at ${login.hostname}";
+        filter = lib.concatStringsSep " && " [
+          "evt.Meta.log_type == 'http_access-log'"
+          "evt.Meta.http_verb == 'POST'"
+          "evt.Meta.http_status == '${toString login.status}'"
+          "Lower(evt.Meta.target_fqdn) == '${lib.toLower login.hostname}'"
+          "PathUnescape(evt.Parsed.request) contains '${login.path}'"
+        ];
+        groupby = "evt.Meta.source_ip";
+        # eleven in a row, and then more than two a minute
+        capacity = 10;
+        leakspeed = "30s";
+        blackhole = "1m";
+        labels = {
+          service = "http";
+          behavior = "http:bruteforce";
+          label = "Failed logins";
+          confidence = 3;
+          spoofable = 0;
+          remediation = true;
+        };
+      })
+    failedLogins;
+
   # The scenarios as the hub's own items: with their entries of the hub's
   # index the engine finds each file's hash and version, and puts them
   # into a report. A report without them does not count as one of an
@@ -223,6 +257,7 @@
       author="$(basename "$(dirname "$file")")"
       ln -s "$file" "$out/scenarios/$author-$(basename "$file")"
     done
+    ${lib.concatMapStringsSep "\n    " (file: "cp ${file} $out/scenarios/clan-${file.name}") loginRules}
     cp ${whitelist} $out/parsers/s02-enrich/00-never.yaml
     ${lib.concatMapStringsSep "\n    " (file: "cp ${file} $out/parsers/s02-enrich/${file.name}") (siteWhitelists ++ lib.optional ssh offeredKeys ++ lib.optional location geoip)}
     cp ${clientNet} $out/parsers/s02-enrich/zz-client-net.yaml

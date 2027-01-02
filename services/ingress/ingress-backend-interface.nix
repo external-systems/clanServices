@@ -18,6 +18,11 @@ in {
       default = false;
       description = "The service opens the ports of its endpoints for the entry machines itself (`services/ingress/consumer.nix`). False: the role `backend` does.";
     };
+    byTag = mkOption {
+      type = types.bool;
+      default = false;
+      description = "On the clan's tailnet the ports open for the entry machines by their tag, and the policy names them (specs/ingress.md §7.3): the entry machines then carry it.";
+    };
     endpoints = mkOption {
       type = types.attrsOf (types.submodule (import ./endpoint-options.nix {inherit lib;}));
       default = {};

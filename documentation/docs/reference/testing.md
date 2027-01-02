@@ -216,8 +216,8 @@ The list with what each suite proves is
 - **Workers made from an image:** `-tailnet-elastic`,
   `-tailnet-elastic-image`.
 - **Host services:** `headscale` and its variants, `monitoring-tailnet`,
-  the `ingress-…` suites, `mdmesh`, `attic`, `remote-builder`,
-  `host-tuning`.
+  the `ingress-…` suites, `mdmesh`, `odoo`, `odoo-single`, `attic`,
+  `remote-builder`, `host-tuning`.
 - **A machine's network:** the `netif-…` suites, `router`, `gateway-wan`.
 
 Not booted by any suite: a ClusterMesh between two clusters, `ingress` in

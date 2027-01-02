@@ -19,11 +19,12 @@ The index. Start here, then read the one file your change touches.
 | `headscale`: Headscale serving its own TLS, Tailscale clients, subnet routers into guard groups, the CI tag | `specs/headscale.md` |
 | `attic`: a Nix binary cache behind the tailnet for CI and the fleet | `specs/attic.md` |
 | `mdmesh`: an Android device manager for tests and demos, behind `ingress` (D212) | `specs/mdmesh.md` |
+| `odoo`: any number of Odoo instances behind `ingress` (D316) | `specs/odoo.md` |
 | The transport: the tailnet of Headscale under every service; what ended, the probes, the owner's answers (D264 to D300) | `specs/tailnet.md`, and how each service uses it: `specs/tailnet-services.md` |
 | The production target: what the owner wants before the first production cluster, what it changes, the open questions (a review, 2026-12-23) | `specs/production-target.md` |
 | TopoLVM: node-local volumes with `lvmd` on the host, every feature, two scoring kinds (proven with k3s, D171, D175, D181; rke2 planned) | `specs/topolvm.md` |
 | The forward table, the source filter, the guard verifier and its lockdown | `specs/guards.md` |
-| A repo-wide decision by id (D1 to D314, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
+| A repo-wide decision by id (D1 to D316, H, K, R) | `specs/decisions.md` (one row each, the current rule) |
 | How suites and checks work, what each suite proves, how many there are | `specs/testing.md` (`vm-test --list` prints them) |
 | The owner's use cases, the fleet shape and the shared words | `specs/use-cases.md` |
 | Why something is the way it is (rounds, old text, old designs, probes) | git: commit `07b4427` holds the old `SPEC.md`, `specs/target-design.md`, `specs/design-*.md` and `specs/probes/`. They are not in the tree. |

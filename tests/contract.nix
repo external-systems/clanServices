@@ -150,6 +150,13 @@
       "D212" = ["MD01" "MD02" "MD03" "MD04" "MD05" "MD06" "MD07" "MD08" "MD09" "MD10" "MD11" "MD12" "MD13"];
       "D261" = ["MD14" "MD15" "MD16" "MD17" "MD18" "MD19"];
     };
+    "services/odoo/tests/vm/default.nix" = {
+      "D315" = ["OD03" "OD04" "OD05" "OD16" "OD17" "OD18" "OD21"];
+      "D316" = ["OD01" "OD02" "OD06" "OD07" "OD08" "OD09" "OD10" "OD11" "OD12" "OD13" "OD14" "OD15" "OD19" "OD20" "OD22"];
+    };
+    "services/odoo/tests/vm/single.nix" = {
+      "D316" = ["OS01" "OS02" "OS03" "OS04" "OS05" "OS06" "OS07" "OS08" "OS09" "OS10" "OS11" "OS12" "OS13" "OS14" "OS15"];
+    };
     "services/ingress/tests/vm/crowdsec.nix" = {
       "D187" = ["IC01" "IC02" "IC03" "IC04" "IC05" "IC06" "IC07" "IC08" "IC10" "IC12"];
       "D259" = ["IC17" "IC18" "IC19" "IC20"];
