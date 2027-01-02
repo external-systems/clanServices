@@ -110,6 +110,9 @@ in {
         return set(now.values()) == {"0"} and judged(got), f"{now} {json.dumps(got)}"
 
     with subtest("the cluster"):
+        # Cilium's operator on beta reaches the API over the tailnet; it gives
+        # up its lease when tailscaled is away too long, and starts again
+        expect_daemon_abort(r"Leader election lost, shutting down")
         plain = head.succeed("headscale auth keys create tailnet --expiry 1h").strip()
         at = {"alpha": join(alpha, key_of("alpha")), "beta": join(beta, key_of("beta")), "guest": join(guest, plain)}
         ready(alpha, ["alpha", "beta"])

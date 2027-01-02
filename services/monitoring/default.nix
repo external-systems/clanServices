@@ -5,16 +5,14 @@
 # Roles:
 #   server  Prometheus, Alertmanager, Grafana, and the push front.
 #           Exactly one per instance, no HA. Every listener binds the
-#           machine's fabric loopback, both families. It exports what it
+#           server's `tailnetAddress`, both families. It exports what it
 #           needs: the host ports it reads on the clusters' nodes (tier
 #           A), the kubelet and API metrics with a metrics-only client
 #           certificate (tier B), and the endpoint `remote-write` for the
 #           clusters' pods. It writes no policy in a cluster. A minimal
 #           alert rule set ships with it (§9.7); one webhook receiver.
-#   target  the node, FRR, WireGuard and systemd exporters, on the
-#           machine's fabric loopback, and the clan state probe (guards,
-#           Cilium drift); on a router its CoreDNS and
-#           CoreRAD metrics move to the fabric loopback.
+#   target  the node, FRR and systemd exporters, on the machine's tailnet
+#           address, and the clan state probe (guards, Cilium drift).
 #
 # The push front (specs/host-services.md §9.6, review 2026-12-08 R13):
 # pods never reach Prometheus. They push to nginx on `push.port`, which
@@ -25,10 +23,8 @@
 # through an outage of Prometheus, and writes to Prometheus's
 # remote-write receiver. Prometheus's port is for Grafana and the owner.
 #
-# Every machine of the service holds a `routed-fabric` role: scrapes and
-# pushes travel over the fabric loopbacks only (§1 rule 1). Or the server
-# sets `tailnetAddress` and they travel over the clan's tailnet
-# (specs/tailnet-services.md §9b, D284): the targets and the clusters'
+# Scrapes and pushes travel over the clan's tailnet
+# (specs/tailnet-services.md §9b, D284, D300): the targets and the clusters'
 # nodes are found by tag, so an elastic worker is watched with no deploy.
 #
 # The rule (D97): what Nix deploys is scraped; what GitOps deploys on
@@ -36,20 +32,11 @@
 # reference manifest is in the service's page).
 {clanLib, ...}: {lib, ...}: let
   inherit (lib) mkOption types;
-  transportOf = exports: name: let
-    found = builtins.filter (value: (value.node_transport or null) != null && (value.node_transport.ipv4 or null) != null) (
-      builtins.attrValues (clanLib.selectExports (scope: scope.machineName == name) exports)
-    );
-  in
-    if found == []
-    then null
-    else (builtins.head found).node_transport;
   # Tier A, a target's exporters (D97): the server scrapes them, the
   # target opens them for the server only.
   exporters = {
     node = 9100;
     frr = 9342;
-    wireguard = 9586;
     systemd = 9558;
   };
   # Tier A, the host ports of a cluster's nodes (D97): Cilium's agent,
@@ -70,11 +57,6 @@
     kubelet-probes = "/metrics/probes";
   };
   kubeletPort = 10250;
-  # The router's metrics (G18), on a target that is a router
-  routerPorts = {
-    coredns = 9153;
-    corerad = 9430;
-  };
   # the cluster's vmagent behind the push front, on loopback
   vmagentBase = 9300;
   # The clan state probe's file, read by the node exporter (§9.7)
@@ -83,14 +65,12 @@
     if lib.hasInfix ":" address
     then "[${address}]:${toString port}"
     else "${address}:${toString port}";
-  # A second listener on the fabric loopback's IPv6 address: the
+  # A second listener on the address of the other family: the
   # Prometheus tools take `--web.listen-address` more than once.
-  listenV6 = own: port: lib.optional ((own.ipv6 or null) != null) "--web.listen-address=${url own.ipv6 port}";
+  listenV6 = own: port: ["--web.listen-address=${url own.ipv6 port}"];
   # The clan's tailnet (D284)
   tailnetLink = "tailscale0";
   tailnetRange = "100.64.0.0/10";
-  # tailscaled's WireGuard is in its own process: no link to read
-  tailnetExporters = removeAttrs exporters ["wireguard"];
   logsOf = instanceName: settings: import ./logs.nix {inherit lib instanceName settings;};
   tagsOf = instanceName: {
     server = "tag:${instanceName}-server";
@@ -104,23 +84,20 @@ in {
   _class = "clan.service";
   manifest = {
     name = "monitoring";
-    description = "Prometheus, Alertmanager and Grafana on one fabric member; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it";
+    description = "Prometheus, Alertmanager and Grafana on one machine; exporters on every watched machine; the clusters' host ports and kubelet and API metrics scraped; pods push to it";
     categories = ["Monitoring"];
     readme = builtins.readFile ./README.md;
     exports = {
       inputs = [
-        "node_transport"
         # the nodes of the watched clusters
         "kube_cluster"
-        # the routers among the targets: their CoreDNS and CoreRAD (G18)
-        "router"
       ];
       out = ["host_service" "tailnet"];
     };
   };
 
   roles.server = {
-    description = "Runs Prometheus, Alertmanager and Grafana on its fabric loopback";
+    description = "Runs Prometheus, Alertmanager and Grafana on its tailnet address";
     interface = {
       options = {
         clusters = mkOption {
@@ -130,19 +107,18 @@ in {
           description = "The cluster instances this server watches: it reads their nodes' metrics ports (tier A) and, with `kubeMetrics`, their kubelet and API metrics (tier B); their pods may push to it from namespaces labelled `clan.lol/to-remote-write=allow`.";
         };
         tailnetAddress = mkOption {
-          type = types.nullOr (types.submodule {
+          type = types.submodule {
             options = lib.genAttrs ["ipv4" "ipv6"] (family:
               mkOption {
                 type = types.str;
                 description = "The server's ${family} address, one that nothing else in the clan uses.";
               });
-          });
-          default = null;
+          };
           example = {
             ipv4 = "10.90.0.1";
             ipv6 = "fd00:90::1";
           };
-          description = "Watch over the clan's tailnet: the server announces these two addresses there and binds its listeners to them, and finds the targets and the nodes of `clusters` by their tags. Pods push to `ipv4` or `ipv6`. Every machine of the instance is a client of the clan's `headscale`. null: over the `routed-fabric` loopbacks.";
+          description = "The server's own addresses on the clan's tailnet: it announces them there, binds its listeners to them, and finds the targets and the nodes of `clusters` by their tags. Pods push to `ipv4` or `ipv6`. Every machine of the instance is a client of the clan's `headscale`.";
         };
         kubeMetrics = mkOption {
           type = types.bool;
@@ -152,7 +128,7 @@ in {
         port = mkOption {
           type = types.port;
           default = 9090;
-          description = "Prometheus's port, on the fabric loopback: the query API for Grafana and the owner. No pod reaches it: pods push to `push.port`.";
+          description = "Prometheus's port, on `tailnetAddress`: the query API for Grafana and the owner. No pod reaches it: pods push to `push.port`.";
         };
         push = {
           port = mkOption {
@@ -301,16 +277,11 @@ in {
       mkExports,
       ...
     }: let
-      onTailnet = settings.tailnetAddress != null;
-      own =
-        if onTailnet
-        then settings.tailnetAddress
-        else transportOf exports machine.name;
+      own = settings.tailnetAddress;
       tags = tagsOf instanceName;
       logs = logsOf instanceName settings.logs;
       withLogs = settings.logs.enable;
       servers = builtins.attrNames (roles.server.machines or {});
-      targets = builtins.attrNames (roles.target.machines or {});
       # the watched clusters' facts (one kube_cluster export per member;
       # the first of each name)
       clusterFacts = let
@@ -333,13 +304,10 @@ in {
       }) (lib.sort builtins.lessThan (builtins.filter (name: clusterFacts ? ${name}) settings.clusters));
       sourceless = map (cluster: cluster.name) (builtins.filter (cluster: cluster.sources == []) pushClusters);
       ownPrefixes = ["${own.ipv4}/32" "${own.ipv6}/128"];
-      # the watched machines that are routers: their CoreDNS and CoreRAD
-      # (G18)
-      routers = builtins.filter (name: !onTailnet && builtins.any (value: (value.router or null) != null) (builtins.attrValues (clanLib.selectExports (scope: scope.machineName == name && scope.serviceName == "router") exports))) targets;
     in {
       exports = mkExports {
         # who reaches whom on the tailnet; Headscale's policy refuses the rest
-        tailnet = lib.mkIf onTailnet {
+        tailnet = {
           tags = [tags.server];
           grants = let
             tcp = map (port: "tcp:${toString port}");
@@ -349,7 +317,7 @@ in {
               {
                 src = [tags.server];
                 dst = [tags.target];
-                ip = tcp (builtins.attrValues tailnetExporters ++ lib.optional withLogs logs.metrics.port);
+                ip = tcp (builtins.attrValues exporters ++ lib.optional withLogs logs.metrics.port);
               }
             ]
             ++ lib.optional withLogs {
@@ -381,10 +349,7 @@ in {
         host_service = {
           scrape = {
             inherit (settings) clusters kubeMetrics;
-            tag =
-              if onTailnet
-              then tags.server
-              else null;
+            tag = tags.server;
             hostPorts = lib.sort builtins.lessThan (builtins.attrValues clusterPorts ++ [etcdPort]);
           };
           # R13: the push front, never Prometheus's port
@@ -401,17 +366,6 @@ in {
         pkgs,
         ...
       }: let
-        withFabric = builtins.filter (name: transportOf exports name != null);
-        addressOf = name: (transportOf exports name).ipv4;
-        staticJob = job: port: hosts: extraLabels: {
-          job_name = job;
-          static_configs =
-            map (name: {
-              targets = [(url (addressOf name) port)];
-              labels = {instance = name;} // extraLabels;
-            })
-            hosts;
-        };
         # D284: the machines of one group, found on the tailnet by tag; the
         # job adds its port
         found = group: "/run/monitoring-${instanceName}/${group}.json";
@@ -636,26 +590,15 @@ in {
           "apiserver_(request_body_size_bytes|response_sizes|watch_events_sizes)_bucket"
         ];
         clusterJobs = cluster: facts: let
-          members = withFabric (builtins.attrNames facts.members);
-          nodes =
-            if onTailnet
-            then "${cluster}-nodes"
-            else members;
-          serverNodes =
-            if onTailnet
-            then "${cluster}-servers"
-            else builtins.filter (name: facts.members.${name}.server or false) members;
+          nodes = "${cluster}-nodes";
+          serverNodes = "${cluster}-servers";
           labels = {inherit cluster;};
-          job =
-            if onTailnet
-            then foundJob
-            else staticJob;
         in
-          lib.mapAttrsToList (name: port: job "${cluster}-${name}" port nodes labels) clusterPorts
-          ++ [(job "${cluster}-etcd" etcdPort serverNodes labels)]
+          lib.mapAttrsToList (name: port: foundJob "${cluster}-${name}" port nodes labels) clusterPorts
+          ++ [(foundJob "${cluster}-etcd" etcdPort serverNodes labels)]
           ++ lib.optionals settings.kubeMetrics (
             lib.mapAttrsToList (name: path:
-              job "${cluster}-${name}" kubeletPort nodes labels
+              foundJob "${cluster}-${name}" kubeletPort nodes labels
               // {
                 scheme = "https";
                 metrics_path = path;
@@ -664,7 +607,7 @@ in {
               // lib.optionalAttrs (name == "kubelet") notTheKubelets)
             kubeletPaths
             ++ [
-              (job "${cluster}-apiserver" facts.apiPort serverNodes labels
+              (foundJob "${cluster}-apiserver" facts.apiPort serverNodes labels
                 // {
                   scheme = "https";
                   tls_config = tlsOf cluster;
@@ -678,17 +621,9 @@ in {
           {
             assertions = [
               {
-                assertion = own != null;
-                message = "monitoring/${instanceName}: the server '${machine.name}' holds no routed-fabric role. Its listeners bind the fabric loopback (specs/host-services.md §1 rule 1)";
-              }
-              {
                 # D97: one server, no HA
                 assertion = builtins.length servers == 1;
                 message = "monitoring/${instanceName}: an instance has exactly one server; it has ${toString (builtins.length servers)} (${lib.concatStringsSep ", " servers})";
-              }
-              {
-                assertion = onTailnet || lib.all (name: transportOf exports name != null) targets;
-                message = "monitoring/${instanceName}: these targets hold no routed-fabric role: ${lib.concatStringsSep ", " (builtins.filter (name: transportOf exports name == null) targets)}. A machine outside the fabric is no target";
               }
               {
                 assertion = missingClusters == [];
@@ -700,12 +635,8 @@ in {
                 message = "monitoring/${instanceName}: the clusters ${lib.concatStringsSep ", " sourceless} export no pod CIDR; the push front knows a cluster by its pods' source address (specs/host-services.md §9.6)";
               }
               {
-                assertion = !withLogs || onTailnet;
-                message = "monitoring/${instanceName}: `logs.enable` needs `tailnetAddress`: the senders find the server on the tailnet";
-              }
-              {
-                assertion = https.hostname == null || (onTailnet && settings.grafana.enable);
-                message = "monitoring/${instanceName}: `grafana.https` needs Grafana and `tailnetAddress`: the page is for the tailnet";
+                assertion = https.hostname == null || settings.grafana.enable;
+                message = "monitoring/${instanceName}: `grafana.https` needs `grafana.enable`";
               }
               {
                 assertion = !withHttps || (https.roles != {} && lib.all (group: knownPeople ? ${group}) (lib.attrNames https.roles));
@@ -729,7 +660,7 @@ in {
               }
             ];
           }
-          (lib.mkIf onTailnet {
+          {
             clanServices.tailnetPeers.queries =
               lib.mapAttrs' (group: groupTags:
                 lib.nameValuePair (queryOf group) {
@@ -810,8 +741,8 @@ in {
                 iifname "${tailnetLink}" ip6 daddr ${own.ipv6} tcp dport ${toString grafanaPort.served} accept
               ''
             );
-          })
-          (lib.mkIf (withLogs && onTailnet) (logs.server {inherit own tailnetLink tailnetRange findTargets;}))
+          }
+          (lib.mkIf withLogs (logs.server {inherit own tailnetLink tailnetRange findTargets;}))
           (lib.mkIf (own != null) {
             clan.core.vars.generators =
               lib.optionalAttrs settings.grafana.enable {
@@ -874,14 +805,7 @@ in {
               # tier A: the targets' exporters and the clusters' host
               # ports; tier B: the kubelet and API metrics
               scrapeConfigs =
-                (
-                  if onTailnet
-                  then lib.mapAttrsToList (job: port: foundJob job port "targets" {}) tailnetExporters
-                  else lib.mapAttrsToList (job: port: staticJob job port (withFabric targets) {}) exporters
-                )
-                # G18: a router's CoreDNS and CoreRAD, which the target
-                # role moves to the fabric loopback
-                ++ lib.optionals (routers != []) (lib.mapAttrsToList (job: port: staticJob job port (withFabric routers) {}) routerPorts)
+                lib.mapAttrsToList (job: port: foundJob job port "targets" {}) exporters
                 ++ lib.optionals withLogs [
                   (foundJob "logs" logs.metrics.port "targets" {} // {metrics_path = logs.metrics.path;})
                   {
@@ -932,7 +856,7 @@ in {
               # without them every panel is empty
               declarativePlugins = [pkgs.grafanaPlugins.prometheus] ++ lib.optional withLogs pkgs.grafanaPlugins.loki;
               settings = {
-                # IPv6: a socket proxy on the fabric loopback (below)
+                # IPv6: a socket proxy (below)
                 server =
                   if withHttps
                   then {
@@ -1070,17 +994,10 @@ in {
                   limit_req_zone $monitoring_push zone=monitoring_push:1m rate=${toString settings.push.rate}r/s;
                 '';
                 virtualHosts.monitoring-push = {
-                  listen =
-                    [
-                      {
-                        addr = own.ipv4;
-                        inherit (settings.push) port;
-                      }
-                    ]
-                    ++ lib.optional ((own.ipv6 or null) != null) {
-                      addr = "[${own.ipv6}]";
-                      inherit (settings.push) port;
-                    };
+                  listen = map (addr: {
+                    inherit addr;
+                    inherit (settings.push) port;
+                  }) [own.ipv4 "[${own.ipv6}]"];
                   locations = {
                     "= /api/v1/write".extraConfig = ''
                       if ($monitoring_push = "") {
@@ -1102,7 +1019,7 @@ in {
 
             systemd.services = lib.mkMerge [
               {
-                # the listeners wait for the fabric loopback; one that finds
+                # the listeners wait for the address; one that finds
                 # its address missing tries again for good (D292)
                 prometheus = {
                   after = ["ifstate.service"];
@@ -1154,11 +1071,11 @@ in {
                     };
                   })
                 pushClusters))
-              (lib.mkIf (settings.grafana.enable && !withHttps && (own.ipv6 or null) != null) {
+              (lib.mkIf (settings.grafana.enable && !withHttps) {
                 # Grafana binds one address: its IPv6 listener is a
-                # socket proxy on the fabric loopback
+                # socket proxy
                 monitoring-grafana-v6 = {
-                  description = "Grafana on the fabric loopback's IPv6 address";
+                  description = "Grafana on the server's IPv6 address";
                   requires = ["monitoring-grafana-v6.socket"];
                   after = ["monitoring-grafana-v6.socket" "grafana.service"];
                   serviceConfig = {
@@ -1168,11 +1085,11 @@ in {
                 };
               })
             ];
-            systemd.sockets = lib.mkIf (settings.grafana.enable && !withHttps && (own.ipv6 or null) != null) {
+            systemd.sockets = lib.mkIf (settings.grafana.enable && !withHttps) {
               monitoring-grafana-v6 = {
                 wantedBy = ["sockets.target"];
                 listenStreams = [(url own.ipv6 3000)];
-                # the fabric loopback may come after the socket
+                # the address may come after the socket
                 socketConfig.FreeBind = true;
               };
             };
@@ -1183,7 +1100,7 @@ in {
   };
 
   roles.target = {
-    description = "Runs the node, FRR, WireGuard and systemd exporters and the clan state probe on its fabric loopback";
+    description = "Runs the node, FRR and systemd exporters and the clan state probe on its tailnet address";
     # no options: the exporters' ports are fixed (`exporters`)
     interface = {};
 
@@ -1191,38 +1108,23 @@ in {
       instanceName,
       roles,
       machine,
-      exports,
       mkExports,
       ...
     }: let
-      # D284: the server decides which network carries the scrapes
-      onTailnet = lib.any (server: (server.settings.tailnetAddress or null) != null) (lib.attrValues (roles.server.machines or {}));
       tags = tagsOf instanceName;
-      own =
-        if onTailnet
-        then null
-        else transportOf exports machine.name;
       # the server's own setting decides whether logs are sent
       server = lib.findFirst (value: value.settings.logs.enable or false) null (lib.attrValues (roles.server.machines or {}));
-      sends = onTailnet && server != null;
+      sends = server != null;
       logs = logsOf instanceName server.settings.logs;
       isServer = (roles.server.machines or {}) ? ${machine.name};
-      listening = onTailnet || own != null;
-      servers = builtins.filter (value: value != null) (map (transportOf exports) (builtins.attrNames (roles.server.machines or {})));
-      links = lib.optionals (own != null) (builtins.attrNames (own.interfaces or {}));
-      quoted = "{ ${lib.concatMapStringsSep ", " (name: ''"${name}"'') links} }";
     in {
-      exports = mkExports {tailnet = lib.mkIf onTailnet {tags = [tags.target];};};
+      exports = mkExports {tailnet.tags = [tags.target];};
 
       nixosModule = {
         config,
-        options,
         pkgs,
         ...
       }: let
-        # G18: a router's CoreDNS and CoreRAD move to the fabric loopback
-        isRouter = options ? clanServices.gateway.router.enable && config.clanServices.gateway.router.enable;
-        ports = "{ ${lib.concatMapStringsSep ", " toString (builtins.attrValues exporters ++ lib.optionals isRouter (builtins.attrValues routerPorts))} }";
         guards = config.clanServices.guards or {enable = false;};
         filterOn = guards.enable && (guards.rendered.filter.links != [] || guards.rendered.filter.guard.links != []);
         # `clan-source-filter check` reads the links only
@@ -1279,14 +1181,10 @@ in {
         };
         # the address the exporters bind, found at run time
         # the server reads IPv4: on the tailnet that is the only listener
-        v6 = port: lib.optionals (!onTailnet) (listenV6 own port);
-        address =
-          if onTailnet
-          then "\${TAILNET_IPV4}"
-          else own.ipv4;
+        address = "\${TAILNET_IPV4}";
         environment = "/run/monitoring-${instanceName}/address.env";
-        guarded = builtins.attrValues tailnetExporters ++ lib.optional sends logs.metrics.port;
-        exporterUnits = map (name: "prometheus-${name}-exporter") (builtins.attrNames tailnetExporters);
+        guarded = builtins.attrValues exporters ++ lib.optional sends logs.metrics.port;
+        exporterUnits = map (name: "prometheus-${name}-exporter") (builtins.attrNames exporters);
         table = "monitoring-${instanceName}";
         query = "monitoring-${instanceName}-server";
         findServer = tailnetProgram pkgs "monitoring-${instanceName}-server" {
@@ -1306,20 +1204,13 @@ in {
         # machine has (a router's)
         config = lib.mkMerge [
           {
-            assertions = [
-              {
-                assertion = listening;
-                message = "monitoring/${instanceName}: the target '${machine.name}' holds no routed-fabric role (specs/host-services.md §9.1)";
-              }
-            ];
-
-            services.prometheus.exporters = lib.mkIf listening {
+            services.prometheus.exporters = {
               node = {
                 enable = true;
                 listenAddress = address;
                 port = exporters.node;
                 # §9.7: the clan state probe's file
-                extraFlags = v6 exporters.node ++ ["--collector.textfile.directory=${textfiles}"];
+                extraFlags = ["--collector.textfile.directory=${textfiles}"];
               };
               # FRR's BGP and BFD state, through its vty socket (group
               # frrvty). No ospfd runs: its collector would log an error at
@@ -1328,20 +1219,12 @@ in {
                 enable = true;
                 # Every target answers, so a silent one is a fault. Without
                 # FRR there is nothing to read, and no user of its own.
-                disabledCollectors = lib.mkIf (onTailnet && !frr) ["bgp" "bfd" "route" "status"];
-                user = lib.mkIf (onTailnet && !frr) "frr-exporter";
-                group = lib.mkIf (onTailnet && !frr) "frr-exporter";
+                disabledCollectors = lib.mkIf (!frr) ["bgp" "bfd" "route" "status"];
+                user = lib.mkIf (!frr) "frr-exporter";
+                group = lib.mkIf (!frr) "frr-exporter";
                 listenAddress = address;
                 port = exporters.frr;
-                extraFlags = v6 exporters.frr ++ ["--no-collector.ospf"];
-              };
-              # one series set per WireGuard peer: the last handshake and the
-              # bytes (labels: the peer's public key and allowed IPs). It
-              # binds one address: its IPv6 listener is a socket proxy below.
-              wireguard = lib.mkIf (!onTailnet) {
-                enable = true;
-                listenAddress = address;
-                port = exporters.wireguard;
+                extraFlags = ["--no-collector.ospf"];
               };
               # services and timers only: every unit and state is about 2600
               # series (`[.]`, not `\.`: systemd reads escapes in ExecStart)
@@ -1349,37 +1232,20 @@ in {
                 enable = true;
                 listenAddress = address;
                 port = exporters.systemd;
-                extraFlags = v6 exporters.systemd ++ ["--systemd.collector.unit-include=.+[.](service|timer)"];
+                extraFlags = ["--systemd.collector.unit-include=.+[.](service|timer)"];
               };
             };
-            systemd = lib.mkIf listening {
+            systemd = {
               tmpfiles.rules = ["d ${textfiles} 0755 root root -"];
-              services =
-                lib.genAttrs (map (name: "prometheus-${name}-exporter") (builtins.attrNames (
-                  if onTailnet
-                  then {}
-                  else exporters
-                ))) (_: {after = ["ifstate.service"];})
-                // {
-                  monitoring-clan-probe = {
-                    description = "The clan state for the alert rules, as node exporter text (specs/host-services.md §9.7)";
-                    serviceConfig = {
-                      Type = "oneshot";
-                      ExecStart = lib.getExe probe;
-                    };
-                  };
-                }
-                // lib.optionalAttrs (own != null && (own.ipv6 or null) != null) {
-                  monitoring-wireguard-v6 = {
-                    description = "The WireGuard exporter on the fabric loopback's IPv6 address";
-                    requires = ["monitoring-wireguard-v6.socket"];
-                    after = ["monitoring-wireguard-v6.socket" "prometheus-wireguard-exporter.service"];
-                    serviceConfig = {
-                      ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd ${url own.ipv4 exporters.wireguard}";
-                      DynamicUser = true;
-                    };
+              services = {
+                monitoring-clan-probe = {
+                  description = "The clan state for the alert rules, as node exporter text (specs/host-services.md §9.7)";
+                  serviceConfig = {
+                    Type = "oneshot";
+                    ExecStart = lib.getExe probe;
                   };
                 };
+              };
               timers.monitoring-clan-probe = {
                 wantedBy = ["timers.target"];
                 timerConfig = {
@@ -1387,28 +1253,11 @@ in {
                   OnUnitActiveSec = "30s";
                 };
               };
-              sockets = lib.optionalAttrs (own != null && (own.ipv6 or null) != null) {
-                monitoring-wireguard-v6 = {
-                  wantedBy = ["sockets.target"];
-                  listenStreams = [(url own.ipv6 exporters.wireguard)];
-                  socketConfig.FreeBind = true;
-                };
-              };
             };
-
-            # The exporters' ports, for the instance's server only, on the
-            # fabric links only.
-            networking.firewall.extraInputRules = lib.mkIf (own != null && links != []) (
-              lib.concatMapStrings (server: ''
-                iifname ${quoted} ip saddr ${server.ipv4} tcp dport ${ports} accept
-                ${lib.optionalString ((server.ipv6 or null) != null) "iifname ${quoted} ip6 saddr ${server.ipv6} tcp dport ${ports} accept"}
-              '')
-              servers
-            );
           }
           # D284: the firewall lets the tailnet in, and this table only the
           # servers. Its sets are empty until the first answer.
-          (lib.mkIf onTailnet {
+          {
             clanServices.tailnetPeers.queries.${query} = {
               tags = [tags.server];
               required = false;
@@ -1456,7 +1305,7 @@ in {
                   };
                 };
             };
-          })
+          }
           (lib.mkIf sends (logs.sender {
             inherit pkgs environment;
             host =
@@ -1465,11 +1314,6 @@ in {
               else null;
             readsPods = config.services.k3s.enable || config.services.rke2.enable;
           }))
-          # G18: on a router the metrics listeners bind the fabric
-          # loopback (IPv4: the server scrapes IPv4)
-          (lib.optionalAttrs (options ? clanServices.gateway.router.metricsAddress && own != null) {
-            clanServices.gateway.router.metricsAddress = own.ipv4;
-          })
         ];
       };
     };

@@ -271,7 +271,7 @@ CoreDNS answers for the house and forwards to Cloudflare over TLS.
 |---|---|---|
 | Private IPv6 prefix (ULA) | what netif declares | A second, stable prefix beside the public one: give each zone link a ULA address in netif. Service addresses and firewall rules survive a change of the ISP's prefix. A generated /48 is planned |
 | Service prefix | off | `servicePrefix`: one /64 of the ISP's block (`subnet`) for public Kubernetes Service addresses, rewritten to a stable private /64 (`stable`); `expose` opens pinholes. Set `subnet` and `stable` together. A LAN host that calls a public Service address is answered through the router (hairpin). See [Exposing services](exposure.md) |
-| Metrics | localhost only | CoreDNS on `[::1]:9153`, corerad on `[::1]:9430`. On a machine that is a `monitoring` target both move to an address the monitoring server reaches (G18) |
+| Metrics | localhost only | CoreDNS on `[::1]:9153`, corerad on `[::1]:9430`. `monitoring` does not read them (G18) |
 
 ## A second WAN
 

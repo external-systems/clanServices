@@ -209,7 +209,7 @@ spec:
   node takes the address when one is gone.
 
 The ClusterMesh API Service is type LoadBalancer with source ranges: the members of every cluster of its mesh group and
-their pod CIDRs. No two clusters are linked today (D300). The mesh checks read `kvstoremesh-dbg status` in every
+their pod CIDRs. No two clusters are linked today, and no suite runs it since D300. The mesh checks read `kvstoremesh-dbg status` in every
 `clustermesh-apiserver` replica and `cilium clustermesh status` (DP-K8).
 Only `kube-system/clustermesh-apiserver` may request the internal mesh
 VIP (admission), and the CiliumNetworkPolicy `clan-clustermesh-apiserver`
