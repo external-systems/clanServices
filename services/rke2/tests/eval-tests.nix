@@ -893,6 +893,24 @@ in {
     };
   };
 
+  # D314: the kubelet reads a copy of the machine's resolv.conf without
+  # its search domains, made before the distro starts.
+  test_podsDns = {
+    expr = {
+      file = alphaRenderedConfig.resolv-conf;
+      inherit (alphaTransport.systemd.services.rke2-pods-dns) before wantedBy;
+      drops = lib.hasInfix "(search|domain)" alphaTransport.systemd.services.rke2-pods-dns.script;
+      follows = alphaTransport.systemd.paths.rke2-pods-dns.pathConfig.PathChanged == "/run/systemd/resolve/resolv.conf" || !alphaTransport.services.resolved.enable;
+    };
+    expected = {
+      file = "/run/rke2-pods-dns/resolv.conf";
+      before = ["rke2-server.service"];
+      wantedBy = ["rke2-server.service"];
+      drops = true;
+      follows = true;
+    };
+  };
+
   # DP-K15 (owner P7): the distro runs only what the contract names.
   # Every packaged add-on is disabled, and no key is rendered that the
   # distro does not know.

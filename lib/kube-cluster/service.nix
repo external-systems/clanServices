@@ -1106,12 +1106,12 @@
 
       baseAgentConfig = ownedAgentConfig // kubeletArgConfig;
 
+      podsResolvConf = "/run/${name}-pods-dns/resolv.conf";
+
       cleanConfig = lib.filterAttrs (_: v: v != null) (
         {
-          resolv-conf =
-            if config.services.resolved.enable
-            then "/run/systemd/resolve/resolv.conf"
-            else "/etc/resolv.conf";
+          # the machine's, without its search domains (D314)
+          resolv-conf = podsResolvConf;
         }
         // (
           if isServer
@@ -1935,6 +1935,21 @@
             inherit pkgs;
             namePrefix = "${name}-${instanceName}";
             mode = hostPolicyMode;
+            runtimeUnit =
+              if isServer
+              then distro.serverUnit
+              else distro.agentUnit;
+          }
+        ))
+
+        # D314: the nameservers of the machine for the pods, and no
+        # search domain
+        (lib.mkIf modeActive (
+          kube.nixos.mkPodsDns {
+            inherit pkgs;
+            inherit (config.services) resolved;
+            unitName = "${name}-pods-dns";
+            file = podsResolvConf;
             runtimeUnit =
               if isServer
               then distro.serverUnit
