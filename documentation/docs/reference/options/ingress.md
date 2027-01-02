@@ -13,6 +13,9 @@ Roles: `backend`, `bouncer`, `entry`, `reader`.
 | `endpoints` | attribute set of (submodule) | `{ }` | What this machine asks to have fronted, by name: a systemd service, a container's published port. An endpoint without `instance` and `tag` goes to the instance of this role. |
 | `endpoints.<name>.address` | null or string | `null` | The address an entry machine dials. Null: loopback on the entry machine itself, else the backend machine's address on `network`. |
 | `endpoints.<name>.entryPoint` | null or string | `null` | Protocol `tcp` or `udp`: the entry point of the instance it takes, alone. |
+| `endpoints.<name>.failedLogin` | null or (submodule) | `null` | How a failed login of this site looks in the access log: a POST to `path` answered with `status`. CrowdSec bans who keeps failing (specs/ingress.md §9). A failure answered with 401 or 403 is counted without it. Protocol `http`, `https` and `h2c` only. |
+| `endpoints.<name>.failedLogin.path` | `string matching the pattern /[A-Za-z0-9/_.-]+` | **required** | What the path of the login's request contains. |
+| `endpoints.<name>.failedLogin.status` | integer between 200 and 599 (both inclusive) | **required** | What the site answers a wrong password with, and never a right one. |
 | `endpoints.<name>.healthPath` | null or string | `null` | An HTTP path Traefik asks; an unhealthy server gets no request. Null: no check. |
 | `endpoints.<name>.hostnames` | list of string | `[ ]` | The names routed to this backend. Empty with protocol `tcp` or `udp` only. |
 | `endpoints.<name>.instance` | null or string | `null` | The `ingress` instance that fronts it. Exactly one of `instance` and `tag`. |

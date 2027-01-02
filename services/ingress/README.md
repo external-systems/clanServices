@@ -171,8 +171,20 @@ An endpoint with the same name on several machines is one backend with
 several servers.
 
 The machine needs the role `backend` for its port to open, unless the
-service opens it itself, as `headscale` and `mdmesh` do
+service opens it itself, as `headscale`, `mdmesh` and `odoo` do
 (`services/ingress/consumer.nix`, `specs/ingress.md` §7.3).
+
+On the tailnet the port opens for the entry machine's tag only, never for
+a person's device. A machine that is in the tailnet already gets its new
+tags from you, once, on the Headscale server:
+`headscale nodes tags set <node> <all its tags> --force`.
+
+A site that answers a wrong password with 200 tells CrowdSec so, or
+nobody counts the guesses:
+
+```nix
+failedLogin = { path = "/web/login"; status = 200; };
+```
 
 ## Middlewares
 

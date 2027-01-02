@@ -60,7 +60,7 @@
   # the cluster's vmagent behind the push front, on loopback
   vmagentBase = 9300;
   # The clan state probe's file, read by the node exporter (§9.7)
-  textfiles = "/run/clan-metrics";
+  textfiles = import ../../lib/clan-metrics.nix;
   url = address: port:
     if lib.hasInfix ":" address
     then "[${address}]:${toString port}"
@@ -258,7 +258,7 @@ in {
         defaultRules = mkOption {
           type = types.bool;
           default = true;
-          description = "Load the minimal alert rules (specs/host-services.md §9.7): a target down, a BGP session down, a guard lockdown, a source filter missing, Cilium drift.";
+          description = "Load the minimal alert rules (specs/host-services.md §9.7): a target down, a BGP session down, a guard lockdown, a source filter missing, Cilium drift, an Odoo that does not answer.";
         };
         ruleFiles = mkOption {
           type = types.listOf types.path;
@@ -540,6 +540,20 @@ in {
                   expr = "sum by (instance) (increase(fluentbit_output_dropped_records_total[15m])) > 0 or sum by (instance) (increase(loki_discarded_samples_total[15m])) > 0";
                   labels.severity = "warning";
                   annotations.summary = "{{ $labels.instance }} lost log lines: the server was away for long, or more came than `logs.rate` allows";
+                }
+                {
+                  # a start that creates or updates a database takes minutes
+                  alert = "OdooDown";
+                  expr = "clan_odoo_up == 0";
+                  "for" = "10m";
+                  labels.severity = "critical";
+                  annotations.summary = "{{ $labels.instance }}: Odoo {{ $labels.odoo }} does not answer";
+                }
+                {
+                  alert = "OdooProbeStale";
+                  expr = "time() - clan_odoo_probe_timestamp_seconds > 300";
+                  labels.severity = "warning";
+                  annotations.summary = "{{ $labels.instance }}: the metrics of Odoo {{ $labels.odoo }} are more than 5 minutes old";
                 }
                 {
                   alert = "ClanProbeStale";

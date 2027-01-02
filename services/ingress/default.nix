@@ -112,7 +112,7 @@
         endpoint
         // {
           inherit name;
-          inherit (value.ingress_backend) opensPorts;
+          inherit (value.ingress_backend) opensPorts byTag;
           machine = (clanLib.parseScope key).machineName;
         })
       (value.ingress_backend.endpoints or {})) (clanLib.selectExports (_: true) exports));
@@ -729,6 +729,8 @@ in {
         middlewares = [];
         healthPath = null;
         readTimeout = null;
+        failedLogin = null;
+        byTag = false;
         tag = null;
         entryPoint = null;
       }) (builtins.filter (i: i.behind.instance == instanceName) onMachine));
@@ -844,7 +846,7 @@ in {
 
       # --- one backend per endpoint name, a server per machine
       grouped = lib.groupBy (e: e.name) mine;
-      sameEverywhere = e: removeAttrs e ["machine" "address" "port" "network" "opensPorts"];
+      sameEverywhere = e: removeAttrs e ["machine" "address" "port" "network" "opensPorts" "byTag"];
       met = e:
         networks.between exports {
           from = machine.name;
@@ -988,6 +990,7 @@ in {
             else "${where e} names the middleware '${m}', which the instance does not define")
           (builtins.filter (m: !(middlewares ? ${m})) e.middlewares)
           ++ lib.optional (apart e && !e.opensPorts && !(roles.backend.machines or {} ? ${e.machine})) "${where e} is on another machine, whose port only the role `backend` opens: give '${e.machine}' that role"
+          ++ lib.optional (e.failedLogin != null && (isLayer4 e || e.tls == "passthrough")) "${where e} has a `failedLogin`, which is read in HTTP that Traefik terminates only"
           ++ lib.optional (byNetwork e && (met e).problem != null) "${where e} ${toString (met e).problem}")
         mine
         ++ map (name: "`${name}` is a middleware of the service itself: take another name")
@@ -1186,14 +1189,30 @@ in {
       '';
     in {
       exports = mkExports {
-        # a machine that may serve or use the bans of another
-        tailnet = crowdsecTailnet {
-          inherit exports roles;
-          machineName = machine.name;
-          localApi =
-            if settings.crowdsec.enable
-            then settings.crowdsec.localApi
-            else null;
+        tailnet = let
+          # a machine that may serve or use the bans of another
+          crowdsec = crowdsecTailnet {
+            inherit exports roles;
+            machineName = machine.name;
+            localApi =
+              if settings.crowdsec.enable
+              then settings.crowdsec.localApi
+              else null;
+          };
+          # a backend that opens its port by this machine's tag (D315)
+          dials =
+            lib.any (e:
+              # the role `backend` opens every port by it
+              (e.byTag || !e.opensPorts)
+              && networks.overTailnet exports {
+                from = machine.name;
+                to = e.machine;
+                endpoint = e;
+              })
+            (builtins.filter (e: e.instance == instanceName || (e.tag != null && lib.elem e.tag settings.tags)) (allEndpoints exports));
+        in {
+          tags = crowdsec.tags ++ lib.optional dials (networks.entryTagOf instanceName);
+          inherit (crowdsec) grants;
         };
         ingress = {
           instance = instanceName;
@@ -1655,13 +1674,28 @@ in {
         endpoints = mine;
         name = instanceName;
       };
+      tagged = networks.tagged {
+        inherit exports;
+        machine = machine.name;
+        entries =
+          map (name: {
+            instance = instanceName;
+            machine = name;
+          })
+          others;
+        endpoints = mine;
+        name = instanceName;
+      };
     in {
       exports = mkExports {
-        ingress_backend.endpoints =
-          lib.mapAttrs (_: endpoint:
-            endpoint
-            // lib.optionalAttrs (endpoint.instance == null && endpoint.tag == null) {instance = instanceName;})
-          settings.endpoints;
+        ingress_backend = {
+          endpoints =
+            lib.mapAttrs (_: endpoint:
+              endpoint
+              // lib.optionalAttrs (endpoint.instance == null && endpoint.tag == null) {instance = instanceName;})
+            settings.endpoints;
+        };
+        tailnet = tagged.exported;
       };
       nixosModule = {config, ...}: {
         assertions = [
@@ -1674,6 +1708,7 @@ in {
             message = "ingress/${instanceName}: machine '${machine.name}': needs `networking.nftables.enable`";
           }
         ];
+        imports = [tagged.module];
         inherit (firewall) networking;
       };
     };
@@ -2093,6 +2128,16 @@ in {
               neverFor = lib.mapAttrs (_: lists: lib.unique (map plain (lib.concatLists lists))) (
                 lib.zipAttrs (map (c: c.neverFor) (lib.concatMap crowdsecOf crowdsecMachines))
               );
+              failedLogins = let
+                tagsHere = lib.concatMap (i: (settingsOf i).tags) (builtins.attrValues entries);
+              in
+                lib.unique (lib.concatMap (e:
+                    map (hostname: {
+                      inherit hostname;
+                      inherit (e.failedLogin) path status;
+                    })
+                    e.hostnames)
+                  (builtins.filter (e: e.failedLogin != null && (entries ? ${toString e.instance} || lib.elem e.tag tagsHere)) (allEndpoints exports)));
               never = lib.unique (map plain (
                 lib.concatMap (transportAddresses exports) (lib.unique (crowdsecMachines ++ [api]))
                 # a cluster's servers speak to its proxies from these too

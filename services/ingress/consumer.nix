@@ -13,11 +13,20 @@
   wanted,
 }: let
   networks = import ./networks.nix {inherit clanLib lib;};
-  entryMachines = lib.unique (lib.concatLists (lib.mapAttrsToList (key: value: let
+  entries = lib.concatLists (lib.mapAttrsToList (key: value: let
     e = value.ingress or {};
   in
-    lib.optional ((wanted.instance != null && (e.instance or "") == wanted.instance) || (wanted.tag != null && lib.elem wanted.tag (e.tags or [])))
-    (clanLib.parseScope key).machineName) (clanLib.selectExports (scope: scope.serviceName == "ingress") exports)));
+    lib.optional ((wanted.instance != null && (e.instance or "") == wanted.instance) || (wanted.tag != null && lib.elem wanted.tag (e.tags or []))) {
+      inherit (e) instance;
+      machine = (clanLib.parseScope key).machineName;
+    }) (clanLib.selectExports (scope: scope.serviceName == "ingress") exports));
+  entryMachines = lib.unique (map (entry: entry.machine) entries);
+  endpointsOf = map (port: {
+    inherit port;
+    inherit (wanted) network;
+    address = null;
+    protocol = "http";
+  });
   others = builtins.filter (name: name != machine.name) entryMachines;
 in {
   inherit entryMachines others;
@@ -36,13 +45,15 @@ in {
     (networks.opening {
       inherit exports name others;
       machine = machine.name;
-      endpoints =
-        map (port: {
-          inherit port;
-          inherit (wanted) network;
-          address = null;
-          protocol = "http";
-        })
-        ports;
+      endpoints = endpointsOf ports;
     }).networking;
+  # On the clan's tailnet: `exported` goes into the service's `tailnet`
+  # export and `module` into the machine, and the service sets
+  # `ingress_backend.byTag`.
+  tagged = name: ports:
+    networks.tagged {
+      inherit exports name entries;
+      machine = machine.name;
+      endpoints = endpointsOf ports;
+    };
 }

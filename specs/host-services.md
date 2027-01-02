@@ -396,7 +396,8 @@ endpoint is now a write-only front on its own port.
   `CiliumOperatorDown` (none of a cluster answers, 5 min), `BgpSessionDown` (`frr_bgp_peer_state == 0`, 2 min; 2 is a
   drained member), `GuardLockdown`, `SourceFilterMissing` (1 min),
   `CiliumDrift`, `ClanProbeStale`, `FloatingIpNoHolder` (1 min; no
-  candidate of a `floating-ip` instance holds its lock, D247).
+  candidate of a `floating-ip` instance holds its lock, D247),
+  `OdooDown` (10 min) and `OdooProbeStale` (`specs/odoo.md` §6).
 - One receiver: a webhook (`alertmanager.webhook.url`, or `urlFile`
   for a URL that carries a secret). Neither: the alerts stay in
   Alertmanager. The owner may replace the whole configuration.
@@ -409,6 +410,9 @@ endpoint is now a write-only front on its own port.
   them, R23), `clan_probe_timestamp_seconds`, and on a candidate of
   `floating-ip` `clan_floating_ip_healthy` and `clan_floating_ip_holder`
   (from the decider's own file; a decider that does not run counts as 0).
+- Another service of this repo puts its own metrics beside it, as
+  `/run/clan-metrics/<name>.prom` (`lib/clan-metrics.nix`), when the
+  machine is a target: `odoo` does. No port opens for them.
 - A router's CoreDNS and CoreRAD metrics are not scraped over the tailnet
   (not built).
 - Proof: `monitoring-tailnet`, and before D300 `monitoring` M24 (the rules are loaded, every target's probe

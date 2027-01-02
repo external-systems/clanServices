@@ -61,6 +61,24 @@ in {
       example = ["login"];
       description = "Middlewares of the instance (`middlewares.<name>`) a request passes, in this order. Never a Kubernetes object (D213).";
     };
+    failedLogin = mkOption {
+      type = types.nullOr (types.submodule {
+        options = {
+          path = mkOption {
+            type = types.strMatching "/[A-Za-z0-9/_.-]+";
+            example = "/web/login";
+            description = "What the path of the login's request contains.";
+          };
+          status = mkOption {
+            type = types.ints.between 200 599;
+            example = 200;
+            description = "What the site answers a wrong password with, and never a right one.";
+          };
+        };
+      });
+      default = null;
+      description = "How a failed login of this site looks in the access log: a POST to `path` answered with `status`. CrowdSec bans who keeps failing (specs/ingress.md §9). A failure answered with 401 or 403 is counted without it. Protocol `http`, `https` and `h2c` only.";
+    };
     instance = mkOption {
       type = types.nullOr types.str;
       default = null;

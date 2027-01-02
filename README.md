@@ -34,6 +34,8 @@ Services may still be proposed upstream to `clan-community` as focused, reviewab
   for CI and the fleet (`specs/attic.md`, D122)
 - [mdmesh](services/mdmesh/README.md): an Android device manager for tests
   and demos, behind `ingress` (`specs/mdmesh.md`, D212)
+- [odoo](services/odoo/README.md): Odoo, any number of instances, behind
+  `ingress` with CrowdSec (`specs/odoo.md`, D316)
 - [host-tuning](services/host-tuning/README.md): sysctls, IRQs, governor
   and per-link tuning per machine (`specs/host-tuning.md`, D101)
 - [kube-cluster](lib/kube-cluster/README.md): private distro-neutral implementation shared by k3s and RKE2
